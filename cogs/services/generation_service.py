@@ -29,7 +29,7 @@ from ..utils.constants import (
     ROUND_URL_MESSAGES_MAX, ROUND_URLS_SKIPPED_NOTE, SPEAK_AGAIN_EMOJI,
 )
 from ..utils.constants import SAFETY_SETTINGS
-from ..utils.helpers import (subscription_settings, 
+from ..utils.helpers import (
     _format_api_error, _format_citation_subtext, _resolve_zoneinfo, _scrub_response_text,
     restamp_turn, turn_posted_at, server_context_guild,
     _format_history_entry, _get_user_hash, _split_into_sentences_with_abbreviations, generated_image_attachment, sent_file_name,
@@ -1156,9 +1156,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     g_profile_name = grounding_target_participant['profile_name']
                     g_index = self.cog.profile_manager._get_user_index(g_owner_id)
                     g_is_borrowed = g_profile_name in g_index.get("borrowed", [])
-                    g_profile_settings = subscription_settings(self.cog, 
-                        self.cog.profile_manager._get_profile_config(g_owner_id, g_profile_name, g_is_borrowed) or {},
-                        channel.guild.id, g_owner_id)
+                    g_profile_settings = self.cog.profile_manager._get_profile_config(
+                        g_owner_id, g_profile_name, g_is_borrowed) or {}
                     
                     grounding_mode = resolve_grounding_mode(g_profile_settings)
                     
@@ -1717,8 +1716,6 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # itself, so the critic has to have run by now. It reads only
                 # contents_for_api_call and the log tail, both of which are built
                 # above, so moving it ahead of this call costs nothing.
-                p_settings = subscription_settings(self.cog, 
-                    p_settings, channel.guild.id, rnd.triggering_user_id)
                 # One tuple for the prompt and both models -- see tool_loop.
                 functions = functions_for(p_settings)
                 follow_up_block = None

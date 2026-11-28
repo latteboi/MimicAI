@@ -11,7 +11,7 @@ from ...utils.constants import (
     PLACEHOLDER_EMOJI, EDIT_ATTRIBUTION, PROFILE_MESSAGE_MAX_LENGTH, SESSION_BUSY_FLAGS,
 )
 from ...utils.constants import SAFETY_SETTINGS
-from ...utils.helpers import (subscription_settings, 
+from ...utils.helpers import (
     _format_history_entry, _scrub_response_text,
     expand_server_emojis, resolve_native_tools, resolve_thinking_params, server_context_guild,
     split_turn, suppress_link_previews, tighten_line_spacing,
@@ -220,9 +220,8 @@ class SpeakAsMixin:
         profile_name = ctx["profile_name"]
         guild_id = channel.guild.id if getattr(channel, "guild", None) else 0
 
-        p_settings = subscription_settings(self.cog, 
-            self.cog.profile_manager._get_profile_config(owner_id, profile_name, ctx["is_borrowed"]) or {},
-            guild_id or None, owner_id)
+        p_settings = self.cog.profile_manager._get_profile_config(
+            owner_id, profile_name, ctx["is_borrowed"]) or {}
 
         template = (DEFAULT_SPEAK_REWRITE_LOOSE if fidelity == 'loose'
                     else DEFAULT_SPEAK_REWRITE_STRICT)

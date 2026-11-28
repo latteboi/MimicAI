@@ -1817,10 +1817,11 @@ MOD_PROMPT_CATEGORIES = [
         # RAG (tool mode): what the character is told, and what the researcher is told.
         ("Web Search \u00b7 Character Brief", "SEARCH_INSTRUCTION", DEFAULT_SEARCH_INSTRUCTION),
         ("Web Search \u00b7 Researcher", "WEB_SEARCH_RESEARCH", DEFAULT_WEB_SEARCH_RESEARCH),
-        # Legacy RAG: the gate that decides and searches in front of every round.
-        ("Legacy RAG (Text)", "WEB_GROUNDING_TEXT", DEFAULT_WEB_GROUNDING_TEXT),
-        ("Legacy RAG (Visual)", "WEB_GROUNDING_VISUAL", DEFAULT_WEB_GROUNDING_VISUAL),
-        ("Legacy RAG Payload", "GROUNDING_RAG_PAYLOAD", DEFAULT_GROUNDING_RAG_PAYLOAD),
+        # Web Search before every round: the gate that decides and searches in front of
+        # every round, and the image grounding's Web Search (Visual).
+        ("Web Search Gate (Text)", "WEB_GROUNDING_TEXT", DEFAULT_WEB_GROUNDING_TEXT),
+        ("Web Search Gate (Visual)", "WEB_GROUNDING_VISUAL", DEFAULT_WEB_GROUNDING_VISUAL),
+        ("Web Search Gate Payload", "GROUNDING_RAG_PAYLOAD", DEFAULT_GROUNDING_RAG_PAYLOAD),
         ("Attachment Describer (Simulated vision)", "MEDIA_DESCRIPTION", DEFAULT_MEDIA_DESCRIPTION),
         ("Anti-Repetition Critic", "ANTI_REPETITION", DEFAULT_ANTI_REPETITION_PROMPT),
         ("Content Classifier", "CONTENT_CLASSIFIER", DEFAULT_CONTENT_CLASSIFIER_PROMPT),

@@ -18,7 +18,7 @@ from ..utils.constants import (
     THINKING_LEVELS_TO_GOOGLE, THINKING_LEVELS_TO_GOOGLE_BINARY,
     THINKING_LEVELS_TO_OLLAMA, GEMINI_FREE_TIER_BLOCKED, OLLAMA_OWNER_ONLY,
     OPENROUTER_DATA_POLICY_BLOCKED, IMAGE_MODEL_NO_OLLAMA, SPEECH_MODEL_NO_OLLAMA,
-    OPENROUTER_SERVER_TOOLS, OPENROUTER_RESEARCH_SEARCH,
+    OPENROUTER_SERVER_TOOLS,
     API_KEY_COOLING_DOWN, NO_MODEL_SET, KEY_CHECK_MODEL_MISSING,
     SUBSCRIPTION_LAPSED, SUBSCRIPTION_MODEL_REFUSED, SUBSCRIPTION_SETTINGS_KEY, SUBSCRIPTION_USED_UP,
 )
@@ -32,6 +32,7 @@ from ..utils.helpers import (_format_api_error, billable_output_tokens, is_real_
                             google_thinking_caps, resolve_image_output_params,
                             resolve_image_tools, resolve_media_resolution,
                             resolve_native_tools, resolve_openrouter_image_detail,
+                            resolve_research_search,
                             openrouter_routing, resolve_auto_models,
                             resolve_thinking_params, system_model)
 from ..utils.http_client import get_shared_client
@@ -254,8 +255,8 @@ class APIService:
 
         `tools` are the native tools in Google's spelling (`google_search`, `url_context`);
         OpenRouter is sent its own server tools for the same jobs (OPENROUTER_SERVER_TOOLS)
-        and Ollama nothing. `research=True` is RAG's researcher, whose search on OpenRouter is
-        Exa (OPENROUTER_RESEARCH_SEARCH) rather than the model's native one. `functions` are the character's own -- the `tool_loop.functions_for`
+        and Ollama nothing. `research=True` is Web Search's researcher, whose search on OpenRouter
+        is the profile's Search Engine (`resolve_research_search`) rather than the model's native one. `functions` are the character's own -- the `tool_loop.functions_for`
         tuple the caller also handed the prompt builder -- declared on every provider that
         can carry one, which is why they are a separate argument rather than one list to
         be sorted out downstream. Ollama takes neither. The model keeps the tuple as
@@ -357,7 +358,7 @@ class APIService:
                     actual_name, api_key=api_key, system_instruction=system_instruction,
                     image_params=resolve_image_output_params(image_config, f"OPENROUTER/{actual_name}"))
                 return _with_key_cooldown_tracking(self.cog, model, api_key, actual_name)
-            server = ({**OPENROUTER_SERVER_TOOLS, "google_search": OPENROUTER_RESEARCH_SEARCH}
+            server = ({**OPENROUTER_SERVER_TOOLS, "google_search": resolve_research_search(p_settings)}
                       if research else OPENROUTER_SERVER_TOOLS)
             model = OpenRouterModel(actual_name, api_key=api_key, system_instruction=system_instruction, thinking_params=t_params, image_detail=image_detail, service_tier=service_tier, data_collection=data_collection,
                                     endpoint=endpoint,

@@ -12,7 +12,7 @@ TOKEN_USAGE.md's order.
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from . import fixed_examples, lorebook
-from .constants import GROUNDING_MODE_LABELS, MEDIA_RESOLUTIONS, ROUND_SETTLE_SECONDS, defaultConfig
+from .constants import GROUNDING_MODE_LABELS, GROUNDING_TIMING_LABELS, MEDIA_RESOLUTIONS, ROUND_SETTLE_SECONDS, defaultConfig
 from .helpers import (_estimate_text_tokens, resolve_critic_settings, resolve_grounding_mode,
                       resolve_media_resolution, resolve_thinking_params, resolve_url_mode)
 
@@ -136,7 +136,8 @@ def profile_advice(config: Dict[str, Any], always_on_lore: List[str],
                             f"About {per_image:,} tokens an image on Gemini 3, for each character that "
                             "replies. Medium is 560.", "media_resolution"))
     if resolve_grounding_mode(config) == "rag":
-        items.append(Advice(LARGE, f"Grounding: {GROUNDING_MODE_LABELS['rag']}",
+        items.append(Advice(LARGE, f"Grounding: {GROUNDING_MODE_LABELS['rag']} "
+                                   f"{GROUNDING_TIMING_LABELS['rag'].lower()}",
                             "A gate model reads the conversation before every round to decide whether to "
                             "search, and a researcher runs when it does.", "grounding"))
     if config.get("speech_tts_enabled"):

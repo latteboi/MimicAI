@@ -42,7 +42,8 @@ from .constants import (
     THINKING_SLOT_MODELS,
     THINKING_LEVELS_TO_GOOGLE, THINKING_LEVELS_TO_GOOGLE_BINARY,
     MEDIA_RESOLUTION_VALUES, MEDIA_RESOLUTION_TO_OPENROUTER_DETAIL,
-    GROUNDING_MODE_LABELS,
+    GROUNDING_MODE_LABELS, GROUNDING_TIMING_LABELS, OPENROUTER_RESEARCH_SEARCH,
+    RESEARCH_SEARCH_ENGINES,
     DEFAULT_KICKSTART_CONTINUE, DEFAULT_KICKSTART_IDLE, DEFAULT_KICKSTART_UNANSWERED,
     DEFAULT_WHISPER_RECAP,
     SUPERSEDED_LTM_SUMMARIZATION_HASHES,
@@ -1958,11 +1959,11 @@ def is_gateway_shutdown(exc: BaseException) -> bool:
 def resolve_grounding_mode(config: Optional[Dict[str, Any]]) -> str:
     """One of "off", "rag", "tool", "native" -- the only values the rest of the code sees.
 
-    "tool" is the dashboard's **RAG**: the character calls `search_web` when it wants
-    one. "rag" is **Legacy RAG**: a gate model reads the transcript before every round
+    "tool" and "rag" are both the dashboard's **Web Search**: "tool" when the character
+    calls `search_web`, "rag" when a gate model reads the transcript before every round
     and decides. The stored spelling is the older one because renaming it on disk would
     have to walk every profile, so the display names and the stored names differ here
-    and only here -- `_grounding_display` in gui_profiles is the other side of it.
+    and only here -- GROUNDING_MODE_LABELS and GROUNDING_TIMING_LABELS are the other side.
 
     The setting has had three encodings: a bool, then "on"/"on+", then today's
     RAG/NATIVE. Nothing normalises it on write, so all three are still on disk and
@@ -1979,27 +1980,30 @@ def resolve_grounding_mode(config: Optional[Dict[str, Any]]) -> str:
     return raw if raw in ("off", "rag", "tool", "native") else "off"
 
 
-def subscription_settings(cog, config: Dict[str, Any], guild_id: Optional[int],
-                          user_id: Optional[int]) -> Dict[str, Any]:
-    """A turn's `config` as it runs where a MimicAI subscription pays: Legacy RAG searches as
-    RAG, so the subscription never pays a gate call every round. A copy, never written back.
-    Asked once per turn path, before `functions_for`, so the prompt, the tools and the Legacy
-    RAG gate all read it. `guild_id` and `user_id` as the turn hands `_instantiate_model`."""
-    if (resolve_grounding_mode(config) == "rag"
-            and cog.storage_manager.subscription_payer(guild_id, user_id)):
-        return {**config, "grounding_mode": "tool"}
-    return config
-
-
 def grounding_mode_display(config: Optional[Dict[str, Any]]) -> str:
     """A profile's grounding mode as the dashboard shows it, markdown and all.
 
     One function for every surface, because the stored name and the shown name differ
-    for two of the four modes and a second copy of that mapping is how "RAG" came to
-    mean two things at once.
+    for two of the four values and a second copy of that mapping is how "RAG" came to
+    mean two things at once. Web Search before every round names its timing: it is the
+    one that bills a call each round.
     """
-    label = GROUNDING_MODE_LABELS.get(resolve_grounding_mode(config), "Off")
-    return "`OFF`" if label == "Off" else f"**`{label.upper()}`**"
+    mode = resolve_grounding_mode(config)
+    label = GROUNDING_MODE_LABELS.get(mode, "Off")
+    if label == "Off":
+        return "`OFF`"
+    return f"**`{label.upper()}`**" + (f" ({GROUNDING_TIMING_LABELS['rag'].lower()})"
+                                       if mode == "rag" else "")
+
+
+def resolve_research_search(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The `openrouter:web_search` tool Web Search's researcher sends on OpenRouter, for the
+    profile's `grounding_search_engine`. Absent or unknown is Exa (OPENROUTER_RESEARCH_SEARCH):
+    a value off an import or an older build reads as the default, never reaches the wire."""
+    engine = (config or {}).get("grounding_search_engine")
+    override = RESEARCH_SEARCH_ENGINES.get(engine, RESEARCH_SEARCH_ENGINES["exa"])[0]
+    return {**OPENROUTER_RESEARCH_SEARCH,
+            "parameters": {**OPENROUTER_RESEARCH_SEARCH["parameters"], **override}}
 
 
 def resolve_url_mode(config: Optional[Dict[str, Any]]) -> str:

@@ -650,7 +650,7 @@ THINKING_SLOT_MODELS = {'response': 'primary_model', 'grounding': 'grounding_rag
 #: `ModelPickerMixin._CATEGORY_LABELS` where they overlap: one taxonomy, not two.
 THINKING_SLOT_LABELS = (
     ('response',  'Response', "The profile's own replies."),
-    ('grounding', 'Grounding Summariser', 'Runs the web searches for RAG and Legacy RAG, and summarises them.'),
+    ('grounding', 'Grounding Summariser', 'Runs Web Search\'s searches, and summarises them.'),
     ('ltm',       'LTM Summariser', 'Turns conversations into long-term memories.'),
     ('training',  'Training Analysis', 'Writes a style guide from training examples.'),
 )
@@ -822,10 +822,10 @@ IMAGE_SUFFIX_MIMES = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image
 #:   off        -- no tool; the model draws from what it knows.
 #:   rag        -- no tool either. The grounding summariser searches first and its visual
 #:                 summary goes into the prompt (helpers.image_rag_enabled), so every
-#:                 image model takes it. Shown as **Legacy RAG**, because it is the same
-#:                 shape as the chat mode of that name -- a gate model in front of the
-#:                 request -- and one word meaning two mechanisms is how the chat names
-#:                 went wrong. The chat `grounding_mode` never reaches here.
+#:                 image model takes it. Shown as **Web Search**, because it is the chat
+#:                 mode's mechanism -- a background model searches and reports -- as `web`
+#:                 is **Native**'s: the model's own search tool. One name per mechanism,
+#:                 across both settings. The chat `grounding_mode` never reaches here.
 #:   web        -- {"google_search": {}}: facts looked up and rendered from the text.
 #:   web_images -- adds the imageSearch type, returning image *bytes* as visual
 #:                 reference. Nested in the same tool, not a second one:
@@ -849,8 +849,8 @@ IMAGE_GROUNDING_NOTES = {
 
 #: The same states as a phrase short enough to sit in the /profile manage summary line
 #: beside the ratio and the resolution.
-IMAGE_GROUNDING_LABELS = {'rag': 'Legacy RAG', 'web': 'Web search',
-                          'web_images': 'Web + image search'}
+IMAGE_GROUNDING_LABELS = {'rag': 'Web Search', 'web': 'Native',
+                          'web_images': 'Native + image search'}
 
 #: Sampling for the image slot, separate from the text profile's because it is a
 #: different model on a different request. Blank sends nothing, which is the safe
@@ -1374,12 +1374,13 @@ DEFAULT_MEDIA_DESCRIPTION = (
 
 # --- Grounding, URL context and web search ------------------------------------
 
-#: What each stored chat `grounding_mode` is called on screen. The two disagree on
-#: purpose: "rag" is the older gate-before-every-round mode and "tool" the one the
-#: character drives by calling `search_web`, and the newer one takes the plain name
-#: because it is the one to reach for. Renaming the stored value would mean walking every
-#: profile on disk. `helpers.resolve_grounding_mode` is the only reader of the spelling.
-GROUNDING_MODE_LABELS = {'off': 'Off', 'tool': 'RAG', 'rag': 'Legacy RAG', 'native': 'Native'}
+#: What each stored chat `grounding_mode` is called on screen. "tool" and "rag" are one
+#: mode, **Web Search**, told apart by when it searches (GROUNDING_TIMING_LABELS): "tool"
+#: when the character calls `search_web`, "rag" when a gate model decides before every
+#: round. The stored spellings predate both names, and renaming them would mean walking
+#: every profile on disk. `helpers.resolve_grounding_mode` is the only reader of them.
+GROUNDING_MODE_LABELS = {'off': 'Off', 'tool': 'Web Search', 'rag': 'Web Search', 'native': 'Native'}
+GROUNDING_TIMING_LABELS = {'tool': 'When the character asks', 'rag': 'Before every round'}
 
 MAX_URL_CONTEXT_CHARACTERS = 16000 # Approx 4000 tokens
 
@@ -1402,11 +1403,25 @@ OPENROUTER_SERVER_TOOLS = {
                     "parameters": {"engine": "openrouter", "max_uses": 3,
                                    "max_content_tokens": MAX_URL_CONTEXT_CHARACTERS // 4}},
 }
-#: What RAG's researcher searches with on OpenRouter, on every key: OpenRouter's own Exa
-#: (US$0.007), never the model's native search (about US$0.01 with its results for Haiku,
-#: 2026-11-18). A Google researcher keeps `google_search`, the only search Google has.
+#: What Web Search's researcher searches with on OpenRouter, on every key: OpenRouter's own
+#: Exa (US$0.007), never the model's native search (about US$0.01 with its results for
+#: Haiku, 2026-11-18). A Google researcher keeps `google_search`, the only search Google has.
 OPENROUTER_RESEARCH_SEARCH = {"type": "openrouter:web_search",
                               "parameters": {"engine": "exa", "max_uses": 1, "max_results": 5}}
+
+#: The profile's `grounding_search_engine`: what each choice sends over the default above,
+#: its label and its line on screen. Absent or unknown is "exa". Measured 2026-11-28
+#: (prod_tests/search_engine_live.py, Haiku researcher): Exa $0.007-0.008 a search and
+#: the only engine reaching primary sources (Bureau of Meteorology observations); Parallel
+#: `fast` $0.001-0.003, right but off aggregator sites. Both run under `data_collection:
+#: deny`. Perplexity cost 2.5x Parallel and confused dates; `turbo` is Parallel's price
+#: with worse sources; Parallel's own default, `basic`, is $0.005.
+#: Every choice must cost no more than Exa: the subscription pays for whichever is picked.
+RESEARCH_SEARCH_ENGINES = {
+    "exa": ({}, "Exa", "Best sources. About $0.008 a search."),
+    "parallel": ({"engine": "parallel", "mode": "fast"}, "Parallel",
+                 "About a quarter of Exa's cost, from less primary sources."),
+}
 
 # Raw bytes pulled from a linked page before scrubbing. The body is read into memory and
 # rewritten by regex passes, so uncapped it is the peak RSS of the whole URL path. 512 KB
@@ -1417,7 +1432,7 @@ MAX_GROUNDING_SUMMARY_CHARACTERS = 2000 # Approx 500 tokens
 
 #: Web search, asked for by the character rather than decided in front of it.
 #:
-#: Legacy RAG (`grounding_mode: "rag"`) pays a Google call before every round to ask
+#: Web Search before every round (`grounding_mode: "rag"`) pays a call before every round to ask
 #: whether a search would help, hands it the cleaned transcript to decide, and is told no
 #: almost every time. This is the other shape: nothing runs on a turn nobody reaches for
 #: it, and the researcher gets one line the character wrote. Unlike `native`, the search

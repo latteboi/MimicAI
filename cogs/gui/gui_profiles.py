@@ -521,6 +521,32 @@ def _bulk_choice(placeholder: str, choices, *, to_payload):
     return run
 
 
+def _bulk_grounding():
+    """Grounding's bulk step: the mode, then -- for Web Search -- its Search Engine, staged
+    together. The step shows one select, so the first pick opens the second; both hosts
+    (the wizard and Override Defaults) rebuild the step after `on_pick`, which is the chain.
+    """
+    def options(rows):
+        return [discord.SelectOption(label=label[:100], value=value, description=desc[:100])
+                for label, value, desc in rows]
+
+    async def run(host, interaction):
+        action = host.current_action
+
+        def pick_mode(h, mode):
+            if mode not in ("tool", "rag"):
+                h._stage_change(action.value, config={"grounding_mode": mode})
+                return
+            h._open_choice(action.value, "Select Search Engine...", options(_SEARCH_ENGINES),
+                           lambda h2, engine: h2._stage_change(action.value, config={
+                               "grounding_mode": mode, "grounding_search_engine": engine}))
+
+        host._open_choice(action.value, "Select Grounding Mode...",
+                          options(_GROUNDING_BULK_MODES), pick_mode)
+        await host.refresh(interaction)
+    return run
+
+
 def _bulk_sub(view_factory: str):
     """Bulk rows that need a picker of their own, or that act rather than stage.
 
@@ -705,7 +731,13 @@ def _render_image_toggle(ctx):
 
 
 def _render_grounding(ctx):
-    return "Grounding (Web Search)", grounding_mode_display(ctx["config"]), True
+    config = ctx["config"]
+    shown = grounding_mode_display(config)
+    if _grounding_mode(config) in ("tool", "rag"):
+        engine = RESEARCH_SEARCH_ENGINES.get(config.get("grounding_search_engine"),
+                                             RESEARCH_SEARCH_ENGINES["exa"])
+        shown += f"\nSearch Engine: `{engine[1]}`"
+    return "Grounding (Web Search)", shown, True
 
 
 def _render_url(ctx):
@@ -860,11 +892,20 @@ def _subscription_note(note: str, line: str):
 
 #: Each mode's options, shared by the setting's own screen and its bulk step so the two
 #: cannot describe them differently. The bulk copies were bare (label, value) pairs.
+#:
+#: Web Search is two stored values ("tool", "rag"), so its screen picks the mode and then
+#: the timing, and the bulk step -- one select at a time -- offers each timing as a row of
+#: its own, then the engine (`_bulk_grounding`).
 _GROUNDING_MODES = (
     ("Off", "off", "No web search."),
     ("Native", "native", "The model's own built-in search. Google or OpenRouter."),
-    ("RAG", "tool", "The character searches when it needs a fact. Generally cheaper than Native."),
-    ("Legacy RAG", "rag", "A second model decides and searches before every round."))
+    ("Web Search", "tool", "A background model searches and reports back. Generally cheaper than Native."))
+_GROUNDING_TIMINGS = (
+    (GROUNDING_TIMING_LABELS["tool"], "tool", "Only when a reply turns on a fact. Most turns cost nothing."),
+    (GROUNDING_TIMING_LABELS["rag"], "rag", "A model reads the chat each round and decides. A call every round."))
+_GROUNDING_BULK_MODES = _GROUNDING_MODES[:2] + tuple(
+    (f"Web Search: {label}", value, desc) for label, value, desc in _GROUNDING_TIMINGS)
+_SEARCH_ENGINES = tuple((label, key, desc) for key, (_p, label, desc) in RESEARCH_SEARCH_ENGINES.items())
 _URL_MODES = (
     ("Off", "off", "Links posted in chat are ignored."),
     ("Native", "native", "The model's own provider opens links. Google or OpenRouter."),
@@ -1013,29 +1054,35 @@ PROFILE_ACTIONS = (
                        keys=("unreadable_media_mode",))),
     # --- Tools ---
     _Action("grounding", "tools", "Grounding (Web Search)",
-            "Whether and how it searches the web: Off, Native, RAG or Legacy RAG.",
+            "Whether and how it searches the web: Off, Native or Web Search.",
             _open_screen("grounding"), render=_render_grounding,
-            # A select, not the old three-way cycle: going Off -> Native -> RAG -> Off
-            # meant two clicks to reach RAG and no indication that Native is
-            # Google-only until the turn failed.
-            #
-            # The stored value for RAG is "tool" and for Legacy RAG is "rag" -- see
-            # GROUNDING_MODE_LABELS. The names are the wrong way round on disk because
-            # renaming them there would mean rewriting every profile.
-            screen=_Screen(_Choice(
-                "grounding_mode", "Grounding", _GROUNDING_MODES, read=_grounding_mode, placeholder="Grounding mode..."),
+            # Web Search is stored as "tool" (the character calls `search_web`) or "rag" (a
+            # gate model before every round) -- see GROUNDING_MODE_LABELS. The mode select
+            # reads both as "tool", and picking what a select already reads writes nothing
+            # (`_choice_callback`), so choosing Web Search again keeps the timing.
+            screen=_Screen(
+                _Choice("grounding_mode", "Grounding", _GROUNDING_MODES,
+                        read=lambda c: "tool" if _grounding_mode(c) == "rag" else _grounding_mode(c),
+                        placeholder="Grounding mode..."),
+                _Choice("grounding_mode", "When to search", _GROUNDING_TIMINGS,
+                        read=_grounding_mode, placeholder="When to search..."),
+                _Choice("grounding_search_engine", "Search Engine", _SEARCH_ENGINES,
+                        read=lambda c: (c.get("grounding_search_engine")
+                                        if c.get("grounding_search_engine") in RESEARCH_SEARCH_ENGINES
+                                        else "exa"),
+                        placeholder="Search engine..."),
+                when=lambda c: _grounding_mode(c) in ("tool", "rag"),
                 note=_subscription_note(
-                    "-# **RAG** costs nothing on turns nobody searches, and the researcher gets "
-                    "one query, not the conversation. **Legacy RAG** pays a call every round "
-                    "to ask whether to search.\n"
-                    "-# **Native** uses the model's own built-in search (on OpenRouter, Exa for a "
-                    "model with none). **RAG** searches through OpenRouter's Exa and is generally "
-                    "cheaper. Images have their own setting in **Image Output**.",
-                    "-# Where a MimicAI subscription pays, Legacy RAG searches as **RAG**. Web "
-                    "searches cost a lot of the allowance, Native's the most.")),
-            bulk=_Bulk(_bulk_choice("Select Grounding Mode...", _GROUNDING_MODES,
-                                    to_payload=lambda v: {"grounding_mode": v}),
-                       scope="all", label="Grounding Mode", keys=("grounding_mode",))),
+                    "-# **Web Search** has a background model search and report back. **When the "
+                    "character asks** costs nothing on turns nobody searches; **Before every round** "
+                    "pays a call each round to decide, and is the only timing an Ollama model can use.\n"
+                    "-# **Search Engine** is OpenRouter's: a Google Grounding Summariser searches with "
+                    "Google. **Native** uses the model's own built-in search (on OpenRouter, Exa for a "
+                    "model with none). Images have their own setting in **Image Output**.",
+                    "-# Web searches cost a lot of a MimicAI subscription's allowance, Native's "
+                    "the most, and **Before every round** a call every round.")),
+            bulk=_Bulk(_bulk_grounding(), scope="all", label="Grounding Mode",
+                       keys=("grounding_mode", "grounding_search_engine"))),
     _Action("url_toggle", "tools", "URL Context Fetching", "Whether it reads links posted in chat: Off, Native or RAG.",
             _open_screen("url_toggle"), render=_render_url,
             # url_fetching_enabled is the legacy flag `resolve_url_mode` falls back to
@@ -1049,7 +1096,7 @@ PROFILE_ACTIONS = (
                      "tokens of page each, re-sent with every reply while that message is in "
                      "Short-Term Memory. No model call.\n"
                      "-# **Native** lets the provider open links itself: Google's URL context or "
-                     "OpenRouter's web fetch. Some Google models drop it while RAG grounding or "
+                     "OpenRouter's web fetch. Some Google models drop it while Web Search grounding or "
                      "Memory Search is on."),
             bulk=_Bulk(_bulk_choice("Select URL Mode...", _URL_MODES,
                                     to_payload=lambda v: {"url_mode": v,
@@ -1458,6 +1505,16 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
             fields.append("-# " + " · ".join(a.option(self).label for a in actions if a.tab == tab))
         return f"**{tab.title()}**\n" + ("\n\n" if tab in _PARAGRAPH_TABS else "\n").join(fields)
 
+    def _tab_control(self, tab: str, visible: List['_Action']) -> ui.ActionRow:
+        """A row holding `tab`'s dropdown while it is open, else its ✏️."""
+        row = ui.ActionRow()
+        if tab == self.current_tab:
+            add_select(row, [a.option(self) for a in visible if a.tab == tab],
+                       self.dropdown_callback, placeholder=f"{tab.title()}: choose a setting…")
+        else:
+            add_button(row, None, self.create_nav_callback(tab), emoji="✏️")
+        return row
+
     def _build_view(self):
         self.clear_items()
 
@@ -1477,16 +1534,22 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
             self.current_tab = valid_tabs[0]
 
         head, *texts = fit_texts([self._header(), *(self._section_text(t, visible) for t in valid_tabs)])
+        tabs = dict(zip(valid_tabs, texts))
         panel = ui.Container(accent_colour=discord.Colour.blue())
-        panel.add_item(ui.Section(ui.TextDisplay(head), accessory=ui.Thumbnail(self._avatar())))
+        # The avatar sets the header's height, so a title alone left a thumbnail's height of
+        # blank under it. Home's fields sit beside the avatar instead, its control under them,
+        # at the component count it had as a section of its own.
+        home = tabs.pop("home", None)
+        panel.add_item(ui.Section(*(ui.TextDisplay(t) for t in (head, home) if t),
+                                  accessory=ui.Thumbnail(self._avatar())))
+        if home is not None and not self.is_read_only:
+            panel.add_item(self._tab_control("home", visible))
         panel.add_item(ui.Separator())
-        for tab, text in zip(valid_tabs, texts):
+        for tab, text in tabs.items():
             if self.is_read_only or tab == self.current_tab:
                 panel.add_item(ui.TextDisplay(text))
                 if not self.is_read_only:
-                    add_select(row := ui.ActionRow(), [a.option(self) for a in visible if a.tab == tab],
-                               self.dropdown_callback, placeholder=f"{tab.title()}: choose a setting…")
-                    panel.add_item(row)
+                    panel.add_item(self._tab_control(tab, visible))
             else:
                 button = ui.Button(emoji="✏️", style=discord.ButtonStyle.secondary)
                 button.callback = self.create_nav_callback(tab)
@@ -2107,7 +2170,13 @@ class ProfileFunctionView(PanelView):
 
     def _choice_callback(self, choice: '_Choice'):
         async def callback(interaction: discord.Interaction):
-            await self._apply(interaction, choice.to_payload(interaction.data['values'][0]))
+            value = interaction.data['values'][0]
+            if value == choice.read(self._config):
+                # What it already reads as: nothing to write. Load-bearing where one select
+                # reads two stored values as one -- Web Search over "rag" stays "rag".
+                await interaction.response.edit_message(view=self.framed(await self.embed()))
+                return
+            await self._apply(interaction, choice.to_payload(value))
         return callback
 
     def _toggle_callback(self, toggle: '_Toggle', currently_on: bool):
@@ -2734,7 +2803,7 @@ class SingleProfileMediaOptionsView(BlockedGuard, MediaOptionsMixin, ui.View):
             grounding = f"**Search grounding:** `{IMAGE_GROUNDING_LABELS.get(mode, 'off')}`"
             if mode in IMAGE_GROUNDING_TOOL_MODES and not caps["grounding"]:
                 grounding += (" — kept, but this model takes no search tool, so nothing is "
-                              "sent. Legacy RAG works with any image model.")
+                              "sent. Web Search works with any image model.")
             lines.append(grounding)
             if caps["max_refs"]:
                 lines.append(f"**Reference images:** up to {caps['max_refs']} per request")
@@ -3091,7 +3160,7 @@ class ModelPickerMixin(ReportErrorMixin):
         ("response", "Response", "The models behind the profile's own replies."),
         ("image", "Image Generation", "The model behind !image and !imagine."),
         ("tts", "TTS Generation", "The speech model used for voice rounds."),
-        ("grounding", "Grounding Summariser", "Runs the web searches for RAG and Legacy RAG, and summarises them."),
+        ("grounding", "Grounding Summariser", "Runs Web Search's searches, and summarises them."),
         ("ltm", "LTM Summariser", "Turns conversations into long-term memories."),
         ("training", "Training Analysis", "Writes a style guide from training examples."),
     )
@@ -4974,7 +5043,7 @@ class ImageOutputApplyView(_MediaOptionsApplyView):
             title=self.TITLE, colour=discord.Colour.blurple(),
             description=("Aspect ratio, resolution, quality, thinking and search for generated "
                          "images.\n-# Each profile's image model skips what it does not support "
-                         "(Gemini: quality; OpenRouter: thinking and web search). Legacy RAG "
+                         "(Gemini: quality; OpenRouter: thinking and Native search). Web Search "
                          "works on all of them."))
         for key, label in (("image_aspect_ratio", "Aspect ratio"),
                            ("image_size", "Resolution"),
@@ -5006,7 +5075,7 @@ class ImageOutputApplyView(_MediaOptionsApplyView):
         else:
             self._add_choice_select("image_thinking_level", "Thinking level...",
                                     IMAGE_THINKING_LEVELS_ALL, IMAGE_THINKING_NOTES, 2)
-        # On both pages: Legacy RAG reaches every model, and a web mode is dropped by
+        # On both pages: Web Search reaches every model, and a Native mode is dropped by
         # one that takes no search tool, exactly as the embed says.
         self._add_choice_select("image_grounding_mode", "Search grounding...",
                                 ('rag',) + IMAGE_GROUNDING_TOOL_MODES, IMAGE_GROUNDING_NOTES, 3,
