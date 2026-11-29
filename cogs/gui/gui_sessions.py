@@ -2320,6 +2320,14 @@ class SessionConfigView(BlockedGuard, ui.View):
         policy_sel.callback = policy_cb
         self.add_item(policy_sel)
 
+        # Bot owner only, and hidden rather than greyed: it is not a server's setting.
+        # Off drops <content_policy> from this session's replies; <hard_limits> stays.
+        if int(self.original_interaction.user.id) == int(defaultConfig.DISCORD_OWNER_ID):
+            policy_on = self.session.get("content_policy", True)
+            self._add_toggle(f"Content Policy: {'ON' if policy_on else 'OFF'}", policy_on,
+                             lambda v: self.session.__setitem__("content_policy", v),
+                             row=2, on_off_style=True)
+
     def _token_advice(self):
         """What this session's settings cost (`token_advice.session_advice`), each seat
         read with its own profile's config."""

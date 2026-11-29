@@ -88,6 +88,7 @@ def blueprint_settings(blueprint: Dict[str, Any]) -> Dict[str, Any]:
         "settle": blueprint.get("settle", {}),
         "name_wakewords": blueprint.get("name_wakewords", True),
         "server_context": blueprint.get("server_context", True),
+        "content_policy": blueprint.get("content_policy", True),
         "features": blueprint.get("features", {}),
     }))
 
@@ -1405,6 +1406,7 @@ class SessionManager:
             "settle": session_data.get("settle", {}),
             "name_wakewords": bool(session_data.get("name_wakewords", True)),
             "server_context": bool(session_data.get("server_context", True)),
+            "content_policy": bool(session_data.get("content_policy", True)),
             "features": session_data.get("features", {}),
         }))
 

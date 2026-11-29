@@ -476,7 +476,10 @@ class PromptBuilderMixin:
         # Appended last for recency, and the only content control with any effect on
         # OpenRouter and Ollama, which ignore safety_settings. An empty /mod override falls
         # back to the shipped wording, as HARD_LIMITS does, rather than removing it.
-        trailing_parts.append(self.cog.global_prompts.get("CONTENT_POLICY", "").strip() or DEFAULT_CONTENT_POLICY)
+        # The one exception is a session the bot owner switched it off in (Config tab,
+        # owner-only); <hard_limits> stays either way.
+        if not session or session.get("content_policy", True):
+            trailing_parts.append(self.cog.global_prompts.get("CONTENT_POLICY", "").strip() or DEFAULT_CONTENT_POLICY)
         trailing_parts.append(self.cog.global_prompts.get("HARD_LIMITS", "").strip() or DEFAULT_HARD_LIMITS)
 
         current_instructions_str = "\n\n".join(
