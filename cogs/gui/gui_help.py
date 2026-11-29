@@ -113,8 +113,6 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
 
     def _ticket_block(self) -> Optional[str]:
         """Why this user cannot open a ticket now, or None."""
-        if not self.cog.user_settings.is_registered(self.user_id):
-            return "Tickets need an account: create yours in `/start` first."
         if len(self.cog.tickets.rows(self.user_id, "open")) >= LIMIT_OPEN_TICKETS:
             return f"You have {LIMIT_OPEN_TICKETS} tickets open. Close one, or add to it."
         last = self.cog.ticket_times.get(self.user_id)
@@ -144,7 +142,7 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         if refusal:
             notes.append(f"-# MimicGuide here: {refusal}")
         if not self.operator and not self.cog.user_settings.is_registered(self.user_id):
-            notes.append("-# Tickets: create your account in `/start` first.")
+            notes.append("-# Tickets: without an account, only to report a message.")
         return text_embed("\n".join(lines + ([""] + notes if notes else [])), title="Help")
 
     def _home_items(self):
@@ -160,8 +158,7 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         else:
             unread = self.cog.tickets.unread(self.user_id)
             add_button(self, f"Tickets ({unread} new)" if unread else "Tickets", self._show_tickets,
-                       emoji="🎫", style=discord.ButtonStyle.primary,
-                       disabled=not self.cog.user_settings.is_registered(self.user_id))
+                       emoji="🎫", style=discord.ButtonStyle.primary)
 
     # the user's tickets
 
@@ -298,8 +295,6 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         await self._go(i, "home")
 
     async def _show_tickets(self, i):
-        if await refuse_unregistered(self.cog, i):
-            return
         await self._go(i, "tickets")
 
     async def _show_inbox(self, i):
@@ -369,10 +364,12 @@ class NewTicketModal(ui.Modal):
     def __init__(self, view: HelpView):
         super().__init__(title="New Ticket")
         self.view = view
+        offered = ([value for value in TICKET_CATEGORIES
+                    if value != "subscription" or view.cog.subscriptions.billing]
+                   if view.cog.user_settings.is_registered(view.user_id) else ["report"])
         self.category = ui.RadioGroup(options=[
-            discord.RadioGroupOption(label=label, value=value, default=value == "bug")
-            for value, label in TICKET_CATEGORIES.items()
-            if value != "subscription" or view.cog.subscriptions.billing])
+            discord.RadioGroupOption(label=TICKET_CATEGORIES[value], value=value, default=value == offered[0])
+            for value in offered])
         self.add_item(ui.Label(text="What is it about?", component=self.category))
         self.message = ui.TextInput(label="Message", style=discord.TextStyle.paragraph,
                                     max_length=TICKET_MESSAGE_MAX_CHARS,
@@ -384,8 +381,9 @@ class NewTicketModal(ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction):
         view, cog = self.view, self.view.cog
-        # Checked again here, not only when the button was drawn: minutes may have passed.
-        if await refuse_unregistered(cog, interaction):
+        # Checked again here, not only when the form was drawn: minutes may have passed.
+        # Reporting a message needs no account (Terms 3); every other kind does.
+        if self.category.value != "report" and await refuse_unregistered(cog, interaction):
             return
         block = view._ticket_block()
         if block or self.category.value not in TICKET_CATEGORIES:

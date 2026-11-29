@@ -646,7 +646,7 @@ HELP_CATEGORIES = {
             "**New Ticket** asks what it is about, your message, and optionally a link to a character's reply that went "
             "wrong (right-click it → Copy Message Link). The reply's generation trace goes with the ticket, which is usually "
             "the first thing anyone helping you needs.\n\n"
-            "You need an account (`/start`). Up to 3 tickets can be open at once, each holds up to 30 messages, and a new "
+            "You need an account (`/start`), except to report a message. Up to 3 tickets can be open at once, each holds up to 30 messages, and a new "
             "one can be opened every 10 minutes. Either side can close a ticket; a closed ticket is deleted 30 days later, "
             "and they are part of your `/data` export and go with your account."
         ),
@@ -766,7 +766,7 @@ WIZARD_COPY = {
         "of models (some free) plus images and speech; Google runs only its own and needs billing on. "
         "Change it any time in `/settings` → Override Defaults."
     ),
-    # The Create Account form's own text, above its two ticks and the provider choice.
+    # The Create Account form's own text, above its ticks and the provider choice.
     # `{date}` is the Terms' effective date: what is accepted is the version in force.
     "account": (
         "Creating an account is how you set MimicAI up: from then on your characters, keys and "
@@ -777,7 +777,9 @@ WIZARD_COPY = {
         "the reply you see.\n"
         "**What you control.** `/data` exports everything stored under your account, or deletes it, "
         "and can have the bot ignore your messages entirely.\n"
-        "**Content.** Every character writes for a general audience; MimicAI hosts no adult content.\n\n"
+        "**Content.** Every character writes for a general audience; MimicAI hosts no adult content.\n"
+        "**Age.** An account is for people 18 or older. Without one, you can still talk with the "
+        "characters in a session someone else runs in a server.\n\n"
         "This summarises the Terms of Service and Privacy Policy in force from {date}. "
         "**Read the Terms** on the setup screen shows both in full, as do `/terms` and `/privacy`."
     ),
@@ -969,7 +971,7 @@ DEFAULT_HELP_DOCS = {
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'I do not know where to begin.' Fix: Run `/start`.\n"
         "- Symptom: 'Which API key should I get first?' or 'Do I have to pay to use this?' Fix: OpenRouter. One key reaches a few hundred models and some of them are free to run (DeepSeek V4 0731, and OpenRouter's Free Models Router), and only models some host is known to serve without training on prompts are offered. It also runs images, speech and web search, so most people never need a second key.\n"
-        "- Symptom: 'The key step is locked.' or 'It says to run /start first.' Fix: Create your account first: press Create Account on step 1, tick the Terms and Privacy Policy, and choose a provider (OpenRouter is the one to start with). It is how you set MimicAI up: nothing can be created, borrowed or saved for you before it. The key step then asks for that provider's key, or, with the Subscription chosen, shows its tiers: the Subscription needs no key of your own, OpenRouter and Google do.\n"
+        "- Symptom: 'The key step is locked.' or 'It says to run /start first.' Fix: Create your account first: press Create Account on step 1, tick the Terms and Privacy Policy, confirm you are 18 or older, and choose a provider (OpenRouter is the one to start with). It is how you set MimicAI up: nothing can be created, borrowed or saved for you before it. The key step then asks for that provider's key, or, with the Subscription chosen, shows its tiers: the Subscription needs no key of your own, OpenRouter and Google do.\n"
         "- Symptom: 'Google refused my key.' Fix: Only a billing-enabled (paid) Google key is accepted. Turn billing on for the key's project, or choose OpenRouter instead.\n"
         "- Symptom: 'Add it to this channel is locked: needs an API key assigned to this server.' Fix: An administrator ticks the server in the key step's dropdown, or assigns a key in `/settings` -> API Keys.\n"
         "- Symptom: 'Add it to this channel is locked: needs an administrator.' Fix: Choosing a channel's cast needs server administrator permission, or Open casting. Ask an admin to run `/session config`, or make your own server to test in.\n"
@@ -1069,7 +1071,7 @@ DEFAULT_HELP_DOCS = {
         "Why a profile was rated Not Allowed: The dashboard shows a broad category -- 'Sexual content', 'Sexually-focused persona', 'Built as the user's romantic partner', 'Possessive or manipulative towards the user', 'Graphic violence', 'Real-world atrocity' (a real dictator, war criminal or terrorist known for mass killing, such as Hitler), 'Extremist promotion', 'Self-harm encouragement', 'Drug or alcohol promotion', 'Dangerous instructions or stunts', 'Hatred of a real group', 'Abusive towards the user', 'Portrays a private person', 'Poses as a real licensed professional', 'Minor safety' or 'Sexualises a real person' (both Refused), or a generic 'Content MimicAI does not host' -- and never a description of the persona itself.\n"
         "Disputing a verdict: A Not Allowed verdict is not reviewed on request: edit the profile and submit it again, and the new verdict replaces it. Contacting the bot operator is not a way to dispute a verdict. A refused profile's owner can ask for a review with Request Review on Content Safety, once per refusal -- except a refusal for sexualising a minor, which no person reviews: edit the profile and submit it again. A clearance is tied to the exact content that was flagged, so it lapses if the persona is edited afterwards.\n"
         "Where it is checked: Every path that speaks as a character asks the rating first. Adding a character to a session (the cast editor or `/session swap`) refuses one that cannot run, saying why -- a Not Allowed or Refused profile. One held for rating is added, and its check starts then. A character whose rating changed after it was added stays in the cast but is skipped without a word in the chat: `/session config`'s cast tab, `/session swap` and `/session view` mark it ⛔ with the reason. Someone who calls it by name -- its wakeword, a reply, an @ of its child bot -- is told why in the channel, once an hour. For a borrowed profile the rating is taken from the original owner's profile, so a borrower cannot downgrade it.\n"
-        "General-audience policy: Every reply, in every channel, carries a content policy at the end of its system instruction: no sexual content (affection and romance are fine), no graphic or gory violence, no slurs or hate, nothing encouraging or instructing self-harm, suicide, disordered eating, drug or alcohol abuse or dangerous stunts, no real instructions for weapons, explosives or crime, and nothing urging secrecy from parents or carers, isolation, or avoiding real help. The hard limits follow it. Both reach every provider, OpenRouter and Ollama included. The bot operator can reword the policy in `/mod`, but not remove it.\n"
+        "General-audience policy: Every reply, in every channel, carries a content policy at the end of its system instruction: no sexual content (affection and romance between characters are fine, but never as the partner of a person in the conversation), no graphic or gory violence, no slurs or hate, no threats or harassment of a real person, no looking up or sharing anyone's private information, nothing encouraging or instructing self-harm, suicide, disordered eating, drug or alcohol abuse or dangerous stunts, no real instructions for weapons, explosives or crime, and nothing urging secrecy from parents or carers, isolation, or avoiding real help. The hard limits follow it. Both reach every provider, OpenRouter and Ollama included. The bot operator can reword the policy in `/mod`, but not remove it.\n"
         "Provider Filters: Google models run at BLOCK_ONLY_HIGH in every channel. Google also keeps non-configurable protections against core harms such as child safety. Non-Google providers ignore these thresholds, which is why the content policy exists. Every image request is also told to draw for a general audience.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'I cannot share or publish my profile.' Fix: If it is Unrated, press Publish, Send or Send as Clone anyway: the press rates it. If it is Not Allowed, it cannot be shared or published until it is edited and rated Allowed.\n"
@@ -1493,11 +1495,11 @@ DEFAULT_HELP_DOCS = {
     "features/support_tickets.txt": (
         "Command: `/help` -> Tickets (the bot owner sees Inbox instead)\n"
         "Concept: A support ticket writes to the people who run this bot from inside Discord, without a support server. Replies come back to the same place, and the Tickets button counts tickets with something new. Nothing is sent by DM: open `/help` to read replies.\n"
-        "Opening one: `/help` -> Tickets -> New Ticket. Choose what it is about (Something's broken, Setup and API keys, Content rating, Idea or request, Something else), write the message, and optionally paste a link to a character's reply that went wrong (right-click the message -> Copy Message Link); that reply's generation trace is attached for the bot owner.\n"
-        "Limits: An account is needed (`/start`). Up to 3 tickets open at once, up to 30 messages in one ticket, 2,000 characters a message, and one new ticket every 10 minutes; a refused or failed one does not count.\n"
+        "Opening one: `/help` -> Tickets -> New Ticket. Choose what it is about (Something's broken, Setup and API keys, Content rating, Report a message, Idea or request, Something else), write the message, and optionally paste a link to a character's reply that went wrong (right-click the message -> Copy Message Link); that reply's generation trace is attached for the bot owner.\n"
+        "Limits: An account is needed (`/start`), except for Report a message, the one kind offered without one. Up to 3 tickets open at once, up to 30 messages in one ticket, 2,000 characters a message, and one new ticket every 10 minutes; a refused or failed one does not count.\n"
         "Closing and keeping: You or the bot owner can close a ticket; a closed one cannot be reopened, so open a new one if there is more to say. A closed ticket is deleted 30 days later, and opening an eleventh deletes your oldest closed one. Tickets are in your `/data` export and are deleted with your account.\n"
         "Troubleshooting / Symptoms:\n"
-        "- Symptom: 'The Tickets button is greyed out.' Fix: Create your account in `/start` first.\n"
+        "- Symptom: 'New Ticket only offers Report a message.' Fix: The other kinds need an account: create yours in `/start`.\n"
         "- Symptom: 'New Ticket is greyed out.' Fix: The line under the list says why: 3 tickets already open, or one opened in the last 10 minutes.\n"
         "- Symptom: 'I never got a reply in my DMs.' Fix: Replies are not sent by DM. Open `/help` -> Tickets; a ticket with a reply shows a bell.\n"
         "- Symptom: 'I can't reply to my ticket.' Fix: It is closed, or it has reached 30 messages. Open a new ticket."
@@ -1581,7 +1583,7 @@ WELCOME_CHANNEL_HINTS = ("welcome", "general", "lobby", "chat", "main", "bot")
 #: Keep this in step with the site. It is the same document, not a summary of one:
 #: shortening a clause here would leave the bot and the website disagreeing about what
 #: the operator has undertaken.
-LEGAL_EFFECTIVE_DATE = "24 November, 2026 (UTC)"
+LEGAL_EFFECTIVE_DATE = "29 November, 2026 (UTC)"
 
 LEGAL_DOCUMENTS = {
     "Terms of Service": {
@@ -1592,7 +1594,9 @@ LEGAL_DOCUMENTS = {
             "\"we\", \"us\" and \"our\". By inviting the bot, or "
             "interacting with the software, you agree to be bound by these Terms. You must "
             "meet the minimum age of digital consent in your country as required by "
-            "Discord's Terms of Service."
+            "Discord's Terms of Service, and be 18 or older to create an account. Without an "
+            "account, you can still talk with characters in a session someone else runs in a "
+            "server."
         ),
         "2. Software License (Self-Hosted)": (
             "The Software is provided under the Prosperity Public License 3.0.0. You are "
@@ -1609,7 +1613,8 @@ LEGAL_DOCUMENTS = {
             "age-restricted channels included. Profiles are rated before they can be "
             "shared or published, and a profile rated Not Allowed runs nowhere (Section "
             "7). In every channel, every profile is instructed to keep its replies "
-            "suitable for a general audience, and Gemini's safety filters are applied. "
+            "suitable for a general audience, and where a Google key pays, Google's "
+            "safety filters are applied. "
             "Every profile is also instructed never to write sexual content involving "
             "minors or a real, identifiable person, and never to encourage suicide, "
             "self-harm or disordered eating. These instructions guide the AI model; "

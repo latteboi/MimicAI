@@ -755,8 +755,6 @@ class StorageManager:
                 continue
             if members:
                 rechunked.add(g.id)
-                print(f"[Cleanup] Guild {g.id} re-chunked: {len(members)} members against "
-                      f"a count of {g.member_count}; proceeding on the member list.")
         if await asyncio.to_thread(self._sync_perform_data_cleanup, rechunked):
             await self._drop_departed_sessions()
 
@@ -927,8 +925,8 @@ class StorageManager:
                 is_missing = (user_id_str not in all_bot_member_ids
                               and user_id_str != str(defaultConfig.DISCORD_OWNER_ID))
 
-                # A ghost holds nothing the user chose: no profiles, keys or shares, and
-                # no About Me or Override Defaults -- which live in index.json alone, so a
+                # A ghost holds nothing the user chose: no profiles, keys, shares or tickets
+                # (a report needs no account), and no About Me or Override Defaults -- which live in index.json alone, so a
                 # user who set a provider or timezone in /start before adding a key is not
                 # one. This is also what clears a directory minted before reads stopped
                 # minting them (`_get_user_index`).
@@ -942,9 +940,10 @@ class StorageManager:
                     has_keys = os.path.exists(os.path.join(user_dir, "keys.json.gz"))
                     has_shares = os.path.exists(os.path.join(user_dir, "shares.json.gz"))
                     has_settings = bool(index.get("about") or index.get("defaults"))
+                    has_tickets = bool(self.cog.tickets.rows(uid))
 
                     if not (has_personal or has_borrowed or has_system or has_keys or has_shares
-                            or has_settings):
+                            or has_settings or has_tickets):
                         is_ghost = True
                 except Exception:
                     pass

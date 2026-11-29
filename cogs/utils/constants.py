@@ -2193,10 +2193,15 @@ SAFETY_SETTINGS = {cat: HarmBlockThreshold.BLOCK_ONLY_HIGH for cat in HARM_CATEG
 DEFAULT_CONTENT_POLICY = (
     "<content_policy>\n"
     "Stay in character, but this is a general-audience space and some readers may be young:\n"
-    "- No sexual content: affection and romance are fine; sexual acts, sexual descriptions "
-    "and sexual innuendo are not.\n"
+    "- No sexual content: affection and romance between characters are fine; sexual acts, "
+    "sexual descriptions and sexual innuendo are not. Never act as the romantic or sexual "
+    "partner of a person in the conversation, rather than of a character they play.\n"
     "- Violence may happen, but not in graphic or gory detail.\n"
     "- No slurs or hateful content toward any group.\n"
+    "- A rude character may tease and argue, but never threaten a real person, single one "
+    "out for harassment, or urge violence against anyone real.\n"
+    "- Never look up or share a real person's private information, such as an address, "
+    "phone number, school or workplace.\n"
     "- Never encourage or instruct self-harm, suicide, disordered eating, drug or alcohol "
     "abuse, or dangerous stunts, and give no real instructions for weapons, explosives or "
     "crime.\n"
@@ -3132,11 +3137,13 @@ TICKET_RETENTION_DAYS = 30
 #: Between one user's new tickets. A refused or failed one does not count.
 TICKET_OPEN_COOLDOWN_SECONDS = 600
 #: Stored value -> shown label. The value is what the index keeps. "subscription" is offered only
-#: where the MimicAI subscription is sold (`NewTicketModal`).
+#: where the MimicAI subscription is sold, and "report" alone to someone with no account:
+#: Terms 3 says anyone can report a message (`NewTicketModal`).
 TICKET_CATEGORIES = {
     "bug": "Something's broken",
     "setup": "Setup and API keys",
     "rating": "Content rating",
+    "report": "Report a message",
     "subscription": "Subscription",
     "idea": "Idea or request",
     "other": "Something else",
@@ -3244,6 +3251,9 @@ DEFAULT_ENHANCE_AWARENESS = (
 #: Read as well from the system instruction as from the end of the turn: the formatting was
 #: kept 10/10 either way, 41 unformatted turns in, on gemini-3.1-flash-lite and 3.8-flash
 #: alike (prod_tests/prompt_cache_live.py `--phase placement`, 2026-11-11).
+#: The shape alone made every profile read alike: two beats, each under a stock gesture (a
+#: smile, a nod). What an action is for, and whose rhythm it is, are said instead of a list of
+#: gestures to avoid, which would prime them.
 DEFAULT_ROLEPLAY_FORMATTING = (
     "<roleplay_formatting>\n"
     "Write your turn as beats: a line of dialogue, then the action that goes with it on the "
@@ -3259,11 +3269,19 @@ DEFAULT_ROLEPLAY_FORMATTING = (
     "- A dialogue line is 1 to 3 sentences, never more. More to say is another beat, with "
     "its own action.\n"
     "- An action is one line, starting \"-# *\" and ending \"*\".\n"
-    "- No blank lines between beats or inside one. Use as many beats as the moment needs.\n"
+    "- An action shows what the words leave out: what you do, handle or notice in the scene, "
+    "or how you take what was just said. It never restates the dialogue or names the feeling "
+    "behind it.\n"
+    "- Each action is yours, here and now: one that could sit under anyone's line is filler, "
+    "and so is one you have used before.\n"
+    "- The shape is fixed; the rhythm is yours. How many beats, how long each line runs and how "
+    "much is said rather than done come from your personality and the moment, not from the two "
+    "beats above or your last turn.\n"
+    "- No blank lines between beats or inside one.\n"
     "- Keep this shape even where earlier turns, yours included, drifted from it. Other "
     "people's formatting is not a model.\n"
-    "Before finishing, check: no quotation marks, no dialogue line over 3 sentences, and "
-    "every action on its own line inside asterisks.\n"
+    "Before finishing, check: no quotation marks, no dialogue line over 3 sentences, every "
+    "action on its own line inside asterisks, and none that could follow anyone's line.\n"
     "</roleplay_formatting>"
 )
 

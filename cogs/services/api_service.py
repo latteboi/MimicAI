@@ -76,6 +76,9 @@ from .api.rest_view import _BlobRef, _EnumStr, _RestView
 _RATE_LIMIT_REST_DEFAULT = 10.0
 _RATE_LIMIT_REST_MIN = 2.0
 _RATE_LIMIT_REST_MAX = 600.0
+# OpenRouter's `free-models-per-day` names its reset, at UTC midnight: capped at ten minutes,
+# every summariser on a spent key re-asked all day and logged each refusal.
+_RATE_LIMIT_REST_DAILY_MAX = 86400.0
 
 _GOOGLE_RETRY_DELAY = re.compile(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"')
 # Quoted either way: OpenRouter's error body arrives as JSON text, or as the repr of a dict
@@ -109,6 +112,8 @@ def _rate_limit_rest_seconds(error: BaseException, now: Optional[float] = None) 
         # Milliseconds since the epoch; seconds are accepted too.
         reset_at = reset / 1000 if reset > 10_000_000_000 else reset
         rest = reset_at - (time.time() if now is None else now)
+        if "per-day" in err_str:
+            return min(max(rest, _RATE_LIMIT_REST_MIN), _RATE_LIMIT_REST_DAILY_MAX)
     elif match := _UPSTREAM_RETRY_AFTER.search(err_str):
         # Floored at the default, never shortened by it: the host is answering for
         # itself, and the pool behind a free model is shared with everyone else asking
@@ -179,6 +184,14 @@ class MissingKeyError(ValueError):
     this way, and its "key not found" must not stand in for the failure that actually
     ended the chain.
     """
+
+
+def key_state_failure(error: BaseException) -> bool:
+    """A rate limit, a rest, or a spent OpenRouter balance: the state of whoever's key paid,
+    which clears or is theirs to top up -- never a fault for the journal."""
+    reason = _format_api_error(error)
+    return (getattr(error, "rate_limited", False) or "Rate Limit" in reason
+            or "Insufficient Credits" in reason)
 
 
 def _refuse_if_resting(cog, api_key: str, model_id: str) -> None:
@@ -458,11 +471,11 @@ class APIService:
                     raise
                 if last_error is None or not isinstance(e, MissingKeyError):
                     last_error = e
-                # Traffic and a timeout clear by themselves, and the fallback answering is
-                # the chain working. Neither is recorded, so a model that later fails for
-                # good still gets its one line.
+                # Traffic and a timeout clear by themselves, and a spent balance is one
+                # owner's key, not the model. None is recorded, so a model that later fails
+                # for good still gets its one line.
                 reason = _format_api_error(e)
-                transient = "Rate Limit" in reason or isinstance(e, (asyncio.TimeoutError, TimeoutError))
+                transient = key_state_failure(e) or isinstance(e, (asyncio.TimeoutError, TimeoutError))
                 if i + 1 < len(attempts) and not transient and (label, name) not in _FALLBACK_LOGGED:
                     _FALLBACK_LOGGED[(label, name)] = None
                     while len(_FALLBACK_LOGGED) > _FALLBACK_LOGGED_MAX:

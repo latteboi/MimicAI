@@ -48,7 +48,7 @@ _STATIC_DASHBOARDS = [
                 "Under it, the current step's text and buttons; a dropdown jumps to any step",
                 "Steps that cannot be done from here are greyed with the reason, not hidden",
                 "Step 1 Create your account: Create Account opens a form to accept the Terms and "
-                "Privacy Policy and choose the MimicAI Subscription (recommended, where sold), "
+                "Privacy Policy, confirm you are 18 or older, and choose the MimicAI Subscription (recommended, where sold), "
                 "OpenRouter or Google (paid key); submitting registers you, and nothing is stored before it. "
                 "Read the Terms opens /terms. Picked again later, the step switches provider",
                 "Step 2 Add your API key: Get a key (link), Paste key (made your Personal key), "
@@ -73,7 +73,7 @@ _STATIC_DASHBOARDS = [
                 "Ask MimicGuide: a form for one question, answered from the docs, only to you",
                 "MimicGuide here / Remove MimicGuide: the guide into this channel's session or out; "
                 "administrators, or anyone under Open casting; servers only, greyed with the reason",
-                "Tickets (n new): your support tickets; greyed until you create your account in /start",
+                "Tickets (n new): your support tickets; without an account, only Report a message",
             ]),
             ("Tickets", [
                 "Your tickets, a bell on any with something new; a dropdown opens one",

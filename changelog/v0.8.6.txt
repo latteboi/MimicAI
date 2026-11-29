@@ -1,0 +1,7 @@
+v0.8.6 Beta — 2026-11-29 (UTC)
+Creating an account is now for people 18 or older, and anyone can report a message in `/help`.
+## **Added**
+- **Report a message without an account.** `/help` → Tickets → New Ticket offers *Report a message* to anyone. The other kinds of ticket still need an account.
+## **Changed**
+- **An account is for people 18 or older.** `/start` → Create Account asks you to confirm it with a third tick. Without an account, you can still talk with the characters in a session someone else runs in a server.
+- **The Terms of Service are revised, effective 29 November 2026.** Section 1 says an account is for people 18 or older, and Section 3 that Google's safety filters apply where a Google key pays.

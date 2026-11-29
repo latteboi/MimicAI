@@ -22,6 +22,7 @@ async def _no_progress(_text: str) -> None:
     pass
 from ...utils.helpers import _format_api_error, _resolve_zoneinfo, restamp_turn, resolve_thinking_params, turn_posted_at
 from ...managers.session_manager import SessionManager, intern_turn, reply_tags, turn_lookup, with_reply
+from ..api_service import key_state_failure
 
 #: What the settings modal wrote into every session it saved, typed or not: the shipped
 #: pair of the day, seeded rather than resolved. Read as unset, so those sessions follow
@@ -466,8 +467,11 @@ class SessionCompactionMixin:
                     guild_id=guild_id, user_id=session.get("owner_id")),
                 _attempt, label="Session synopsis")
         except Exception as e:
-            # Phrased: `{e}` is the provider's JSON body, a kilobyte a line in the journal.
-            print(f"[Compaction] Synopsis generation failed for channel {channel_id}: {_format_api_error(e)}")
+            # A spent or rate-limited key is the owner's, and the turns wait unfolded for
+            # the next fold's worth (`_compaction_retry_at`). Phrased: `{e}` is the
+            # provider's JSON body, a kilobyte a line in the journal.
+            if not key_state_failure(e):
+                print(f"[Compaction] Synopsis generation failed for channel {channel_id}: {_format_api_error(e)}")
             return None
 
         text = getattr(resp, "text", None) if resp else None

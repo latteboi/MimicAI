@@ -29,6 +29,7 @@ Prose lives in `content.WIZARD_COPY`, and depth is not repeated: each step names
 """
 
 import asyncio
+import aiohttp
 import discord
 from discord import ui
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -507,6 +508,8 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
             except discord.HTTPException as e:
                 if e.status < 500:
                     return  # dismissed, or the token lapsed: nothing left to paint
+            except (aiohttp.ClientError, OSError):
+                pass  # a dropped connection: the next tick paints it
             except Exception as e:
                 print(f"StartWizardView watch: {type(e).__name__}({e})")
 
@@ -1088,9 +1091,12 @@ _ACCOUNT_PROVIDERS = {
     "gemini": ("Google", "Your own key, Google's models only. Needs billing turned on."),
 }
 
-#: What Create Account must have ticked, every one.
+#: What Create Account must have ticked, every one. An account is 18+ (Terms 1), as
+#: OpenRouter's and Google's API terms are; Discord tells a bot nothing of a user's age
+#: (only `nsfw` commands are gated on it), so the tick is the user's word.
 _CONSENTS = {"terms": "I accept the Terms of Service",
-             "privacy": "I have read the Privacy Policy"}
+             "privacy": "I have read the Privacy Policy",
+             "age": "I am 18 or older"}
 
 
 class CreateAccountModal(ui.Modal):
@@ -1110,7 +1116,7 @@ class CreateAccountModal(ui.Modal):
             min_values=len(_CONSENTS), max_values=len(_CONSENTS),
             options=[discord.CheckboxGroupOption(label=label, value=value)
                      for value, label in _CONSENTS.items()])
-        self.add_item(ui.Label(text="Tick both to continue", component=self.consent))
+        self.add_item(ui.Label(text="Tick all three to continue", component=self.consent))
         self.offered = offered_providers(wizard.cog.subscriptions.sells)
         self.provider = ui.RadioGroup(options=[
             discord.RadioGroupOption(label=_ACCOUNT_PROVIDERS[value][0] + (" (recommended)" if n == 0 else ""),
@@ -1124,6 +1130,6 @@ class CreateAccountModal(ui.Modal):
         # Discord enforces both, but this is where an account is made, so it is checked here.
         if set(self.consent.values) != set(_CONSENTS) or self.provider.value not in self.offered:
             await interaction.response.send_message(
-                embed=text_embed("Tick both boxes and choose a provider to create your account."), ephemeral=True)
+                embed=text_embed("Tick all three boxes and choose a provider to create your account."), ephemeral=True)
             return
         await self.wizard._choose(interaction, self.provider.value)
