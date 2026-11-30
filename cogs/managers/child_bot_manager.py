@@ -17,7 +17,7 @@ from ..utils.constants import (
     DEFAULT_IMAGE_APPEARANCE, DEFAULT_IMAGE_GROUNDING, DEFAULT_IMAGE_MODEL,
     IMAGE_OUTPUT_KEYS, IMAGE_SAMPLING_KEYS, PROFILE_MESSAGE_MAX_LENGTH,
 )
-from ..utils.constants import SAFETY_SETTINGS
+from ..utils.constants import IMAGE_REF_ATTACHED, IMAGE_REF_REPLIED, SAFETY_SETTINGS
 from ..utils.helpers import (_split_into_sentences_with_abbreviations,
                              _yield_message_chunks, apply_typing_cursor, attachment_mime, image_command_prompt, image_rag_enabled,
                              typing_cursor_cost, upload_too_large)
@@ -1176,13 +1176,16 @@ class ChildBotManager:
             ref_image = next((a for a in replied_to_data.get("attachments") or ()
                               if attachment_mime(a).startswith("image/") and not over_attachment_limit(a)), None)
             if ref_image:
-                reference_image_urls.append({"url": ref_image["url"], "mime_type": attachment_mime(ref_image)})
+                reference_image_urls.append({"url": ref_image["url"], "mime_type": attachment_mime(ref_image),
+                                             "reference": IMAGE_REF_REPLIED})
 
             attachments_data = message_data.get("attachments", [])
             if len(reference_image_urls) < 10 and attachments_data:
                 for attachment in attachments_data:
-                    if attachment.get("url") and not over_attachment_limit(attachment):
-                        reference_image_urls.append({"url": attachment.get("url"), "mime_type": attachment.get("content_type", "image/png")})
+                    if (attachment.get("url") and attachment_mime(attachment).startswith("image/")
+                            and not over_attachment_limit(attachment)):
+                        reference_image_urls.append({"url": attachment.get("url"), "mime_type": attachment_mime(attachment),
+                                                     "reference": IMAGE_REF_ATTACHED})
                         if len(reference_image_urls) >= 10:
                             break
 

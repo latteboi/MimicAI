@@ -26,8 +26,8 @@ from .function_calls import (as_openai_tools, calls_forbidden, from_openrouter_m
 from .output_cap import output_cap, refused_output_cap
 from .rest_view import _BlobRef, _RestView
 from .streaming import (
-    _FILE_BLOB_TOKEN, _aiter_streamed_body, _discard_staged, _plan_streamed_body,
-    _stream_to_tempfile,
+    _FILE_BLOB_TOKEN, _aiter_streamed_body, _close_body_segments, _discard_staged,
+    _plan_streamed_body, _stream_to_tempfile,
 )
 
 
@@ -74,6 +74,60 @@ def _session_id(system_instruction: str) -> str:
     prompt text travels as an id."""
     head = system_instruction.partition("<session_synopsis>")[0]
     return hashlib.sha256(head.encode()).hexdigest()[:32]
+
+
+class OpenRouterThoughtResponse:
+    """One reply, in the attribute surface GoogleRESTResponse presents.
+
+    Module-level, and holding no reference to itself: a class built inside the call, or
+    `self.raw = self`, leaves each reply (and the parsed body it closed over) to the cyclic
+    collector instead of freeing it when the last reader lets go.
+    """
+
+    def __init__(self, content, reasoning, finish_reason, input_toks, output_toks,
+                 billed_cost=None, served_tier=None, served_by=None,
+                 function_calls=None, cached_toks=0, native_finish_reason=None,
+                 annotations=None):
+        self.text = content
+        #: Normalised the same way GoogleRESTResponse normalises its own,
+        #: so a dispatcher never branches on which provider answered.
+        self.function_calls = function_calls or []
+        self.thought = reasoning or ""
+        self.input_tokens = input_toks
+        self.output_tokens = output_toks
+        #: The part of `input_tokens` the host served from its prefix cache.
+        self.cached_tokens = cached_toks
+        self.reasoning_tokens = int(len(self.thought) / 3.8) if self.thought else 0
+        #: What OpenRouter says it charged, and which tier served it. The
+        #: gateway returns both unasked. Kept as None when absent rather
+        #: than defaulted to 0.0, because a turn that reported no cost and
+        #: a turn that genuinely cost nothing are different facts and
+        #: `/session audit` labels them differently.
+        self.billed_cost = billed_cost
+        self.service_tier = served_tier
+        #: The host OpenRouter says served it ("Google AI Studio"), which
+        #: is the only evidence a pin was honoured rather than fallen past.
+        self.served_by = served_by
+
+        # One _RestView in place of four throwaway classes per response:
+        # it presents the same candidates[0].content.parts[].text surface
+        # and gives finish_reason its .name through _EnumStr.
+        self.candidates = [_RestView({
+            'content': {'parts': [{'text': content}]},
+            'finish_reason': finish_reason,
+            # The host's own, which `finish_reason` normalises away: Google's
+            # PROHIBITED_CONTENT reads as a bare "content_filter" without it.
+            'native_finish_reason': native_finish_reason,
+            'grounding_metadata': _grounding_metadata(annotations),
+        })]
+
+    @property
+    def raw(self):
+        """GoogleRESTResponse keeps its candidates under `.raw` as well, and that is
+        where every reader of citations looks."""
+        return self
+
+    def __bool__(self): return True
 
 
 class OpenRouterModel:
@@ -350,12 +404,17 @@ class OpenRouterModel:
                 # request on the wire matches the buffered one this replaces.
                 segments, content_length = _plan_streamed_body(payload, blob_files)
                 payload.clear()
-                response = await client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    content=_aiter_streamed_body(segments),
-                    headers={**headers, "Content-Type": "application/json",
-                             "Content-Length": str(content_length)},
-                    timeout=120.0)
+                try:
+                    response = await client.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        content=_aiter_streamed_body(segments),
+                        headers={**headers, "Content-Type": "application/json",
+                                 "Content-Length": str(content_length)},
+                        timeout=120.0)
+                finally:
+                    # The body closes its handles only once httpx starts reading it: a
+                    # connect error or a cancel before that would leave them open.
+                    _close_body_segments(segments)
             else:
                 response = await client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers, timeout=120.0)
             if response.status_code != 200:
@@ -387,48 +446,6 @@ class OpenRouterModel:
             msg_obj = choice['message']
             usage_obj = data.get('usage', {})
 
-            class OpenRouterThoughtResponse:
-                def __init__(self, content, reasoning, finish_reason, input_toks, output_toks,
-                             billed_cost=None, served_tier=None, served_by=None,
-                             function_calls=None, cached_toks=0, native_finish_reason=None):
-                    self.text = content
-                    #: Normalised the same way GoogleRESTResponse normalises its own,
-                    #: so a dispatcher never branches on which provider answered.
-                    self.function_calls = function_calls or []
-                    self.thought = reasoning or ""
-                    self.input_tokens = input_toks
-                    self.output_tokens = output_toks
-                    #: The part of `input_tokens` the host served from its prefix cache.
-                    self.cached_tokens = cached_toks
-                    self.reasoning_tokens = int(len(self.thought) / 3.8) if self.thought else 0
-                    #: What OpenRouter says it charged, and which tier served it. The
-                    #: gateway returns both unasked. Kept as None when absent rather
-                    #: than defaulted to 0.0, because a turn that reported no cost and
-                    #: a turn that genuinely cost nothing are different facts and
-                    #: `/session audit` labels them differently.
-                    self.billed_cost = billed_cost
-                    self.service_tier = served_tier
-                    #: The host OpenRouter says served it ("Google AI Studio"), which
-                    #: is the only evidence a pin was honoured rather than fallen past.
-                    self.served_by = served_by
-
-                    # One _RestView in place of four throwaway classes per response:
-                    # it presents the same candidates[0].content.parts[].text surface
-                    # and gives finish_reason its .name through _EnumStr.
-                    self.candidates = [_RestView({
-                        'content': {'parts': [{'text': content}]},
-                        'finish_reason': finish_reason,
-                        # The host's own, which `finish_reason` normalises away: Google's
-                        # PROHIBITED_CONTENT reads as a bare "content_filter" without it.
-                        'native_finish_reason': native_finish_reason,
-                        'grounding_metadata': _grounding_metadata(msg_obj.get('annotations')),
-                    })]
-                    #: GoogleRESTResponse keeps its candidates under `.raw` as well, and
-                    #: that is where every reader of citations looks.
-                    self.raw = self
-
-                def __bool__(self): return True
-
             return OpenRouterThoughtResponse(
                 # A reply with no text (all reasoning, or a refusal) is `"content": null`,
                 # which a .get default does not catch -- and every caller strips `.text`.
@@ -443,6 +460,7 @@ class OpenRouterModel:
                 function_calls=from_openrouter_message(msg_obj),
                 cached_toks=(usage_obj.get('prompt_tokens_details') or {}).get('cached_tokens') or 0,
                 native_finish_reason=choice.get('native_finish_reason'),
+                annotations=msg_obj.get('annotations'),
             )
         except httpx.RequestError as e:
             # httpx's ReadError and its kin carry no message: name the class instead.

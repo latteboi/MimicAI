@@ -16,7 +16,7 @@ from ..utils.constants import (
     DEFAULT_GROUNDING_RAG_PAYLOAD,
 )
 from ..utils.helpers import (_format_api_error, _truncate_text_by_char,
-                            resolve_thinking_params, URL_FETCH_PATTERN)
+                            resolve_thinking_params, links_to_read)
 from ..utils.net_guard import UnsafeURL, safe_stream
 from .api_service import MissingKeyError
 
@@ -378,7 +378,7 @@ class ToolsService:
 
         text_contexts = []
         media_parts = []
-        found_urls = URL_FETCH_PATTERN.findall(content)
+        found_urls = links_to_read(content)
         if not found_urls:
             return [], [], warnings
 

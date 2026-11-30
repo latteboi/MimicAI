@@ -14,6 +14,7 @@ import datetime
 import time
 from zoneinfo import ZoneInfo
 from typing import List, Dict, Tuple, Any, Optional, Union
+from urllib.parse import urlsplit
 import orjson as json
 from .constants import (
     defaultConfig, ATTACHMENT_TAG, ATTACHMENT_TAG_DEFAULT, ATTACHMENT_TAG_KINDS,
@@ -53,6 +54,7 @@ from .constants import (
     GOOGLE_VOICE_PREFIX, PROSE_DIRECTED_TTS_MODELS, TTS_VOICE_LOOKUP,
     LIMIT_SERVER_EMOJIS, SERVER_TOPIC_MAX_CHARS,
 )
+from .constants import GIF_LINK_HOSTS
 
 
 #: Discord serves six default avatars at this path. A profile with no avatar of its
@@ -777,6 +779,22 @@ def is_citation_subtext(content: str) -> bool:
 #: A link URL Context opens: a scheme or a bare `www.`. Also what decides that a message
 #: counts against ROUND_URL_MESSAGES_MAX, so the two cannot disagree.
 URL_FETCH_PATTERN = re.compile(r'https?://[^\s<>"]+|www\.[^\s<>"]+')
+
+
+def is_gif_link(url: str) -> bool:
+    """Whether `url` is on a GIF picker's site (GIF_LINK_HOSTS), subdomains included."""
+    host = (urlsplit(url if "://" in url else f"http://{url}").hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in GIF_LINK_HOSTS)
+
+
+def links_to_read(text: Optional[str]) -> List[str]:
+    """The links in `text` URL Context opens: all but a GIF picker's.
+
+    A GIF's picture comes from Discord's own preview (`triggers.gif_files`), and its page
+    holds nothing to read -- Klipy's answers anything but a browser with a 403, which
+    reached the channel as a URL Fetching Failed warning for every GIF sent.
+    """
+    return [url for url in URL_FETCH_PATTERN.findall(text or "") if not is_gif_link(url)]
 #: A bare link: anchored on its scheme, and stopped at whitespace, a quote or an angle
 #: bracket, since error text quotes the URL it failed on as 'https://...'.
 _BARE_LINK = re.compile(r"https?://[^\s<>'\"]+")
@@ -1225,6 +1243,12 @@ def image_suffix_for_mime(mime_type: Optional[str]) -> str:
     """The suffix a generated image is saved under. PNG when the type is missing or unknown,
     which is what every generated image was before a provider could answer in another."""
     return IMAGE_MIME_SUFFIXES.get(str(mime_type or "").split(";", 1)[0].strip().lower(), ".png")
+
+
+def reference_label(n: int, source: Optional[str]) -> str:
+    """How reference image `n` is named to an image model. `n` is its position among the
+    images the adapter actually sends, so a dropped one leaves no number behind."""
+    return f"Image {n} ({source})" if source else f"Image {n}"
 
 
 def check_portrait_upload(image: Any) -> Tuple[Optional[str], Optional[str]]:

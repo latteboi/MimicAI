@@ -39,9 +39,16 @@ def refused_output_cap(model: str, status: int, detail: str) -> bool:
 
     400 only: OpenRouter's out-of-credit error is a 402 that also names `max_tokens`,
     and retrying that uncapped would ask for more credit, not less.
+
+    True for a model already recorded, too: two first calls sent capped at once both get
+    the 400, and the one that loses the race to record it must retry as well. That cannot
+    loop, because only a call that sent the cap asks, and the retry sends none.
     """
-    if (status != 400 or model in _REFUSED or len(_REFUSED) >= _REFUSED_MAX
-            or not _CAP_ERROR.search(detail or "")):
+    if status != 400 or not _CAP_ERROR.search(detail or ""):
+        return False
+    if model in _REFUSED:
+        return True
+    if len(_REFUSED) >= _REFUSED_MAX:
         return False
     _REFUSED.add(model)
     print(f"{model} refused a {defaultConfig.LIMIT_OUTPUT_TOKENS}-token output cap; "

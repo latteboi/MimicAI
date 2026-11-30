@@ -82,7 +82,9 @@ class ImageRoundMixin:
 
             parts = [final_prompt_text]
             for ref in ref_images[:10]:
-                parts.append({"url": ref["url"], "mime_type": ref.get("mime_type", "image/png")})
+                # Numbered only: the round's turn data does not say who posted which.
+                parts.append({"url": ref["url"], "mime_type": ref.get("mime_type", "image/png"),
+                              "reference": None})
 
             # Determine safety
             dynamic_safety_settings = SAFETY_SETTINGS

@@ -18,7 +18,7 @@ from ..utils.constants import (
     TEXT_ATTACHMENT_EXTENSIONS, GOOGLE_VOICE_PREFIX, VOICE_KEY_REUSE_SECONDS, ERR_REASON_LOW_MEMORY,
     VOICE_SAMPLE_GEMINI_ACCEPTED, VOICE_SAMPLE_GEMINI_REFUSED, VOICE_SAMPLE_GEMINI_UNCHECKED,
 )
-from ..utils.constants import IMAGE_CONTENT_POLICY, SAFETY_SETTINGS
+from ..utils.constants import IMAGE_CONTENT_POLICY, IMAGE_REF_ATTACHED, IMAGE_REF_REPLIED, SAFETY_SETTINGS
 from ..managers.ignored_users import IGNORED
 from ..utils.helpers import _add_inline_citations, _format_api_error, _format_citation_subtext, _scrub_response_text, generated_image_attachment, image_command_prefix, image_command_prompt, image_rag_enabled, image_suffix_for_mime, is_gateway_shutdown, resolve_image_output_params, resolve_typing_cursor, speaks_verbatim, tighten_line_spacing
 from ..utils.attachment_limits import over_attachment_limit, refuse_oversized_upload, skipped_attachment_note
@@ -300,7 +300,8 @@ class MediaService:
                                 image_model = img_model_raw
                                 parts = [package['prompt_text']]
                                 for ref in package.get("reference_image_urls", []):
-                                    parts.append({"url": ref["url"], "mime_type": ref.get("mime_type", "image/png")})
+                                    parts.append({"url": ref["url"], "mime_type": ref.get("mime_type", "image/png"),
+                                                  "reference": ref.get("reference")})
 
                                 status = "api_error"
                                 response = None
@@ -958,14 +959,16 @@ class MediaService:
                     for attachment in ref_msg.attachments:
                         if (attachment.content_type and attachment.content_type.startswith("image/")
                                 and not over_attachment_limit(attachment)):
-                            reference_image_urls.append({"url": attachment.url, "mime_type": attachment.content_type})
+                            reference_image_urls.append({"url": attachment.url, "mime_type": attachment.content_type,
+                                                         "reference": IMAGE_REF_REPLIED})
                             if len(reference_image_urls) >= 2: break
             
             if len(reference_image_urls) < 10 and message.attachments:
                 for attachment in message.attachments:
                     if (attachment.content_type and attachment.content_type.startswith("image/")
                             and not over_attachment_limit(attachment)):
-                        reference_image_urls.append({"url": attachment.url, "mime_type": attachment.content_type})
+                        reference_image_urls.append({"url": attachment.url, "mime_type": attachment.content_type,
+                                                     "reference": IMAGE_REF_ATTACHED})
                         if len(reference_image_urls) >= 10: break
 
             # Define local variables required for grounding logic

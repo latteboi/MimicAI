@@ -898,6 +898,15 @@ DEFAULT_IMAGE_FAILED = (
 DEFAULT_IMAGE_APPEARANCE = "Your appearance:\n{appearance}\n\nUser's prompt:\n{prompt}"
 DEFAULT_IMAGE_GROUNDING = "{prompt}\n\nUse this information to help generate the image:\n{grounding}"
 
+#: Where a reference image came from, named beside its number (`helpers.reference_label`) so a
+#: prompt saying "the one I replied to" has something to point at. A part carrying a
+#: `reference` key is numbered; its value is the source, or empty for the number alone.
+IMAGE_REF_REPLIED = "from the message replied to"
+IMAGE_REF_ATTACHED = "attached to the request"
+#: Heads the numbered list OpenRouter's Image API gets in its prompt: it takes the images in a
+#: separate array, so nothing can sit beside each one.
+IMAGE_REF_LEGEND = "Reference images, in the order attached:"
+
 
 # --- Speech and voices --------------------------------------------------------
 
@@ -1335,6 +1344,19 @@ ATTACHMENT_TAG = "[Attached {kind}: {filename}]"
 DISCORD_NOTICE_TAG = "[Discord: {text}]"
 #: A sticker, by name. One with a picture is shown as well (`triggers.sticker_files`).
 STICKER_TAG = "[Sticker: {name}]"
+#: A GIF from Discord's GIF picker, named by its site: shown as the still Discord made for
+#: it (`triggers.gif_files`), the way a sticker is shown.
+GIF_TAG = "[GIF from {source}]"
+#: Sites whose links are GIFs to show, not pages to read (`helpers.links_to_read`). Discord's
+#: GIF picker sends their links, and Klipy answers anything but a browser with a 403.
+GIF_LINK_HOSTS = ("tenor.com", "klipy.com", "giphy.com")
+#: How long a GIF link's preview is waited for when its message arrived without one: Discord
+#: attaches it a moment later, and the bot keeps no message cache to see it land.
+GIF_PREVIEW_WAIT_SECONDS = 1.5
+#: GIF stills the bot keeps its own copy of (`triggers._local_still`), newest first, and
+#: the most one may weigh. Discord's stills run to tens of KB.
+GIF_STILLS_KEPT = 128
+GIF_STILL_MAX_BYTES = 4 * 1024 * 1024
 
 #: A reply's `<reply_context>`. A replied-to turn the reader has in view is tagged `[#n]`
 #: in its header for that one prompt and the reply names the tag, with no quote; one it

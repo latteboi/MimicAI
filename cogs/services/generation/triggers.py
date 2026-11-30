@@ -1,20 +1,28 @@
+import os
 import uuid
+import asyncio
 import discord
 import datetime
 import unicodedata
+from collections import OrderedDict
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 from ...utils.helpers import (
     _format_history_entry, _get_user_hash, attachment_mime, attachment_tag, CUSTOM_EMOJI_PATTERN,
-    image_command_prefix, image_command_prompt, is_media_attachment, URL_FETCH_PATTERN,
+    image_command_prefix, image_command_prompt, is_gif_link, is_media_attachment, links_to_read,
+    URL_FETCH_PATTERN,
 )
 from ...utils.attachment_limits import over_attachment_limit, skipped_attachment_note
 from ...utils.http_client import get_shared_client
+from ..api.streaming import _stream_to_tempfile
 from ...managers.session_manager import feature_allowed, intern_turn, log_user_turn, reply_quote
 from ...managers.ignored_users import IGNORED
 from ...utils.constants import (
-    defaultConfig, DISCORD_NOTICE_TAG, ROUND_EMOJI_MAX, ROUND_MEDIA_MAX, ROUND_MEDIA_SKIPPED_NOTE,
-    ROUND_URL_MESSAGES_MAX, STICKER_TAG, is_guild_admin,
+    defaultConfig, DISCORD_NOTICE_TAG, GIF_PREVIEW_WAIT_SECONDS, GIF_STILL_MAX_BYTES, GIF_STILLS_KEPT,
+    GIF_TAG, IMAGE_SUFFIX_MIMES,
+    ROUND_EMOJI_MAX, ROUND_MEDIA_MAX, ROUND_MEDIA_SKIPPED_NOTE, ROUND_URL_MESSAGES_MAX, STICKER_TAG,
+    is_guild_admin,
 )
 from ...utils.discord_cdn import unsigned_attachment_url
 from ...utils.signatures import unsign
@@ -64,6 +72,111 @@ def sticker_files(message: Any) -> List[Dict[str, Any]]:
             for s in getattr(message, "stickers", ()) if s.format is not discord.StickerFormatType.lottie]
 
 
+#: A GIF preview's still, typed by its file's extension. Google uploads a picture under the
+#: type it is handed, so a still whose type cannot be told is left out, never guessed -- and
+#: so is a `.gif` one: Gemini documents PNG, JPEG and WebP, and refuses `image/gif`.
+_GIF_STILL_MIMES = IMAGE_SUFFIX_MIMES
+
+
+def gif_files(message: Any) -> List[Dict[str, Any]]:
+    """The still Discord made for each GIF a message links (a `gifv` preview: Tenor, Klipy,
+    Giphy), as the attachment dicts a round sends a model, labelled as a sticker is.
+
+    Discord's copy on its own media proxy, never the GIF site's page: Klipy answers anything
+    but a browser with a 403 (`helpers.links_to_read`). A still, because the animation
+    Discord holds is an MP4, which most providers cannot read.
+    """
+    files = []
+    for embed in getattr(message, "embeds", ()):
+        if embed.type != "gifv":
+            continue
+        source = embed.thumbnail.url or ""
+        path = urlsplit(source).path
+        ext = os.path.splitext(path)[1].lower()
+        site = embed.provider.name or urlsplit(embed.url or source).hostname or "a link"
+        mime = _GIF_STILL_MIMES.get(ext)
+        if not mime:
+            # Which sites' stills are lost, and why: the only way to see it from here.
+            print(f"GIF preview from {site} left out: its still is {ext or 'untyped'}, not PNG, JPEG or WebP.")
+            continue
+        # Discord's copy, not Klipy's: Discord flattens the still to one frame, where the
+        # site's file can be the whole animation (an animated WebP of 200 frames).
+        files.append({"url": embed.thumbnail.proxy_url or source, "filename": os.path.basename(path),
+                      "content_type": mime, "label": GIF_TAG.format(source=site), "gif_still": True})
+    return files
+
+
+async def gif_previews(message: Any) -> List[Dict[str, Any]]:
+    """`gif_files`, waiting once for a preview Discord has yet to attach, each still on the
+    bot's own copy (`fetched_stills`).
+
+    Discord adds a link's preview a moment after the message, and with no message cache
+    (`max_messages=None`) the bot never sees it land: a GIF link that arrived without one is
+    fetched again after GIF_PREVIEW_WAIT_SECONDS. Still without one, the cast reads the link.
+    """
+    files = gif_files(message)
+    if not files and any(is_gif_link(url) for url in URL_FETCH_PATTERN.findall(getattr(message, "content", None) or "")):
+        await asyncio.sleep(GIF_PREVIEW_WAIT_SECONDS)
+        try:
+            files = gif_files(await message.channel.fetch_message(message.id))
+        except Exception:
+            files = []
+    return await fetched_stills(files)
+
+
+#: The GIF stills the bot has fetched, by Discord's proxy address, oldest first. The files
+#: are this cache's own: one falling out is deleted.
+# ponytail: files from before a restart stay in the temp dir until the OS clears it.
+_GIF_STILLS: "OrderedDict[str, str]" = OrderedDict()
+
+
+def _discard(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+async def _local_still(url: str) -> Optional[str]:
+    """The bot's own copy of a GIF still, fetched once, or None when it cannot be had.
+
+    A provider is never handed the address: Discord's media proxy answered OpenRouter's
+    servers with a 403, which failed the whole reply. Fetched here, whose servers Discord
+    will talk to stops mattering, and every adapter already takes a local file.
+    """
+    path = _GIF_STILLS.get(url)
+    if path and os.path.exists(path):
+        _GIF_STILLS.move_to_end(url)
+        return path
+    try:
+        path = await _stream_to_tempfile(url, get_shared_client(), max_bytes=GIF_STILL_MAX_BYTES)
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"GIF preview not fetched ({type(e).__name__}{f' {status}' if status else ''}); left out.")
+        return None
+    if url in _GIF_STILLS and os.path.exists(_GIF_STILLS[url]):  # fetched meanwhile, for another round
+        _discard(path)
+        return _GIF_STILLS[url]
+    _GIF_STILLS[url] = path
+    while len(_GIF_STILLS) > GIF_STILLS_KEPT:
+        _discard(_GIF_STILLS.popitem(last=False)[1])
+    return path
+
+
+async def fetched_stills(files: Sequence[Any]) -> List[Any]:
+    """`files` with each GIF still on the bot's own copy, and one it could not fetch left
+    out: the reply goes ahead without the picture rather than failing on it."""
+    out = []
+    for f in files:
+        if isinstance(f, dict) and f.get("gif_still"):
+            path = await _local_still(f["url"])
+            if path is None:
+                continue
+            f = {**f, "url": path}
+        out.append(f)
+    return out
+
+
 def emoji_files(message: Any) -> List[Dict[str, Any]]:
     """A message's custom emojis, once each, as the attachment dicts a round sends a model.
 
@@ -110,7 +223,8 @@ def reply_snapshot(message: Any) -> Dict[str, Any]:
         "content": said(message),
         "created_at": message.created_at.isoformat(),
         "attachments": [{"url": a.url, "filename": a.filename, "content_type": a.content_type,
-                         "size": a.size} for a in message.attachments] + sticker_files(message) + emoji_files(message),
+                         "size": a.size} for a in message.attachments]
+                       + sticker_files(message) + emoji_files(message) + gif_files(message),
     }
 
 
@@ -138,7 +252,9 @@ async def referenced_message(message: Any) -> Optional[Dict[str, Any]]:
     if (target is None or isinstance(target, discord.DeletedReferencedMessage)
             or target.author.id in IGNORED):
         return {"id": reference.message_id, "missing": True}
-    return reply_snapshot(target)
+    snapshot = reply_snapshot(target)
+    snapshot["attachments"] = await fetched_stills(snapshot["attachments"])
+    return snapshot
 
 
 def mentioned_seat(profiles: Sequence[Dict[str, Any]], mentioned_ids: Sequence[int]
@@ -239,7 +355,8 @@ async def batched_message(trigger: Any) -> Optional[BatchedMessage]:
                               p.get('replied_to'))
     if not isinstance(trigger, discord.Message):
         return None
-    return BatchedMessage(said(trigger), [*trigger.attachments, *sticker_files(trigger), *emoji_files(trigger)],
+    return BatchedMessage(said(trigger), [*trigger.attachments, *sticker_files(trigger), *emoji_files(trigger),
+                                          *(await gif_previews(trigger))],
                           trigger.author.id,
                           trigger.author.display_name, trigger.guild.id, trigger.id,
                           trigger.created_at, await referenced_message(trigger))
@@ -555,7 +672,7 @@ class TriggerIntakeMixin:
 
                 raw_att_list = (trigger_obj['attachments'] if is_child_mention
                                 else [*trigger_obj.attachments, *sticker_files(trigger_obj),
-                                      *emoji_files(trigger_obj)])
+                                      *emoji_files(trigger_obj), *(await gif_previews(trigger_obj))])
                 user_turn = await self._compose_user_turn(typed_text, raw_att_list)
                 content, own_media_parts = user_turn.content, user_turn.media_parts
 
@@ -592,7 +709,7 @@ class TriggerIntakeMixin:
 
                 # Only a message with a link: each one queued counts against
                 # ROUND_URL_MESSAGES_MAX, and a linkless one would push out one that has.
-                if any_url_enabled and any_url_rag and URL_FETCH_PATTERN.search(typed_text):
+                if any_url_enabled and any_url_rag and links_to_read(typed_text):
                     # Defer URL fetching until after placeholder is sent
                     pending_url_fetches.append({
                         "content": typed_text,

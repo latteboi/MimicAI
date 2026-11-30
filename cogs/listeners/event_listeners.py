@@ -21,8 +21,8 @@ from ..utils.helpers import (
     _format_history_entry, _get_user_hash, image_command_prompt,
     is_media_attachment, is_text_attachment,
 )
-from ..services.generation.triggers import (emoji_files, mentioned_seat, referenced_message, reply_record,
-                                            said, sticker_files)
+from ..services.generation.triggers import (emoji_files, gif_previews, mentioned_seat, referenced_message,
+                                            reply_record, said, sticker_files)
 from ..utils.fuzzy import MAX_CHOICES, rank_keyed
 from ..gui.base_components import text_embed
 from ..managers.session_manager import feature_access, feature_allowed, may_mute, retract_reaction
@@ -372,7 +372,7 @@ class EventListeners:
 
             attachments_data = [{"url": a.url, "filename": a.filename, "content_type": a.content_type, "size": a.size}
                                 for a in message.attachments if is_media_attachment(a) or is_text_attachment(a)
-                                ] + sticker_files(message) + emoji_files(message)
+                                ] + sticker_files(message) + emoji_files(message) + await gif_previews(message)
             
             payload = {
                 "id": message.id,

@@ -24,7 +24,8 @@ import httpx
 import orjson as json
 
 from ...utils.blob_stream import InlineBlobExtractor
-from ...utils.constants import IMAGE_PROMPT_EMPTY, OPENROUTER_DATA_POLICY_BLOCKED
+from ...utils.constants import IMAGE_PROMPT_EMPTY, IMAGE_REF_LEGEND, OPENROUTER_DATA_POLICY_BLOCKED
+from ...utils.helpers import reference_label
 from ...utils.http_client import get_openrouter_client
 from .google_rest import GoogleRESTResponse
 from .streaming import (
@@ -85,6 +86,7 @@ class OpenRouterImageModel:
         texts: List[str] = []
         references: List[str] = []
         blob_files: List[str] = []
+        labels: List[str] = []
         max_refs = int(self.image_params.get("max_refs") or 0)
 
         for content in contents:
@@ -107,6 +109,10 @@ class OpenRouterImageModel:
                     token = _FILE_BLOB_TOKEN.format(len(blob_files))
                     blob_files.append(url)
                     references.append(f"data:{mime_type};base64,{token}")
+                else:
+                    continue
+                if 'reference' in part:
+                    labels.append(reference_label(len(references), part['reference']))
 
         if self.system_instruction and self.system_instruction.strip():
             texts.insert(0, self.system_instruction.strip())
@@ -121,6 +127,9 @@ class OpenRouterImageModel:
             error.formatted_reason = IMAGE_PROMPT_EMPTY
             error.retryable = False
             raise error
+        if labels:
+            # After the empty-prompt refusal, which a legend alone must not get past.
+            prompt += "\n\n" + "\n".join([IMAGE_REF_LEGEND, *labels])
         payload = {"model": self.model_name, "prompt": prompt, "n": 1}
         for stored, wire in (("aspect_ratio", "aspect_ratio"), ("image_size", "resolution"),
                              ("quality", "quality"), ("output_format", "output_format")):

@@ -31,7 +31,8 @@ from ...utils.constants import (
     defaultConfig,
 )
 from ...utils.helpers import (
-    google_thinking_caps, resolve_media_resolution, speakable_text, speaks_verbatim,
+    google_thinking_caps, reference_label, resolve_media_resolution, speakable_text,
+    speaks_verbatim,
 )
 from ...utils.http_client import get_shared_client
 from ...utils.memory_tuning import maybe_trim_malloc
@@ -105,20 +106,24 @@ _file_uri_cache: "OrderedDict[Any, Tuple[float, str]]" = OrderedDict()
 _file_uri_inflight: dict = {}
 
 
-def _file_cache_key(source: str, mime_type: str):
-    """Cache key for one media source.
+def _file_cache_key(source: str, mime_type: str, key_id: str):
+    """Cache key for one media source, as uploaded with one API key.
+
+    The key's stand-in (`_key_id`) is part of it because a File API URI belongs to the
+    project whose key uploaded it. Servers bring their own keys, and another project's
+    URI fails the whole request, not just the one part.
 
     Local paths key on a content stamp as well as the name: these are mkstemp temp
     files that are deleted at end of round, and the name can be handed out again
     afterwards. A stale hit on a reused name would attach the wrong image to a turn.
     """
     if source.startswith(("http://", "https://")):
-        return (source, mime_type)
+        return (key_id, source, mime_type)
     try:
         st = os.stat(source)
-        return (source, st.st_size, st.st_mtime_ns, mime_type)
+        return (key_id, source, st.st_size, st.st_mtime_ns, mime_type)
     except OSError:
-        return (source, mime_type)
+        return (key_id, source, mime_type)
 
 
 def _file_uri_cache_get(key) -> Optional[str]:
@@ -232,7 +237,7 @@ class GoogleRESTModel:
         so the request on the wire is identical to the buffered version. Polls
         the file resource's `state` only if the API reports PROCESSING; small
         image/audio files finalize as ACTIVE immediately and skip the poll
-        entirely.
+        entirely. None for a file that ends FAILED, or still PROCESSING.
         """
         file_size = os.path.getsize(path)
         client = get_google_rest_client()
@@ -281,10 +286,17 @@ class GoogleRESTModel:
             file_resource = json.loads(poll_resp.content)
             poll_attempts += 1
 
+        state = file_resource.get("state")
+        if state in ("FAILED", "PROCESSING"):
+            # A file the model cannot read yet fails the whole request; dropped, it
+            # costs only this part, as any other unresolvable media does.
+            print(f"File API: {os.path.basename(path)} ended {state}, not ACTIVE; dropping it.")
+            return None
         return file_resource.get("uri")
 
     async def _build_parts(self, raw_parts) -> List[dict]:
         parts = []
+        files = 0
         for p in raw_parts:
             if isinstance(p, str):
                 parts.append({"text": p})
@@ -308,13 +320,20 @@ class GoogleRESTModel:
                 url = p['url']
                 mime_type = p.get('mime_type', '')
                 is_remote = url.startswith(('http://', 'https://'))
+                file_part = None
                 if is_remote or os.path.exists(url):
                     resolved_mime = mime_type or ('image/jpeg' if is_remote else 'image/png')
                     file_uri = await self._resolve_media_uri(url, resolved_mime, is_remote)
                     if file_uri:
-                        parts.append({"fileData": {"fileUri": file_uri, "mimeType": resolved_mime}})
+                        file_part = {"fileData": {"fileUri": file_uri, "mimeType": resolved_mime}}
                 else:
-                    parts.append({"fileData": {"fileUri": url, "mimeType": mime_type}})
+                    file_part = {"fileData": {"fileUri": url, "mimeType": mime_type}}
+                if file_part:
+                    files += 1
+                    # An image model's reference, named just ahead of it (constants.IMAGE_REF_*).
+                    if 'reference' in p:
+                        parts.append({"text": f"{reference_label(files, p['reference'])}:"})
+                    parts.append(file_part)
         return parts
 
     async def _resolve_media_uri(self, url: str, mime_type: str, is_remote: bool) -> Optional[str]:
@@ -322,7 +341,7 @@ class GoogleRESTModel:
         bytes were already uploaded. Returns None on failure rather than raising —
         a media part that cannot be resolved is dropped, as it was before.
         """
-        key = _file_cache_key(url, mime_type)
+        key = _file_cache_key(url, mime_type, _key_id(self.api_key or ""))
 
         cached = _file_uri_cache_get(key)
         if cached:

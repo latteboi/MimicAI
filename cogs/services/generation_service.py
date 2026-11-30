@@ -37,7 +37,7 @@ from ..utils.helpers import (
     image_command_prompt, image_rag_enabled, is_gateway_shutdown, kickstart_note, whisper_recap,
     resolve_grounding_mode,
     resolve_thinking_params, resolve_url_mode,
-    resolve_typing_cursor, URL_FETCH_PATTERN,
+    resolve_typing_cursor, links_to_read,
 )
 from ..utils import follow_ups, mem_probe
 from ..utils.attachment_limits import upload_limit_bytes
@@ -2393,7 +2393,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                         batched.append((trigger, await batched_message(trigger)))
                     # The newest linked messages only, as at the round's start.
                     linked = [n for n, (_, m) in enumerate(batched)
-                              if m is not None and URL_FETCH_PATTERN.search(m.typed)]
+                              if m is not None and links_to_read(m.typed)]
                     opened, links_skipped = self._round_links(linked)
                     rnd.urls_skipped += links_skipped
 
