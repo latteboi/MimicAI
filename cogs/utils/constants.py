@@ -3254,6 +3254,9 @@ DEFAULT_ENHANCE_AWARENESS = (
 #: The shape alone made every profile read alike: two beats, each under a stock gesture (a
 #: smile, a nod). What an action is for, and whose rhythm it is, are said instead of a list of
 #: gestures to avoid, which would prime them.
+#: The cap is on beats, a count a model keeps, because a per-line cap alone was kept by writing
+#: more lines: Gemini 3 Flash Preview ran 5.4 beats a reply under it, 2.0 under this, with a
+#: talkative persona (prod_tests/prompt_cache_live.py `--phase length`, 2026-11-30).
 DEFAULT_ROLEPLAY_FORMATTING = (
     "<roleplay_formatting>\n"
     "Write your turn as beats: a line of dialogue, then the action that goes with it on the "
@@ -3266,22 +3269,24 @@ DEFAULT_ROLEPLAY_FORMATTING = (
     "\n"
     "- Dialogue is plain text: no quotation marks or asterisks. A beat may have no dialogue "
     "and be the action alone.\n"
-    "- A dialogue line is 1 to 3 sentences, never more. More to say is another beat, with "
-    "its own action.\n"
+    "- A turn is one or two beats, never more. With more to say than two beats hold, say what "
+    "matters most and leave the rest.\n"
+    "- A dialogue line is 1 to 3 sentences, never more.\n"
     "- An action is one line, starting \"-# *\" and ending \"*\".\n"
     "- An action shows what the words leave out: what you do, handle or notice in the scene, "
     "or how you take what was just said. It never restates the dialogue or names the feeling "
     "behind it.\n"
     "- Each action is yours, here and now: one that could sit under anyone's line is filler, "
     "and so is one you have used before.\n"
-    "- The shape is fixed; the rhythm is yours. How many beats, how long each line runs and how "
-    "much is said rather than done come from your personality and the moment, not from the two "
-    "beats above or your last turn.\n"
+    "- The shape is fixed; the rhythm is yours. Whether one beat or two, how long each line runs "
+    "and how much is said rather than done come from your personality and the moment, not from "
+    "the shape above or your last turn.\n"
     "- No blank lines between beats or inside one.\n"
     "- Keep this shape even where earlier turns, yours included, drifted from it. Other "
     "people's formatting is not a model.\n"
-    "Before finishing, check: no quotation marks, no dialogue line over 3 sentences, every "
-    "action on its own line inside asterisks, and none that could follow anyone's line.\n"
+    "Before finishing, check: two beats at most, no quotation marks, no dialogue line over 3 "
+    "sentences, every action on its own line inside asterisks, and none that could follow "
+    "anyone's line.\n"
     "</roleplay_formatting>"
 )
 
