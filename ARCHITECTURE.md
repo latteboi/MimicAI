@@ -893,6 +893,34 @@ It is optional. Every call site is guarded by `_HAS_NATIVE_CORE` and `hasattr`, 
 NumPy or pure-Python fallback beside it. **Keep both paths working and behaviourally
 identical** — most installs will not have the extension built.
 
+### `mimic_media`: animated GIFs and WebPs
+
+A second native library, separate from `mimic_core`: a C library in `native/mimic_media`
+(Rust) loaded with stdlib `ctypes` by `cogs/utils/mimic_media.py`, not a Python
+extension. It decodes a GIF or an animated WebP and tiles up to 4 of its frames — the ones
+that differ — into one PNG sheet of at most 512x512, because no provider reads an
+animation: each reads a GIF's first frame alone. The GIF decoder is handwritten; a WebP's
+frames are decoded by its one crate, `image-webp` (pure Rust, no `unsafe`), and composited
+in `webp.rs`, each from the keyframe before it.
+
+- **Picker GIFs:** Discord's preview is fetched by the bot (`triggers.gif_files`): Tenor's
+  small GIF (`AAAAM`), Klipy's own animated WebP (Discord flattens its copy; its still is
+  the fallback), anything else Discord's copy. A WebP that does not move stays as it is.
+
+- **One step:** `triggers.animated_parts`, called by the participant loop (after
+  `_round_media`), the image round (always the first frame: a sheet invites a grid) and a
+  regeneration. It shares `triggers._GIF_STILLS` with Phase 1's picker stills: keyed by
+  `(unsigned address, mode)`, a future per conversion in flight, held to a count and to
+  `GIF_COPIES_MAX_BYTES`.
+- **Off is today:** not built, unloadable, or an `mimic_abi_version()` mismatch, and every
+  GIF or WebP goes as sent, read as its first frame (Gemini included).
+- **Budget:** `LIMIT_GIF_FRAME_PIXELS` work pixels (a WebP pixel counts 3, `webp::WORK`);
+  over it, evenly timed frames, then the first frame, then the file as sent. One conversion at a time, in a thread (`CDLL`
+  releases the GIL), skipped when `low_memory()`.
+- Built by `setup.py` when `cargo` is installed (the first build fetches `image-webp` from
+  crates.io, pinned by `Cargo.lock`); the unit it writes rebuilds on start.
+  Design, measurements and open questions: `DOCS/GIF_project.md`.
+
 ---
 
 ## The performance contract

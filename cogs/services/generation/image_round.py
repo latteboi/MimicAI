@@ -5,6 +5,7 @@ from ...utils.helpers import (_format_api_error, image_suffix_for_mime,
 from ...utils.attachment_limits import refuse_oversized_upload
 from ...utils.memory_tuning import maybe_trim_malloc
 from ...utils import mem_probe
+from .triggers import animated_parts
 
 
 class ImageRoundMixin:
@@ -79,6 +80,9 @@ class ImageRoundMixin:
                     if (media.get("mime_type", "").startswith("image/")
                             and (links or not media.get("from_link"))):
                         ref_images.append(media)
+            # A GIF as its first frame, whatever the session shows the cast: a sheet of
+            # frames handed to an image model invites it to draw a grid.
+            ref_images = await animated_parts(ref_images[:10], "first")
 
             parts = [final_prompt_text]
             for ref in ref_images[:10]:

@@ -2,10 +2,15 @@
 .env
 .mcp.json
 *.lock
+# Except the media library's: the server builds the crate versions dev tested and fuzzed.
+!native/mimic_media/Cargo.lock
 mimicai.service
 
 # Virtual Environment
 .venv/
+
+# Rust build output (native/mimic_media): built on each machine, never shipped
+target/
 __pycache__/
 *.pyc
 

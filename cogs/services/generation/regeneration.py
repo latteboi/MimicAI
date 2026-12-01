@@ -17,7 +17,7 @@ from ...utils.helpers import (_format_history_entry, image_command_prefix,
 from ...managers.session_manager import drop_reactions_to, round_reserve
 from ...utils.attachment_limits import over_attachment_limit
 from .reply import reply_gen_config, reply_meta
-from .triggers import referenced_message, reply_record
+from .triggers import animated_parts, referenced_message, reply_record
 from .tool_loop import functions_for, ltm_auto_threshold
 
 
@@ -268,6 +268,7 @@ class RegenerationMixin:
                 history.append({'role': 'user', 'parts': [self.cog.global_prompts.get("KICKSTART_START", DEFAULT_KICKSTART_START)]})
 
             media = await self._recover_regeneration_media(channel, original_attachments, last_user_turn)
+            media = await animated_parts(media, session.get("animated_images"))  # as the round sent them
             recap = whisper_recap(pending_whispers, p_settings.get("timezone"), self.cog.global_prompts)
 
             # What the live round searched on: its own turns, or the last turn when it

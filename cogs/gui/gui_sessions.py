@@ -2457,6 +2457,15 @@ class SessionConfigView(BlockedGuard, ui.View):
                    "Emojis limited to certain roles are left out.\n\n"
                    "While it is on, the characters also see the custom emojis people post, "
                    "up to 4 a round, each once. Off, they read an emoji by its name alone."),
+        "animated": ("Animated Images",
+                     "How the cast sees a GIF someone sends. No model watches an animation, so "
+                     "the bot hands them a picture made from it.\n\n"
+                     "**Up to 4 frames** — the frames that differ, side by side in one picture: "
+                     "a blink shows as two, a GIF that barely moves as one.\n"
+                     "**First frame only** — the opening frame alone, larger.\n\n"
+                     "Either way it costs one picture. A GIF used for `!image` is always its "
+                     "first frame. On a bot without its optional media library, GIFs go to "
+                     "the cast as they were sent."),
         "critic": ("Anti-Repetition Critic",
                    "Spots repetition in the cast's recent replies and tells the next one to avoid "
                    "it. Off until you choose a mode.\n\n"
@@ -2482,6 +2491,8 @@ class SessionConfigView(BlockedGuard, ui.View):
             return f"{self.session.get('max_responses', 10)} per round"
         if key == "server":
             return "On" if self.session.get("server_context", True) else "Off"
+        if key == "animated":
+            return ANIMATED_IMAGE_MODES[self.session.get("animated_images") or "frames"]
         if key == "critic":
             return resolve_critic_settings(self.session)["mode"].title()
         quiet, burst_cap, typing_cap = self.cog.session_manager.settle_window(self.session)
@@ -2543,6 +2554,15 @@ class SessionConfigView(BlockedGuard, ui.View):
                 f"Server Context: {'On' if on else 'Off'}",
                 lambda: session.__setitem__("server_context", not on),
                 style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
+        elif key == "animated":
+            # Sparse: the default is stored as nothing, so "unset" survives a new default.
+            mode = session.get("animated_images") or "frames"
+            for value, name in ANIMATED_IMAGE_MODES.items():
+                self._screen_button(
+                    name, lambda v=value: session.pop("animated_images", None) if v == "frames"
+                    else session.__setitem__("animated_images", v),
+                    style=discord.ButtonStyle.primary if value == mode else discord.ButtonStyle.secondary,
+                    disabled=value == mode)
         elif key == "settle":
             stored = session.get("settle") or {}
             values = self.cog.session_manager.settle_window(session)

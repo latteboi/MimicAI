@@ -200,6 +200,10 @@ The setup utility creates a virtual environment, installs dependencies from
 `requirements.txt`, builds the data directories, and prompts for your bot token and Discord
 user ID. On Linux it will offer to install a systemd service for 24/7 uptime.
 
+Rust is optional: with `cargo` installed, setup also builds `native/mimic_media`, which shows
+characters the frames of an animated GIF or WebP (Klipy's GIFs are WebP). Without it, they go
+to models as sent.
+
 ### 3. Run
 
 ```bash

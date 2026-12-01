@@ -63,7 +63,7 @@ from .generation.speak import SpeakAsMixin
 from .generation.global_chat import GlobalChatMixin
 from .generation.whisper import WhisperMixin
 from .generation.image_round import ImageRoundMixin
-from .generation.triggers import (TriggerIntakeMixin, batched_message, labelled, referenced_message,
+from .generation.triggers import (TriggerIntakeMixin, animated_parts, batched_message, labelled, referenced_message,
                                   round_notes, said, reply_record, wakeword_position)
 from .generation.compaction import SessionCompactionMixin
 from .generation.ltm_capture import LtmCaptureMixin
@@ -1766,6 +1766,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 all_current_media, media_skipped_note = self._round_media(
                     rnd.new_round_turn_data, links=resolve_url_mode(p_settings) != "off",
                     emojis=server_context_guild(session, channel) is not None)
+                # Each GIF as a sheet of its frames; converted once, whoever speaks first.
+                all_current_media = await animated_parts(all_current_media, session.get("animated_images"))
                 if media_skipped_note:
                     supplementary_parts.append(media_skipped_note)
                 if rnd.urls_skipped and resolve_url_mode(p_settings) == "rag":

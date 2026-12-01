@@ -1,0 +1,21 @@
+[package]
+name = "mimic_media"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# One dependency, on purpose: the decoders read untrusted bytes. The GIF decoder and all
+# compositing are here; `image-webp` (pure Rust, `forbid(unsafe_code)`, from image-rs)
+# decodes one WebP frame's pixels, since lossy VP8 is far more code than the GIF decoder.
+[dependencies]
+image-webp = "0.2.4"
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# Never `panic = "abort"`: every export runs inside `catch_unwind` (`guarded`), which only
+# catches while panics unwind. Aborting would take the whole bot down, child bots included.

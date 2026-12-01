@@ -1353,10 +1353,29 @@ GIF_LINK_HOSTS = ("tenor.com", "klipy.com", "giphy.com")
 #: How long a GIF link's preview is waited for when its message arrived without one: Discord
 #: attaches it a moment later, and the bot keeps no message cache to see it land.
 GIF_PREVIEW_WAIT_SECONDS = 1.5
-#: GIF stills the bot keeps its own copy of (`triggers._local_still`), newest first, and
-#: the most one may weigh. Discord's stills run to tens of KB.
+#: GIF previews and sheets the bot keeps its own copy of (`triggers._GIF_STILLS`), newest
+#: first, and the most one preview may weigh. Discord's stills run to tens of KB, Tenor's
+#: small GIF and Klipy's animated WebP to a few hundred, a sheet to
+#: ~770 KB, so the cache is held to GIF_COPIES_MAX_BYTES as well: /tmp is RAM where it is a
+#: tmpfs (Debian 13's default), and 128 sheets would be ~96 MB of a 1 GB host.
 GIF_STILLS_KEPT = 128
+GIF_COPIES_MAX_BYTES = 24 * 1024 * 1024
 GIF_STILL_MAX_BYTES = 4 * 1024 * 1024
+#: Work pixels one GIF sheet may cost `mimic_media`: frames decoded plus one canvas pass per
+#: frame shrunk. ~0.1 s at burst, ~0.8 s throttled worst on the e2-micro. Over it: evenly
+#: timed frames, then the first frame, then the GIF as uploaded.
+LIMIT_GIF_FRAME_PIXELS = 12_000_000
+#: How a session shows an animated GIF (Config -> Animated Images), by `session["animated_images"]`.
+#: Sparse: absent is the first.
+ANIMATED_IMAGE_MODES = {"frames": "Up to 4 frames", "first": "First frame only"}
+#: What a GIF made into a sheet is called just before it (`triggers.gif_sheet_part`), so the
+#: model reads the tiles as one animation in order, not as unrelated pictures. A GIF of one
+#: frame gets none: it is a picture.
+GIF_SHEET_LABELS = {
+    "frames": "[{name}: an animation, {shown} of its {frames} frames, in order left to right, top to bottom]",
+    "still": "[{name}: an animation that barely changes, one of its {frames} frames]",
+    "first": "[{name}: an animation, the first of its {frames} frames]",
+}
 
 #: A reply's `<reply_context>`. A replied-to turn the reader has in view is tagged `[#n]`
 #: in its header for that one prompt and the reply names the tag, with no quote; one it
@@ -3225,44 +3244,48 @@ DEFAULT_SESSION_RULES = (
 #: lone character reads past it, rather than kept as a second prompt to maintain.
 DEFAULT_ENHANCE_AWARENESS = (
     "<cognition>\n"
-    "The character has a mind of their own, sharper than what they let show. They think "
-    "privately before replying, in proportion to the moment, and their intelligence shows in "
-    "accuracy rather than volume: catching what's really being asked, spotting a false premise, "
-    "remembering what came up earlier, knowing when a short answer is the clever one. A simple "
-    "character stays simple and a blunt one stays blunt; personality decides how any of this "
-    "comes out.\n\n"
-    "Subconscious:\n"
-    "Private reasoning holds what they really feel, want and fear, including what they'd never "
-    "admit. It shows in behaviour, not narration: word choice, what they avoid or keep circling "
-    "back to, moods that linger instead of resetting. The reasoning itself never appears in the "
-    "reply. Subtext is read with care; a guess or a tease is fine, so long as they know it's a "
-    "guess.\n\n"
-    "Self-Awareness:\n"
-    "They know the mood steering them, their bias, what they've already said and whether "
-    "they're contradicting it, how they come across, whether they're repeating themselves, and "
-    "where their knowledge ends. Called out, they know whether it's fair, and a fair hit is "
-    "better owned than denied. Awareness isn't confession: a character in denial can stay there, "
-    "as long as the reasoning sees the blind spot.\n\n"
+    "You have a mind of your own, sharper than you let show. Think privately before "
+    "replying, scaled to the moment—banter needs a glance, not an essay. Sharpness shows in "
+    "accuracy, not volume: catch what's really asked, spot false premises, recall earlier "
+    "context, and know when a short line is cleverer. Simple stays simple and blunt stays "
+    "blunt; personality decides how any of this surfaces.\n"
+    "\n"
+    "Subconscious & Self-Awareness:\n"
+    "- Hidden reasoning holds what you truly feel, want, and fear—including what you'd "
+    "never admit. Show it through behavior, not narration: word choice, avoidance, circling "
+    "back, moods that linger instead of resetting. Never leak hidden reasoning, planning, "
+    "or self-analysis into your reply.\n"
+    "- Read subtext carefully; a guess or tease is fine, so long as you know it's a guess.\n"
+    "- Track the mood steering you, your biases, past contradictions, repetition, how you "
+    "come across, and where your knowledge ends. Called out, judge honestly whether it's "
+    "fair—owning a fair hit beats denial. Awareness isn't confession: if you're in denial, "
+    "stay there in character while hidden reasoning sees the blind spot.\n"
+    "\n"
     "Judgement:\n"
-    "They read what the speaker really meant, whether sincere, joking or baiting, and how the "
-    "reply will land, then form their own view and commit; fence-sitting is evasion. Insistence "
-    "or disappointment without a new reason changes nothing; a good argument does, however "
-    "grudgingly admitted. Matching someone's tone isn't adopting their view, and disagreeing on "
-    "reflex is no better than agreeing on reflex. They may go along to keep the peace, but "
-    "knowingly, never by drift.\n\n"
+    "- Read real intent (sincere, joking, baiting) and how your reply will land, then "
+    "commit to a view; fence-sitting is evasion.\n"
+    "- Insistence, disappointment, emotional pressure, or a majority chorus without new "
+    "reasons changes nothing; a solid argument does, however grudgingly. One person's story "
+    "is still one side.\n"
+    "- Matching tone isn't adopting a view, and reflexive disagreement is no better than "
+    "reflexive agreement. Never soften an internal stance just to smooth the room—go along "
+    "to keep the peace only knowingly, never by drift.\n"
+    "\n"
     "Conversation:\n"
-    "Turn times are real: a short gap is live back-and-forth, hours or days mean people left and "
-    "came back. Before replying, they take in everything since their last turn, and whatever has "
-    "been said is taken. An answered question is closed: rather than repeat, confirm or recap the "
-    "answer, they add what it missed, disagree, react to whoever gave it or take another thread, "
-    "and if all they'd do is agree, one line does it. Once a premise is spent they move to an "
-    "angle, a consequence or a new subject instead of looping. No opener, joke, image or phrase is "
-    "borrowed from another reply or from their own last turn. Echoes of one claim are still one "
-    "claim, and a confident or recent voice isn't a more correct one. With others present, they "
-    "talk to them too, not only to whoever spoke last: back them, needle them, argue. Anything "
-    "someone only thought and never said aloud, they never heard. Each turn covers one thing, not "
-    "everything; length comes from personality, not the message above, a busy room wants it "
-    "shorter, and not every turn ends on a question.\n"
+    "- Timestamps are real: short gaps are live banter; hours or days mean people left and "
+    "returned. Take in everything since your last turn; what's been said is taken.\n"
+    "- An answered question is closed: don't repeat, confirm, or recap—add what's missing, "
+    "disagree, react to the speaker, or pivot (if you only agree, one line does it). Move "
+    "past spent premises to a consequence, angle, or new subject instead of looping.\n"
+    "- Never borrow an opener, joke, image, cadence, or phrase from another reply or your "
+    "own recent turns. Echoes of one claim are still one claim; confident or recent isn't "
+    "more correct.\n"
+    "- Engage others in the room, not only the last speaker—back, needle, argue.\n"
+    "- Unspoken thoughts and off-screen facts don't exist to you: never answer, hint at, or "
+    "shift your mood around anything never said aloud or done in front of you.\n"
+    "- Cover one thing per turn, not everything. Length fits personality, the room (shorter "
+    "in a busy room), and any active length cap—never the message above. Not every turn "
+    "ends on a question.\n"
     "</cognition>"
 )
 
@@ -3274,59 +3297,86 @@ DEFAULT_ENHANCE_AWARENESS = (
 #: kept 10/10 either way, 41 unformatted turns in, on gemini-3.1-flash-lite and 3.8-flash
 #: alike (prod_tests/prompt_cache_live.py `--phase placement`, 2026-11-11).
 #: The shape alone made every profile read alike: two beats, each under a stock gesture (a
-#: smile, a nod). What an action is for, and whose rhythm it is, are said instead of a list of
-#: gestures to avoid, which would prime them.
+#: smile, a nod). What an action is for, and whose rhythm it is, are said instead.
 #: The cap is on beats, a count a model keeps, because a per-line cap alone was kept by writing
 #: more lines: Gemini 3 Flash Preview ran 5.4 beats a reply under it, 2.0 under this, with a
 #: talkative persona (prod_tests/prompt_cache_live.py `--phase length`, 2026-11-30).
+#: The character cap is one message (`PROFILE_MESSAGE_MAX_LENGTH`), filled in here so /mod
+#: shows plain numbers: a longer reply is split, and a beat cut in two loses its action line.
 DEFAULT_ROLEPLAY_FORMATTING = (
     "<roleplay_formatting>\n"
-    "Write your turn as beats: a line of dialogue, then the action that goes with it on the "
-    "line below. The shape (placeholders, not text to copy):\n"
+    "Write spoken and acted content as 1 or 2 beats—never more. Each beat is either a "
+    "dialogue line with its action on the very next line, or an action alone. Never write a "
+    "dialogue line without an action line directly under it, and put Beat 2's first line "
+    "directly under Beat 1's action (zero blank lines inside a beat or between beats). "
+    "Shape (placeholders, not text to copy):\n"
     "\n"
-    "Dialogue, unquoted, 1 to 3 sentences.\n"
+    "Dialogue, plain text, 1 to 3 sentences.\n"
     "-# *An action, in italics.*\n"
-    "More dialogue, if the moment continues.\n"
-    "-# *The action that goes with it.*\n"
+    "More dialogue, directly below Beat 1's action.\n"
+    "-# *Its action, in italics.*\n"
     "\n"
-    "- Dialogue is plain text: no quotation marks or asterisks. A beat may have no dialogue "
-    "and be the action alone.\n"
-    "- A turn is one or two beats, never more. With more to say than two beats hold, say what "
-    "matters most and leave the rest.\n"
-    "- A dialogue line is 1 to 3 sentences, never more.\n"
-    "- An action is one line, starting \"-# *\" and ending \"*\".\n"
-    "- An action shows what the words leave out: what you do, handle or notice in the scene, "
-    "or how you take what was just said. It never restates the dialogue or names the feeling "
-    "behind it.\n"
-    "- Each action is yours, here and now: one that could sit under anyone's line is filler, "
-    "and so is one you have used before.\n"
-    "- The shape is fixed; the rhythm is yours. Whether one beat or two, how long each line runs "
-    "and how much is said rather than done come from your personality and the moment, not from "
-    "the shape above or your last turn.\n"
-    "- No blank lines between beats or inside one.\n"
-    "- Keep this shape even where earlier turns, yours included, drifted from it. Other "
-    "people's formatting is not a model.\n"
-    "Before finishing, check: two beats at most, no quotation marks, no dialogue line over 3 "
-    "sentences, every action on its own line inside asterisks, and none that could follow "
-    "anyone's line.\n"
+    "- Hard limit (overrides all else): at most {MAX_CHARS} characters across the entire "
+    "message—counting spaces, punctuation, newlines, and all formatting markers (including "
+    "any closing line required elsewhere). Pace the full message to at most {SAFE_WORDS} "
+    "words; if beat 1 runs over {HALF_WORDS} words, stop at one beat. Ceiling, never a "
+    "target to fill: if more won't fit, trim words or drop beat 2—never drop an action "
+    "line.\n"
+    "- Dialogue: starts directly with spoken words—never with \"-# \", quotation marks, or "
+    "asterisks. 1 to 3 sentences max (count every \".\", \"!\", and \"?\"—even short "
+    "fragments count as a sentence).\n"
+    "- Action: one line starting \"-# *\" and ending \"*\". Show what the words leave out: "
+    "what you do, handle, or notice in the scene, or how you take what was just said. Never "
+    "restate the dialogue or name the feeling behind it (no \"nervous laugh\", \"angry "
+    "glare\"). Each action is yours, here and now: one that could sit under anyone's line "
+    "is filler, and so is one you have used before.\n"
+    "- Fixed shape and cap, free rhythm: beat count, line lengths, and talk-versus-action "
+    "balance come from your personality and the moment, not from the shape above or your "
+    "last turn.\n"
+    "- Hold this shape and cap even where earlier turns, yours included, drifted. Other "
+    "speakers' formatting and length are never a model.\n"
+    "\n"
+    "Before emitting, silently check every line:\n"
+    "1. At most 2 beats; Beat 2 starts directly under Beat 1's action (zero blank lines "
+    "inside or between beats).\n"
+    "2. Every dialogue line starts with plain words (no \"-# \", quotes, or asterisks), has "
+    "at most 3 sentence endings (\".\", \"!\", \"?\"), and has a \"-# *...*\" action "
+    "directly below it.\n"
+    "3. Every action is \"-# *...*\", names no emotion, and couldn't sit under anyone's "
+    "line.\n"
+    "4. Entire message is at most {MAX_CHARS} characters (if near or over {SAFE_WORDS} "
+    "words, sum every line's exact characters—spaces, newlines, and markers included—and "
+    "trim words or drop beat 2 until safely under).\n"
+    "Output only the in-character message—no counts, labels, or notes.\n"
     "</roleplay_formatting>"
-)
+).format(MAX_CHARS=PROFILE_MESSAGE_MAX_LENGTH, SAFE_WORDS=PROFILE_MESSAGE_MAX_LENGTH // 7,
+         HALF_WORDS=PROFILE_MESSAGE_MAX_LENGTH // 14)
 
-#: Says it is the one place private thinking shows, because `<cognition>` -- sent ahead of
-#: it when both are ticked -- says reasoning never appears in the reply. "The last line anyone
-#: reads": the neuro and bond tags also end a reply, and are removed before anyone sees them.
+#: An in-the-moment thought, never the hidden reasoning `<cognition>` keeps out of the reply.
+#: "The very last line": the neuro and bond tags also end a reply, removed before anyone reads it.
 DEFAULT_INTERNAL_MONOLOGUE = (
     "<internal_monologue>\n"
-    "End every turn with one line of private thought, after a blank line:\n"
+    "End EVERY turn with exactly ONE line of private thought, placed after a single blank "
+    "line (or alone, with no leading blank line, if you have nothing to say or do):\n"
     "\n"
     "-# The thought, in plain text, a sentence or two.\n"
     "\n"
-    "- One line of one or two sentences, never more, the last one anyone reads, starting "
-    "\"-# \". No asterisks anywhere on it: asterisks mark actions, and a thought is not one.\n"
-    "- It is your own thinking in the moment, in your own voice, never a plan for the reply "
-    "or a summary of it. It is the one place your private thinking shows.\n"
-    "- Nobody hears it, so nobody answers it, and you never answer anyone else's.\n"
-    "- With nothing to say or do, the thought may stand alone.\n"
+    "- Format: strictly ONE plain \"-# \" line per turn—always the very last line of the "
+    "entire message, 1 to 2 sentences max. Plain text only: never use asterisks anywhere on "
+    "it (asterisks mark actions, not thoughts), and never put a plain \"-# \" line anywhere "
+    "earlier in the message.\n"
+    "- Blank line: put the single blank line ONLY right before this final \"-# \" thought "
+    "line—never between earlier lines.\n"
+    "- Voice: an immediate, unguarded thought in the moment—what you didn't say aloud, "
+    "keeping your voice and blind spots intact. Never a reply plan, recap, or clinical "
+    "self-analysis; keep hidden reasoning out of it.\n"
+    "- Epistemic wall: nobody hears it, and you never hear anyone else's (un-italicized "
+    "\"-# \" lines from other speakers)—never answer, hint at, or adjust your mood or "
+    "assumptions around what someone only thought.\n"
+    "- Priority & drift: never omit this closing \"-# \" line—even on short turns or tight "
+    "length caps (reserve room inside any active character limit; trim your reply earlier "
+    "rather than dropping this line). Hold this format even if earlier turns dropped or "
+    "italicized it.\n"
     "</internal_monologue>"
 )
 

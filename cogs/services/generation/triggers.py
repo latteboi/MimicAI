@@ -6,7 +6,7 @@ import datetime
 import unicodedata
 from collections import OrderedDict
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from ...utils.helpers import (
     _format_history_entry, _get_user_hash, attachment_mime, attachment_tag, CUSTOM_EMOJI_PATTERN,
@@ -15,12 +15,14 @@ from ...utils.helpers import (
 )
 from ...utils.attachment_limits import over_attachment_limit, skipped_attachment_note
 from ...utils.http_client import get_shared_client
+from ...utils import mimic_media
+from ...utils.memory_tuning import low_memory
 from ..api.streaming import _stream_to_tempfile
 from ...managers.session_manager import feature_allowed, intern_turn, log_user_turn, reply_quote
 from ...managers.ignored_users import IGNORED
 from ...utils.constants import (
-    defaultConfig, DISCORD_NOTICE_TAG, GIF_PREVIEW_WAIT_SECONDS, GIF_STILL_MAX_BYTES, GIF_STILLS_KEPT,
-    GIF_TAG, IMAGE_SUFFIX_MIMES,
+    defaultConfig, DISCORD_NOTICE_TAG, GIF_COPIES_MAX_BYTES, GIF_PREVIEW_WAIT_SECONDS, GIF_SHEET_LABELS,
+    GIF_STILL_MAX_BYTES, GIF_STILLS_KEPT, GIF_TAG, IMAGE_SUFFIX_MIMES,
     ROUND_EMOJI_MAX, ROUND_MEDIA_MAX, ROUND_MEDIA_SKIPPED_NOTE, ROUND_URL_MESSAGES_MAX, STICKER_TAG,
     is_guild_admin,
 )
@@ -73,18 +75,23 @@ def sticker_files(message: Any) -> List[Dict[str, Any]]:
 
 
 #: A GIF preview's still, typed by its file's extension. Google uploads a picture under the
-#: type it is handed, so a still whose type cannot be told is left out, never guessed -- and
-#: so is a `.gif` one: Gemini documents PNG, JPEG and WebP, and refuses `image/gif`.
-_GIF_STILL_MIMES = IMAGE_SUFFIX_MIMES
+#: type it is handed, so a still whose type cannot be told is left out, never guessed. A
+#: `.gif` one (Tenor's) goes to `animated_parts` like an upload: a sheet, or its first frame.
+_GIF_STILL_MIMES = {**IMAGE_SUFFIX_MIMES, ".gif": "image/gif"}
+#: Tenor names a rendition by a code ending the file's folder: AAAAC, what Discord links, is the
+#: full GIF (498 px, often over GIF_STILL_MAX_BYTES); AAAAM the tiny one (220 px, ~1/20 the
+#: bytes, every other frame or so), which still fills a sheet's 256 px tile.
+_TENOR_FULL_GIF = "AAAAC/"
 
 
 def gif_files(message: Any) -> List[Dict[str, Any]]:
-    """The still Discord made for each GIF a message links (a `gifv` preview: Tenor, Klipy,
+    """The preview Discord made for each GIF a message links (a `gifv` preview: Tenor, Klipy,
     Giphy), as the attachment dicts a round sends a model, labelled as a sticker is.
 
-    Discord's copy on its own media proxy, never the GIF site's page: Klipy answers anything
-    but a browser with a 403 (`helpers.links_to_read`). A still, because the animation
-    Discord holds is an MP4, which most providers cannot read.
+    A picture, never the GIF site's page: Klipy's answers anything but a browser with a 403
+    (`helpers.links_to_read`). Where the picture moves (Tenor's GIF, Klipy's WebP),
+    `animated_parts` makes it a sheet of frames; the MP4 Discord holds goes nowhere, since
+    most providers cannot read video.
     """
     files = []
     for embed in getattr(message, "embeds", ()):
@@ -97,12 +104,20 @@ def gif_files(message: Any) -> List[Dict[str, Any]]:
         mime = _GIF_STILL_MIMES.get(ext)
         if not mime:
             # Which sites' stills are lost, and why: the only way to see it from here.
-            print(f"GIF preview from {site} left out: its still is {ext or 'untyped'}, not PNG, JPEG or WebP.")
+            print(f"GIF preview from {site} left out: its still is {ext or 'untyped'}, not PNG, JPEG, WebP or GIF.")
             continue
-        # Discord's copy, not Klipy's: Discord flattens the still to one frame, where the
-        # site's file can be the whole animation (an animated WebP of 200 frames).
-        files.append({"url": embed.thumbnail.proxy_url or source, "filename": os.path.basename(path),
-                      "content_type": mime, "label": GIF_TAG.format(source=site), "gif_still": True})
+        proxied = embed.thumbnail.proxy_url or source
+        host = urlsplit(source).hostname or ""
+        if (host == "tenor.com" or host.endswith(".tenor.com")) and _TENOR_FULL_GIF in path:
+            url, fallback = source.replace(_TENOR_FULL_GIF, "AAAAM/"), None  # the animation, at a size the cap allows
+        elif ext == ".webp":
+            # The site's own file: Discord flattens its copy of a WebP to one frame, where
+            # Klipy's is the whole animation. Discord's still if the site will not serve it.
+            url, fallback = source, (proxied if proxied != source else None)
+        else:
+            url, fallback = proxied, None
+        files.append({"url": url, "filename": os.path.basename(path), "content_type": mime,
+                      "label": GIF_TAG.format(source=site), "gif_still": True, "fallback": fallback})
     return files
 
 
@@ -124,43 +139,82 @@ async def gif_previews(message: Any) -> List[Dict[str, Any]]:
     return await fetched_stills(files)
 
 
-#: The GIF stills the bot has fetched, by Discord's proxy address, oldest first. The files
-#: are this cache's own: one falling out is deleted.
+#: The copies the bot made for a model, oldest first: a GIF still by Discord's proxy address,
+#: a GIF's sheet by (its address unsigned, or a `.gif` still's local copy, and the session's
+#: mode). The files are this cache's
+#: own: one falling out is deleted. `_GIF_PENDING` holds the ones being made, so two rounds
+#: asking for the same one at once wait on one fetch or conversion.
 # ponytail: files from before a restart stay in the temp dir until the OS clears it.
-_GIF_STILLS: "OrderedDict[str, str]" = OrderedDict()
+_GIF_STILLS: "OrderedDict[Any, _Copy]" = OrderedDict()
+_GIF_PENDING: Dict[Any, "asyncio.Future"] = {}
 
 
-def _discard(path: str) -> None:
+class _Copy(NamedTuple):
+    path: Optional[str]           # None: tried, and it cannot be made (a GIF the library refused)
+    label: Optional[str] = None   # what the part is called, when the copy decides it
+    size: int = 0
+
+
+def _discard(path: Optional[str]) -> None:
     try:
-        os.remove(path)
+        if path:
+            os.remove(path)
     except OSError:
         pass
 
 
-async def _local_still(url: str) -> Optional[str]:
-    """The bot's own copy of a GIF still, fetched once, or None when it cannot be had.
+async def _cached_copy(key: Any, make) -> Optional[_Copy]:
+    """The copy under `key`, made by `make()` once however many rounds ask at the same time.
+
+    `make` answers a `_Copy`, or None for a failure worth trying again next time (a fetch
+    that failed, low memory); a `_Copy` with no path is a failure kept, so a GIF the
+    library cannot read is not downloaded again for every character in the round.
+    """
+    copy = _GIF_STILLS.get(key)
+    if copy and (copy.path is None or os.path.exists(copy.path)):
+        _GIF_STILLS.move_to_end(key)
+        return copy
+    task = _GIF_PENDING.get(key)
+    if task is None:
+        task = _GIF_PENDING[key] = asyncio.ensure_future(_keep(key, make))
+        task.add_done_callback(lambda _done: _GIF_PENDING.pop(key, None))
+    # Shielded: a round cancelled while it waits must not cancel another round's copy.
+    return await asyncio.shield(task)
+
+
+async def _keep(key: Any, make) -> Optional[_Copy]:
+    copy = await make()
+    if copy is None:
+        return None
+    _GIF_STILLS[key] = copy
+    _GIF_STILLS.move_to_end(key)  # newest, even when it replaces a copy whose file went missing
+    while len(_GIF_STILLS) > GIF_STILLS_KEPT or (
+            len(_GIF_STILLS) > 1 and sum(c.size for c in _GIF_STILLS.values()) > GIF_COPIES_MAX_BYTES):
+        _discard(_GIF_STILLS.popitem(last=False)[1].path)
+    return copy
+
+
+async def _local_still(url: str, fallback: Optional[str] = None) -> Optional[str]:
+    """The bot's own copy of a GIF preview, fetched once, or None when it cannot be had:
+    from `url`, else from `fallback` (Discord's still of a site's file).
 
     A provider is never handed the address: Discord's media proxy answered OpenRouter's
     servers with a 403, which failed the whole reply. Fetched here, whose servers Discord
     will talk to stops mattering, and every adapter already takes a local file.
     """
-    path = _GIF_STILLS.get(url)
-    if path and os.path.exists(path):
-        _GIF_STILLS.move_to_end(url)
-        return path
-    try:
-        path = await _stream_to_tempfile(url, get_shared_client(), max_bytes=GIF_STILL_MAX_BYTES)
-    except Exception as e:
-        status = getattr(getattr(e, "response", None), "status_code", None)
-        print(f"GIF preview not fetched ({type(e).__name__}{f' {status}' if status else ''}); left out.")
+    async def fetch() -> Optional[_Copy]:
+        for address in filter(None, (url, fallback)):
+            try:
+                path = await _stream_to_tempfile(address, get_shared_client(), max_bytes=GIF_STILL_MAX_BYTES)
+            except Exception as e:
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                then = "Discord's still instead" if address == url and fallback else "left out"
+                print(f"GIF preview not fetched ({type(e).__name__}{f' {status}' if status else ''}); {then}.")
+                continue
+            return _Copy(path, size=os.path.getsize(path))
         return None
-    if url in _GIF_STILLS and os.path.exists(_GIF_STILLS[url]):  # fetched meanwhile, for another round
-        _discard(path)
-        return _GIF_STILLS[url]
-    _GIF_STILLS[url] = path
-    while len(_GIF_STILLS) > GIF_STILLS_KEPT:
-        _discard(_GIF_STILLS.popitem(last=False)[1])
-    return path
+    copy = await _cached_copy(url, fetch)
+    return copy.path if copy else None
 
 
 async def fetched_stills(files: Sequence[Any]) -> List[Any]:
@@ -169,12 +223,85 @@ async def fetched_stills(files: Sequence[Any]) -> List[Any]:
     out = []
     for f in files:
         if isinstance(f, dict) and f.get("gif_still"):
-            path = await _local_still(f["url"])
+            path = await _local_still(f["url"], f.get("fallback"))
             if path is None:
                 continue
-            f = {**f, "url": path}
+            f = {**{k: v for k, v in f.items() if k != "fallback"}, "url": path}
         out.append(f)
     return out
+
+
+def _may_move(part: Any) -> bool:
+    """A GIF, or a WebP, which may be animated: the library says which (`mimic_media`)."""
+    return isinstance(part, dict) and str(part.get("mime_type", "")).split(";", 1)[0].strip().lower() in (
+        "image/gif", "image/webp")
+
+
+async def gif_sheet_part(part: Dict[str, Any], first_only: bool = False) -> Optional[Dict[str, Any]]:
+    """`part`, a GIF or WebP someone sent, as a PNG sheet of its frames (`mimic_media`),
+    labelled so the model reads it as one animation; or None when it cannot be one -- no
+    library, low memory, a download that failed, a file the library cannot read or afford,
+    or a WebP that does not move.
+
+    Converted once per GIF and mode, whichever round or character asks: the cache is keyed
+    by the mode because the setting is per session, and a GIF converted for a First frame
+    only session must not reach another as its 4-frame sheet. The download is deleted once
+    converted; the cache keeps the sheet.
+    """
+    url = part.get("url")
+    if mimic_media.LIB is None or not url:
+        return None
+    # A picker GIF's still is already the bot's own copy (`fetched_stills`): read in place,
+    # and left for its cache to delete.
+    local = os.path.isabs(url)
+
+    async def convert() -> Optional[_Copy]:
+        if low_memory():
+            return None
+        try:
+            # Under the attachment cap, through `safe_stream`: the address is someone's upload or link.
+            path = url if local else await _stream_to_tempfile(url, get_shared_client())
+        except Exception as e:
+            print(f"GIF not fetched for its sheet ({type(e).__name__}); sent as uploaded.")
+            return None
+        try:
+            sheet = await asyncio.to_thread(mimic_media.gif_sheet, path, first_only)
+        except Exception as e:  # a full temp disk, say: no sheet, never a failed turn
+            print(f"GIF sheet failed ({type(e).__name__}); sent as uploaded.")
+            return None
+        finally:
+            if not local:
+                _discard(path)
+        if sheet is None:
+            return _Copy(None)
+        # A picker GIF goes by its label ("GIF from Tenor"): its file name is a temp file's.
+        name = (part.get("label") or "").strip("[]") or unquote(urlsplit(url).path.rsplit("/", 1)[-1]) or "GIF"
+        # A GIF of one frame is a picture: no animation wording (`GIF_SHEET_LABELS`).
+        kind = (None if sheet.frames < 2 else "frames" if sheet.shown > 1
+                else "still" if sheet.distinct else "first")
+        label = GIF_SHEET_LABELS[kind].format(name=name, shown=sheet.shown, frames=sheet.frames) if kind else None
+        return _Copy(sheet.path, label, os.path.getsize(sheet.path))
+
+    copy = await _cached_copy((unsigned_attachment_url(url), "first" if first_only else "frames"), convert)
+    if copy is None or copy.path is None:
+        return None
+    converted = {**part, "url": copy.path, "mime_type": "image/png"}
+    if copy.label:
+        converted["label"] = copy.label
+    return converted
+
+
+async def animated_parts(media: Sequence[Any], mode: Optional[str] = None) -> List[Any]:
+    """`media` with each GIF and animated WebP as a sheet of its frames, in the session's
+    mode (Config -> Animated Images, `session["animated_images"]`). One that cannot be
+    converted goes as it is: without the library, the bot sends what it always sent.
+
+    The one conversion step: every path sending a round's media to a model comes through
+    here -- the participant loop, the image round's references and a regeneration.
+    """
+    if mimic_media.LIB is None or not any(_may_move(p) for p in media):
+        return list(media)
+    return [(await gif_sheet_part(p, mode == "first")) or p if _may_move(p) else p for p in media]
 
 
 def emoji_files(message: Any) -> List[Dict[str, Any]]:

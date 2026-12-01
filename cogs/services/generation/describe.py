@@ -108,9 +108,11 @@ class MediaDescriptionMixin:
         # file is dropped without a word. The model is then asked to describe
         # attachments it was never sent, and obligingly invents some. No other text: the
         # system instruction is the whole request, and several files each follow their
-        # name, which is how the prompt tells the model to head each description.
-        parts = list(media_parts) if len(media_parts) == 1 else [
-            item for n, part in enumerate(media_parts, 1) for item in (_file_name(part, n), part)]
+        # name, which is how the prompt tells the model to head each description. A
+        # labelled file is named even alone: a GIF's sheet without its label is a bare grid.
+        named = len(media_parts) > 1 or any(isinstance(p, dict) and p.get("label") for p in media_parts)
+        parts = [item for n, part in enumerate(media_parts, 1)
+                 for item in ((_file_name(part, n), part) if named else (part,))]
         contents = [{"role": "user", "parts": parts}]
         # The chain the profile owner's provider ships, as their profile's own models are,
         # with that side's thinking and Hosts & Tier from /mod.

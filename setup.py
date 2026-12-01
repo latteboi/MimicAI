@@ -3,6 +3,9 @@ import subprocess
 import sys
 import venv
 import platform
+import shutil
+
+MEDIA_MANIFEST = os.path.join("native", "mimic_media", "Cargo.toml")
 
 def get_venv_python():
     """Returns the path to the python executable within the venv based on OS."""
@@ -35,7 +38,6 @@ def setup_mimic():
     
     if os.path.exists(venv_dir) and not os.path.exists(activate_script):
         print(f"\n[2/5] Found broken virtual environment folder. Deleting and recreating...")
-        import shutil
         try:
             shutil.rmtree(venv_dir, ignore_errors=True)
         except Exception as e:
@@ -81,6 +83,16 @@ def setup_mimic():
         run_pip(venv_python, ["-r", "requirements.txt"])
     else:
         run_pip(venv_python, deps)
+
+    # Optional: the native media library that shows characters an animated GIF's or WebP's
+    # frames. Without Rust the bot runs the same, sending each GIF as it was uploaded.
+    cargo = shutil.which("cargo")
+    if cargo:
+        print(" - Building the native media library (native/mimic_media)...")
+        if subprocess.run([cargo, "build", "--release", "--manifest-path", MEDIA_MANIFEST]).returncode:
+            print(" ! The media library did not build; GIFs will go to models as uploaded.")
+    else:
+        print(" - Rust not found: skipping the optional media library (GIFs go to models as uploaded).")
 
     # 3. Create Directory Structure
     print("\n[4/5] Creating data directories...")
@@ -147,6 +159,13 @@ def setup_mimic():
             current_dir = os.getcwd()
             venv_python_abs = os.path.abspath(venv_python)
             service_name = "mimicai.service"
+            # Rebuilds the media library after an update (about a second when nothing
+            # changed). `-`: a failed build still starts the bot, without the library. A
+            # cold build on a small VM can take minutes, and ExecStartPre counts against
+            # the start timeout, which fails the start whatever the `-` says: hence 300 s.
+            cargo = shutil.which("cargo")
+            rebuild = (f"ExecStartPre=-{cargo} build --release --manifest-path "
+                       f"{os.path.join(current_dir, MEDIA_MANIFEST)}\nTimeoutStartSec=300\n") if cargo else ""
             service_path = f"/etc/systemd/system/{service_name}"
             
             service_content = f"""[Unit]
@@ -166,7 +185,7 @@ WorkingDirectory={current_dir}
 Environment=MALLOC_ARENA_MAX=2
 Environment=MALLOC_MMAP_THRESHOLD_=131072
 Environment=MALLOC_TRIM_THRESHOLD_=131072
-ExecStart={venv_python_abs} BotManager.py
+{rebuild}ExecStart={venv_python_abs} BotManager.py
 Restart=always
 RestartSec=10
 
