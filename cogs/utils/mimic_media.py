@@ -13,7 +13,6 @@ import platform
 import struct
 import tempfile
 import threading
-import time
 import zlib
 from typing import NamedTuple, Optional
 
@@ -101,7 +100,6 @@ def gif_sheet(path: str, first_only: bool = False) -> Optional[Sheet]:
 
 
 def _sheet(lib, data: int, size: int, first_only: bool) -> Optional[Sheet]:
-    started = time.perf_counter()
     cw, ch, n = _U32(), _U32(), _U32()
     if lib.gif_info(data, size, ctypes.byref(cw), ctypes.byref(ch), ctypes.byref(n)) != 0:
         return None
@@ -112,22 +110,19 @@ def _sheet(lib, data: int, size: int, first_only: bool) -> Optional[Sheet]:
     dims = (ctypes.byref(w), ctypes.byref(h), ctypes.byref(k))
     if first_only:
         rc = lib.gif_sheet(data, size, 1, FIRST_TILE, LIMIT_GIF_FRAME_PIXELS, out, len(out), *dims)
-        picks, distinct = [0], False
+        distinct = False
     else:
         pk, stats = (_U32 * SHEET_FRAMES)(), (_U32 * (4 + SHEET_FRAMES))()
         rc = lib.gif_sheet_distinct(data, size, SHEET_FRAMES, SHEET_TILE, LIMIT_GIF_FRAME_PIXELS,
                                     out, len(out), *dims, pk, stats)
-        picks, distinct = list(pk)[:k.value], stats[0] != _OVER_BUDGET
-    # Numbers only, never a name: what a retune of the distinct thresholds needs.
-    shape = f"{cw.value}x{ch.value}, {n.value} frames"
+        distinct = stats[0] != _OVER_BUDGET
     if rc != 0:
-        print(f"GIF sheet: none for {shape} (code {rc}); sent as uploaded.")
+        # Numbers only, never a name.
+        print(f"GIF sheet: none for {cw.value}x{ch.value}, {n.value} frames (code {rc}); sent as uploaded.")
         return None
     fd, sheet_path = tempfile.mkstemp(suffix=".png")
     with os.fdopen(fd, "wb") as f:
         _write_png(f, out, w.value, h.value)
-    how = "first frame" if first_only else "distinct" if distinct else "over budget, evenly timed"
-    print(f"GIF sheet: {shape} -> frames {picks} ({how}) in {(time.perf_counter() - started) * 1000:.0f} ms")
     return Sheet(sheet_path, n.value, k.value, distinct)
 
 

@@ -202,12 +202,16 @@ async def report_form_error(interaction: discord.Interaction, form: str, error: 
     A submit that arrives after Discord's 3 s window fails its first `defer` (10062), and a
     `followup` on an interaction never answered is 10015: raised here, it escaped as "Task
     exception was never retrieved". An expired interaction leaves nowhere to say it.
+
+    That and a connection Discord reset are not the form's fault, and their tracebacks
+    are thirty lines of aiohttp: one line each.
     """
     print(f"{form} error: {error}")
-    traceback.print_exception(error)
+    if getattr(error, "code", None) != 10062 and not isinstance(error, ConnectionError):
+        traceback.print_exception(error)
     try:
         await _reply(interaction, embed=text_embed(message))
-    except discord.HTTPException:
+    except (discord.HTTPException, ConnectionError):
         pass
 
 async def send_status(interaction: discord.Interaction, text: str) -> None:

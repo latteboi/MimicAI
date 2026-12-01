@@ -8,6 +8,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import time
 from typing import List
 
 import httpx
@@ -397,6 +398,9 @@ class OpenRouterModel:
 
         headers = {"Authorization": f"Bearer {self.api_key}"}
 
+        # Named on every network error: a reply dropped within a second is a dead pooled
+        # connection, one dropped after minutes a long generation cut off.
+        started = time.monotonic()
         try:
             client = get_openrouter_client()
             if blob_files:
@@ -438,7 +442,13 @@ class OpenRouterModel:
                     err.moderation_reasons = reasons if isinstance(reasons, list) else []
                 raise err
 
-            data = response.json()
+            try:
+                data = response.json()
+            except ValueError:
+                # OpenRouter holds a slow reply open with whitespace. That and nothing else is
+                # a reply that never came: phrased as a dropped one, it is treated as one.
+                raise Exception(f"OpenRouter Network Error: no reply in the body after "
+                                f"{time.monotonic() - started:.0f}s") from None
             if 'error' in data:
                  raise Exception(f"OpenRouter API Error: {data['error']}")
 
@@ -464,7 +474,8 @@ class OpenRouterModel:
             )
         except httpx.RequestError as e:
             # httpx's ReadError and its kin carry no message: name the class instead.
-            raise Exception(f"OpenRouter Network Error: {str(e) or type(e).__name__}")
+            raise Exception(f"OpenRouter Network Error: {str(e) or type(e).__name__} "
+                            f"after {time.monotonic() - started:.0f}s")
         except asyncio.CancelledError:
             raise
         finally:

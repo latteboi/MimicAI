@@ -1364,7 +1364,10 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 if is_gateway_shutdown(e):
                     break
                 print(f"Error in multi-profile worker for channel {channel_id}: {e}")
-                traceback.print_exc()
+                # A 403 is the server's permissions, not a bug, and `refused_sends` already
+                # holds the seat out of this channel.
+                if not isinstance(e, discord.Forbidden):
+                    traceback.print_exc()
             finally:
                 # Round has concluded, AI is no longer active
                 session['is_running'] = False

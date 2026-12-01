@@ -889,9 +889,10 @@ class ChildBotManager:
                         await channel.typing()
                     except (discord.Forbidden, discord.NotFound):
                         raise  # will not come right on its own
-                    except Exception as e:
-                        # One failed beat is one missed beat, not the end of the indicator.
-                        print(f"[ChildBotManager] Typing beat failed for {bot_id}: {e}")
+                    except Exception:
+                        # One failed beat is one missed beat, not the end of the indicator,
+                        # and not worth a line in the journal.
+                        pass
                     await asyncio.sleep(TYPING_REFRESH_SECONDS)
             except asyncio.CancelledError:
                 pass

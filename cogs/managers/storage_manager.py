@@ -744,15 +744,22 @@ class StorageManager:
         for g in self.cog.bot.guilds:
             if g.unavailable or g.chunked:
                 continue
-            try:
+            members = None
+            # Twice: Discord answers a whole-guild request within 30 s of the last one for
+            # that guild -- startup's own, at boot -- with RATE_LIMITED, which discord.py 2.7
+            # ignores, so the first can only time out. The second is past the window.
+            for attempt in (1, 2):
                 # discord.py files a guild's chunk request under the guild id and drops it
                 # only on completion or a fresh READY: one Discord never answered (a startup
                 # chunk timing out) is what every later `chunk()` waits on, for good.
                 g._state._chunk_requests.pop(g.id, None)
-                members = await asyncio.wait_for(g.chunk(), timeout=60)
-            except Exception as e:
-                print(f"[Cleanup] Guild {g.id} re-chunk failed: {type(e).__name__}: {e}")
-                continue
+                try:
+                    members = await asyncio.wait_for(g.chunk(), timeout=60)
+                    break
+                except Exception as e:
+                    if attempt == 2 or not isinstance(e, TimeoutError):
+                        print(f"[Cleanup] Guild {g.id} re-chunk failed: {e!r}")
+                        break
             if members:
                 rechunked.add(g.id)
         if await asyncio.to_thread(self._sync_perform_data_cleanup, rechunked):

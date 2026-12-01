@@ -634,6 +634,9 @@ class ServerManager:
                             self._webhook_from_cache[parent_channel.id] = cached_wh
                             return cached_wh
                         except discord.NotFound:
+                            # Known dead, so forgotten: where no replacement can be made, it
+                            # was fetched again, and this logged, on every send.
+                            self.cog.channel_webhooks.pop(parent_channel.id, None)
                             print(f"Webhook for #{parent_channel.name} no longer exists; recreating.")
                         except Exception:
                             # A rate limit or a 5xx says nothing about whether the webhook

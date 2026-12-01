@@ -56,6 +56,10 @@ class HeartbeatMixin:
                 return
             except discord.NotFound:
                 return # The message genuinely no longer exists in the channel
+            except discord.Forbidden:
+                # The server's permissions: no retry changes that, and every 403 counts
+                # toward Discord's invalid-request ban.
+                return
             except Exception as e:
                 if attempt == max_retries - 1:
                     print(f"Failed to delete placeholder {message_id} after {max_retries} attempts: {e}")
