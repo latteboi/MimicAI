@@ -14,8 +14,8 @@ from typing import List
 import httpx
 
 from ...utils.constants import (
-    DOCUMENT_MIME_TYPES, OPENROUTER_AUDIO_FORMATS, OPENROUTER_DATA_POLICY_BLOCKED,
-    THINKING_BUDGET_MAX,
+    DOCUMENT_MIME_TYPES, OPENROUTER_AUDIO_FORMATS, OPENROUTER_CALL_SECONDS,
+    OPENROUTER_DATA_POLICY_BLOCKED, THINKING_BUDGET_MAX,
 )
 from ...utils.helpers import (
     refuse_unreadable_modality, resolve_openrouter_image_detail,
@@ -321,12 +321,14 @@ class OpenRouterModel:
         temp = None
         top_p = None
         advanced = {}
+        requested_cap = None
         include_thoughts = self.thinking_params.get("thinking_summary_visible") == "on"
 
         if isinstance(generation_config, dict):
             temp = generation_config.get("temperature")
             top_p = generation_config.get("top_p")
             advanced = generation_config.get("_advanced_params", {})
+            requested_cap = generation_config.get("max_output_tokens")
             if generation_config.get("thinking_config"):
                 include_thoughts = generation_config["thinking_config"].get("include_thoughts", include_thoughts)
         elif generation_config:
@@ -347,9 +349,10 @@ class OpenRouterModel:
             payload["top_p"] = top_p
         # See output_cap. Without one, OpenRouter checks the request's affordability
         # against the model's whole output ceiling rather than anything it will produce.
+        # A caller's tighter cap (`max_output_tokens`) only ever lowers it.
         cap = output_cap(self.model_name)
         if cap:
-            payload["max_tokens"] = cap
+            payload["max_tokens"] = min(cap, requested_cap) if requested_cap else cap
 
         declared = as_openai_tools(self.tools)
         if declared or self.server_tools:
@@ -403,24 +406,32 @@ class OpenRouterModel:
         started = time.monotonic()
         try:
             client = get_openrouter_client()
+            segments = None
             if blob_files:
                 # Explicit Content-Length keeps httpx off chunked encoding, so the
                 # request on the wire matches the buffered one this replaces.
                 segments, content_length = _plan_streamed_body(payload, blob_files)
                 payload.clear()
-                try:
-                    response = await client.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        content=_aiter_streamed_body(segments),
-                        headers={**headers, "Content-Type": "application/json",
-                                 "Content-Length": str(content_length)},
-                        timeout=120.0)
-                finally:
+                request = client.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    content=_aiter_streamed_body(segments),
+                    headers={**headers, "Content-Type": "application/json",
+                             "Content-Length": str(content_length)},
+                    timeout=120.0)
+            else:
+                request = client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers, timeout=120.0)
+            try:
+                # The whole call, not each read: see OPENROUTER_CALL_SECONDS.
+                response = await asyncio.wait_for(request, OPENROUTER_CALL_SECONDS)
+            except asyncio.TimeoutError:
+                # A reply that never came, phrased as the dropped one it is treated as.
+                raise Exception(f"OpenRouter Network Error: no reply after "
+                                f"{time.monotonic() - started:.0f}s") from None
+            finally:
+                if segments is not None:
                     # The body closes its handles only once httpx starts reading it: a
                     # connect error or a cancel before that would leave them open.
                     _close_body_segments(segments)
-            else:
-                response = await client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers, timeout=120.0)
             if response.status_code != 200:
                 if cap and refused_output_cap(self.model_name, response.status_code, response.text):
                     # Rebuilt from `contents`: the streamed-body planner consumed the payload.

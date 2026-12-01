@@ -2605,6 +2605,12 @@ DELIVERY_GUARD_SECONDS = 180.0
 # beyond DELIVERY_GUARD_SECONDS, so an admin's /cancel always gets the first move.
 DELIVERY_HARD_TIMEOUT_SECONDS = 420.0
 
+# The whole of one OpenRouter text or image call. httpx's timeout is per read, and OpenRouter
+# holds a slow reply open with whitespace, so that alone never ended one: a session synopsis
+# ran 644 s. Above the heartbeat's 240 s, so a reply's own watchdog still ends a reply first;
+# this bounds the calls nothing else times -- the summarisers, the classifier, the critic.
+OPENROUTER_CALL_SECONDS = 300.0
+
 DEFAULT_WHISPER_INJECTION = (
     "<whisper_context>\n"
     "A whisper to you alone. Answer it; nobody else sees it or your answer.\n\n"
@@ -2764,9 +2770,20 @@ COMPACT_KEEP_DEFAULT = 10
 COMPACT_KEEP_MAX = 100
 COMPACT_PASS_MAX_CHARS = 120_000
 #: No pass starts after this long. Discord's interaction token lasts 15 minutes, and a pass
-#: can take three models' timeouts (about six): one starting later than this could finish
-#: after the token, leaving the status on "Folding..." for good with the channel held.
+#: can take COMPACTION_CHAIN_SECONDS: one starting later than this could finish after the
+#: token, leaving the status on "Folding..." for good with the channel held.
 COMPACT_RUN_DEADLINE_SECONDS = 480
+
+#: One summariser call, and every call one synopsis tries. A fold holds `is_compacting`, and
+#: a round stops waiting on it after WHISPER_BUSY_WAIT_TIMEOUT_SECONDS: the chain has to end
+#: first, or every round behind a slow fold sits out the whole wait. Two attempts fit.
+COMPACTION_ATTEMPT_SECONDS = 120.0
+COMPACTION_CHAIN_SECONDS = 240.0
+#: The output cap a synopsis is sent at low thinking or lighter, plus any token budget: the
+#: longest synopsis (COMPACTION_SYNOPSIS_WORDS_MAX) is about 1,100 tokens. A summariser that
+#: loops runs to its cap, which at the shared 16,384 was minutes and a bill for every token.
+#: Medium thinking and up keep the shared cap, or the reasoning alone would cut it off.
+COMPACTION_OUTPUT_TOKENS = 4096
 
 # The summariser has no defaults of its own: an unset one runs the LTM summariser's chain,
 # which is the same job -- `SessionCompactionMixin._generate_synopsis`.

@@ -9,7 +9,6 @@ plausible answer about 2% of the time, which the trace settles by asking Discord
 the user ID is an account (`gui_mod.trace_signature`).
 """
 
-import re
 import time
 from typing import Optional, Tuple
 
@@ -26,10 +25,8 @@ SIG_LEN = 64
 assert SIGNATURE_ROOM == SIG_LEN + 1
 
 _BYTE = ["".join(ALPHABET[(b >> s) & 3] for s in (6, 4, 2, 0)) for b in range(256)]
-_VALUE = {c: i for i, c in enumerate(ALPHABET)}
+_BYTE_OF = {chars: b for b, chars in enumerate(_BYTE)}
 _STRIP = str.maketrans("", "", ALPHABET)
-_TRAILING = re.compile(f"[{ALPHABET}]{{{SIG_LEN}}}\\Z")
-_SIGNED_TAIL = re.compile(f" ?[{ALPHABET}]{{{SIG_LEN}}}\\Z")
 _CLASSES = "AXBC"
 assert set(_CLASSES) == set(PID_CLASS_PREFIXES)
 _VERSION = 0
@@ -40,6 +37,17 @@ def _aes(root: bytes, guild_id: int) -> Cipher:
     info = b"mimicai:signature:v1:" + int(guild_id or 0).to_bytes(8, "big")
     key = HKDF(hashes.SHA256(), 32, None, info).derive(root)
     return Cipher(algorithms.AES(key), modes.ECB())  # exactly one block: the bare cipher
+
+
+def _tail(text: str) -> Optional[str]:
+    """The token `text` ends with, or None.
+
+    A slice, never a search: `unsign` reads every message a turn records, and a regex
+    anchored at the end still tried every place in the text, 64 deep inside a run of the
+    alphabet anyone can post (`tests/test_scrub_cost.py`).
+    """
+    t = text[-SIG_LEN:]
+    return t if len(t) == SIG_LEN and not t.strip(ALPHABET) else None
 
 
 def sign(root: bytes, guild_id: int, user_id: int, pid: str) -> str:
@@ -57,7 +65,9 @@ def strip(text: str) -> str:
 
 def unsign(text: str) -> str:
     """A posted message's text as it was before `attach`."""
-    return strip(_SIGNED_TAIL.sub("", text))
+    if _tail(text) is not None:
+        text = text[:-SIG_LEN].removesuffix(" ")
+    return strip(text)
 
 
 def attach(text: str, token: str) -> str:
@@ -76,18 +86,17 @@ def kept(sent: str, stored: str) -> bool:
     keep. Stripped or trimmed, every later trace fails with nothing else to show for it,
     so the wire asks once per message it gets back (`ServerManager.run_webhook`).
     """
-    m = _TRAILING.search(sent or "")
-    return not m or (stored or "").endswith(m.group())
+    token = _tail(sent or "")
+    return token is None or (stored or "").endswith(token)
 
 
 def read(root: bytes, guild_id: int, content: str) -> Optional[Tuple[int, str]]:
     """(user ID, PID) from a message's trailing token, or None. Only for a message whose
     author is already known to be ours."""
-    m = _TRAILING.search(content or "")
-    if not m:
+    t = _tail(content or "")
+    if t is None:
         return None
-    t = m.group()
-    raw = bytes(sum(_VALUE[t[i + j]] << (6 - 2 * j) for j in range(4)) for i in range(0, SIG_LEN, 4))
+    raw = bytes(_BYTE_OF[t[i:i + 4]] for i in range(0, SIG_LEN, 4))
     dec = _aes(root, guild_id).decryptor()
     block = dec.update(raw) + dec.finalize()
     user_id, low = int.from_bytes(block[:8], "big"), int.from_bytes(block[8:], "big")

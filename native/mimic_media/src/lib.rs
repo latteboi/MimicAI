@@ -496,7 +496,16 @@ fn tile_dims(cw: usize, ch: usize, tile: usize) -> (usize, usize) {
     }
 }
 
-/// Box-filter the canvas straight into one tile of the RGB sheet; transparent reads as white.
+/// A canvas pixel as it shows on the sheet's white: straight alpha, blended. A GIF's are
+/// only ever 0 or 255; a WebP's soft edges are neither, and read opaque they show as fringes.
+#[inline]
+fn on_white(px: u32) -> [u32; 3] {
+    let [r, g, b, a] = px.to_le_bytes();
+    let (a, white) = (a as u32, 255 * (255 - a as u32));
+    [(r as u32 * a + white) / 255, (g as u32 * a + white) / 255, (b as u32 * a + white) / 255]
+}
+
+/// Box-filter the canvas straight into one tile of the RGB sheet, over white.
 #[allow(clippy::too_many_arguments)]
 fn shrink_into(canvas: &[u32], cw: usize, ch: usize, sheet: &mut [u8], sw: usize, ox: usize, oy: usize, dw: usize, dh: usize) {
     for y in 0..dh {
@@ -506,16 +515,10 @@ fn shrink_into(canvas: &[u32], cw: usize, ch: usize, sheet: &mut [u8], sw: usize
             let (mut r, mut g, mut b) = (0u32, 0u32, 0u32);
             for sy in y0..y1 {
                 for &px in &canvas[sy * cw + x0..sy * cw + x1] {
-                    let [pr, pg, pb, pa] = px.to_le_bytes();
-                    if pa == 0 {
-                        r += 255;
-                        g += 255;
-                        b += 255;
-                    } else {
-                        r += pr as u32;
-                        g += pg as u32;
-                        b += pb as u32;
-                    }
+                    let [pr, pg, pb] = on_white(px);
+                    r += pr;
+                    g += pg;
+                    b += pb;
                 }
             }
             let area = ((y1 - y0) * (x1 - x0)) as u32;
@@ -629,7 +632,7 @@ fn grid(cw: usize, ch: usize) -> Grid {
     Grid { cs, gw: cw.div_ceil(cs), gh: ch.div_ceil(cs), stride: if cs >= 4 { 2 } else { 1 } }
 }
 
-/// The frame as each cell's average colour, transparent read as white as on the sheet.
+/// The frame as each cell's average colour, over white as on the sheet.
 /// Averaging is the first noise filter: dither speckle cancels inside a cell.
 fn signature(canvas: &[u32], cw: usize, ch: usize, g: &Grid, out: &mut Vec<u8>) {
     for gy in 0..g.gh {
@@ -639,16 +642,10 @@ fn signature(canvas: &[u32], cw: usize, ch: usize, g: &Grid, out: &mut Vec<u8>) 
             let (mut r, mut gg, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
             for y in (y0..y1).step_by(g.stride) {
                 for &px in canvas[y * cw + x0..y * cw + x1].iter().step_by(g.stride) {
-                    let [pr, pg, pb, pa] = px.to_le_bytes();
-                    if pa == 0 {
-                        r += 255;
-                        gg += 255;
-                        b += 255;
-                    } else {
-                        r += pr as u32;
-                        gg += pg as u32;
-                        b += pb as u32;
-                    }
+                    let [pr, pg, pb] = on_white(px);
+                    r += pr;
+                    gg += pg;
+                    b += pb;
                     n += 1;
                 }
             }
@@ -769,19 +766,27 @@ fn candidates(f: usize) -> Vec<usize> {
 }
 
 /// The work choosing distinct frames costs, in the budget's pixels: the candidates decoded,
-/// their signatures, and the comparisons. The sheet itself is `sheet_cost` of the picks,
-/// known once they are.
-fn choosing_cost(a: &Anim, k: usize) -> usize {
+/// their signatures, and the comparisons.
+fn choosing_cost(a: &Anim, cands: &[usize], k: usize) -> usize {
     let (w, h) = a.size();
-    let cands = candidates(a.len());
     let m = cands.len();
     let g = grid(w, h);
-    a.decode_cost(&cands) + m * w * h / (g.stride * g.stride) + m * k * g.gw * g.gh
+    a.decode_cost(cands) + m * w * h / (g.stride * g.stride) + m * k * g.gw * g.gh
+}
+
+/// The dearest sheet `k` picks from `cands` can be, known before any is chosen: they decode
+/// no more than all the candidates do (a GIF's bound), nor than `k` times the dearest one
+/// alone (a WebP's, each rebuilt from its keyframe).
+fn sheet_bound(a: &Anim, cands: &[usize], k: usize) -> usize {
+    let (w, h) = a.size();
+    let one = cands.iter().map(|&c| a.decode_cost(&[c])).max().unwrap_or(0);
+    a.decode_cost(cands).min(k * one) + k * w * h
 }
 
 /// As `gif_sheet`, choosing the frames that differ rather than evenly timed ones: as few
-/// as one for a GIF that never really changes. Over the budget, it is `gif_sheet`'s
-/// evenly timed choice instead (stats[0] = u32::MAX says so), with the same fallbacks.
+/// as one for a GIF that never really changes. When choosing and the dearest sheet it can
+/// lead to are over the budget together, it is `gif_sheet`'s evenly timed choice instead
+/// (stats[0] = u32::MAX says so), with the same fallbacks and the whole budget.
 /// `out_picks` (room for `frames`) receives the frame indices; `stats` (room for 4 +
 /// `frames`) the selection's numbers.
 #[no_mangle]
@@ -802,32 +807,21 @@ pub extern "C" fn gif_sheet_distinct(data: *const u8, len: usize, frames: u32, t
         let budget = max_pixels.min(MAX_DECODED_PIXELS) as usize;
         let k = frames as usize;
         st.fill(0);
-        let choosing = choosing_cost(&a, k);
-        // What the sheet may still spend: all of it, or what choosing left.
-        let mut left = budget;
-        let mut picks = None;
-        if choosing <= budget {
-            let (w, h) = a.size();
-            let cands = candidates(a.len());
+        let (w, h) = a.size();
+        let cands = candidates(a.len());
+        // Decided before anything is decoded. Choosing first and checking the sheet after
+        // left a fallback only the remainder: one frame, or none, where gif_sheet gave four.
+        let picks = if choosing_cost(&a, &cands, k) + sheet_bound(&a, &cands, k) <= budget {
             let g = grid(w, h);
             let mut sigs = Vec::with_capacity(cands.len() * g.gw * g.gh * 3);
             // Handed in time order, once each: the candidates are both.
             a.render(&cands, budget, |_, canvas| signature(canvas, w, h, &g, &mut sigs))?;
-            let chosen = distinct_picks(&sigs, &g, &cands, k, st);
-            left = budget - choosing;
-            // Exact now the picks are known: a WebP rebuilds each from its keyframe.
-            if sheet_cost(&a, &chosen) <= left {
-                picks = Some(chosen);
-            }
-        }
-        let picks = match picks {
-            Some(p) => p,
-            None => {
-                st[0] = u32::MAX;
-                even_within(&a, k, left)?
-            }
+            distinct_picks(&sigs, &g, &cands, k, st)
+        } else {
+            st[0] = u32::MAX;
+            even_within(&a, k, budget)?
         };
-        let (sw, sh) = write_sheet(&a, &picks, tile as usize, left, o)?;
+        let (sw, sh) = write_sheet(&a, &picks, tile as usize, budget, o)?;
         for (dst, &p) in op.iter_mut().zip(&picks) {
             *dst = p as u32;
         }

@@ -72,7 +72,9 @@ pub(crate) fn parse(d: &[u8]) -> Result<Webp<'_>, i32> {
     let mut frames: Vec<Frame> = Vec::new();
     for (tag, body, len) in chunks(d, 12, end) {
         match &tag {
-            b"VP8X" if len >= 10 => {
+            // The first only: a second after the frames would shrink the canvas they were
+            // checked against, and compositing would index past it.
+            b"VP8X" if canvas.is_none() && len >= 10 => {
                 let (w, h) = (u24(d, body + 4) + 1, u24(d, body + 7) + 1);
                 // Refused before anything is allocated, as for a GIF: 2^24 a side is legal.
                 if w * h > MAX_CANVAS_PIXELS {

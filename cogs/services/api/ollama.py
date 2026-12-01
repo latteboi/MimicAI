@@ -177,10 +177,12 @@ class OllamaModel:
         top_p = 1.0
         advanced = {}
 
+        requested_cap = None
         if isinstance(generation_config, dict):
             temp = generation_config.get("temperature", 1.0)
             top_p = generation_config.get("top_p", 1.0)
             advanced = generation_config.get("_advanced_params", {})
+            requested_cap = generation_config.get("max_output_tokens")
         elif generation_config:
             temp = getattr(generation_config, 'temperature', 1.0)
             top_p = getattr(generation_config, 'top_p', 1.0)
@@ -193,9 +195,11 @@ class OllamaModel:
             "options": {
                 "temperature": temp,
                 "top_p": top_p,
-                # The cap every provider gets (see output_cap). Ollama's own default is
-                # to generate without end, and it takes any value rather than refusing.
-                "num_predict": defaultConfig.LIMIT_OUTPUT_TOKENS,
+                # The cap every provider gets (see output_cap), or a caller's tighter one.
+                # Ollama's own default is to generate without end, and it takes any value
+                # rather than refusing.
+                "num_predict": min(defaultConfig.LIMIT_OUTPUT_TOKENS,
+                                   requested_cap or defaultConfig.LIMIT_OUTPUT_TOKENS),
             },
             "stream": True
         }

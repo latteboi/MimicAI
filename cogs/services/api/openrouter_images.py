@@ -17,6 +17,7 @@ model may serve a server at all is decided before a request exists, in
 `APIService._instantiate_model`.
 """
 
+import asyncio
 import os
 from typing import List, Optional, Tuple
 
@@ -24,7 +25,8 @@ import httpx
 import orjson as json
 
 from ...utils.blob_stream import InlineBlobExtractor
-from ...utils.constants import IMAGE_PROMPT_EMPTY, IMAGE_REF_LEGEND, OPENROUTER_DATA_POLICY_BLOCKED
+from ...utils.constants import (IMAGE_PROMPT_EMPTY, IMAGE_REF_LEGEND, OPENROUTER_CALL_SECONDS,
+                                OPENROUTER_DATA_POLICY_BLOCKED)
 from ...utils.helpers import reference_label
 from ...utils.http_client import get_openrouter_client
 from .google_rest import GoogleRESTResponse
@@ -35,8 +37,8 @@ from .streaming import (
 
 _IMAGES_URL = "https://openrouter.ai/api/v1/images"
 
-#: Generation takes tens of seconds. The heartbeat's watchdog is the real limit; this only
-#: has to outlast it.
+#: Per read. Generation takes tens of seconds; the heartbeat's watchdog, where there is one,
+#: and OPENROUTER_CALL_SECONDS are the real limits, and this only has to outlast them.
 _TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 
 #: The image's type when OpenRouter leaves `media_type` out: whatever format was asked for.
@@ -161,7 +163,8 @@ class OpenRouterImageModel:
         # the JSON, and a buffered read holds it several times over before anything could
         # divert it (cogs/utils/blob_stream).
         extractor = InlineBlobExtractor(key=b"b64_json", suffix=".img")
-        try:
+
+        async def _read():
             async with get_openrouter_client().stream(
                     "POST", _IMAGES_URL, content=body, headers=headers, timeout=_TIMEOUT) as response:
                 if response.status_code != 200:
@@ -182,7 +185,16 @@ class OpenRouterImageModel:
                     raise err
                 async for chunk in response.aiter_bytes(_DOWNLOAD_CHUNK_BYTES):
                     extractor.feed(chunk)
-                skeleton, blob_paths = extractor.finish()
+                return extractor.finish()
+
+        try:
+            # The whole call, not each read: the image queue runs this with no heartbeat
+            # to end it. See OPENROUTER_CALL_SECONDS.
+            try:
+                skeleton, blob_paths = await asyncio.wait_for(_read(), OPENROUTER_CALL_SECONDS)
+            except asyncio.TimeoutError:
+                raise Exception(f"OpenRouter Network Error: no image after "
+                                f"{OPENROUTER_CALL_SECONDS:.0f}s") from None
         except httpx.RequestError as e:
             extractor.cleanup()
             raise Exception(f"OpenRouter Network Error: {str(e)}")

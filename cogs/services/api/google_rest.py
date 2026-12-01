@@ -462,11 +462,13 @@ class GoogleRESTModel:
         is_utility_model = any(suffix in self.model_name.lower()
                                for suffix in ["-image", "-tts", "-embedding"])
         include_thoughts = self.thinking_params.get("thinking_summary_visible") == "on"
+        requested_cap = None
 
         if isinstance(generation_config, dict):
             temp = generation_config.get("temperature")
             top_p = generation_config.get("top_p")
             top_k = generation_config.get("top_k")
+            requested_cap = generation_config.get("max_output_tokens")
             if generation_config.get("thinking_config"):
                 include_thoughts = generation_config["thinking_config"].get("include_thoughts", include_thoughts)
         else:
@@ -514,9 +516,10 @@ class GoogleRESTModel:
 
         # Text models only -- see output_cap. An image model's output is the picture
         # imageConfig sizes, and a speech line carries its own, tighter cap.
+        # A caller's tighter cap (`max_output_tokens`) only ever lowers it.
         cap = None if is_utility_model or self.image_params else output_cap(self.model_name)
         if cap:
-            cfg["maxOutputTokens"] = cap
+            cfg["maxOutputTokens"] = min(cap, requested_cap) if requested_cap else cap
 
         # Image output controls. Reached by an image model on purpose: such a model
         # rejects the *text* thinking config -- google_thinking_caps returns no mode for

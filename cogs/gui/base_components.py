@@ -1,4 +1,6 @@
 import asyncio
+import fnmatch
+import re
 import time
 import traceback
 
@@ -650,6 +652,48 @@ class TabbedView(BlockedGuard, TimeoutCleanupMixin, ui.View):
             await self.update_display()
 
 
+def match_names(text: str, names: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """The `names` a typed list picks, in order, and each word that picks none.
+
+    A whole line that is a name is that name, so an older name holding a space survives
+    being prefilled. Otherwise a line splits on spaces and commas, which no name made
+    today contains, and each word is the name itself, else the one name equal to it
+    ignoring case, else a wildcard (`Luna*`): no name holds `*`, `?` or `[` either.
+    """
+    exact = set(names)
+    folded: Dict[str, List[str]] = {}
+    for name in names:
+        folded.setdefault(name.lower(), []).append(name)
+    picked, unknown = [], []
+    for line in text.splitlines():
+        line = line.strip()
+        for word in ([line] if line in exact else re.split(r"[\s,]+", line)):
+            if not word:
+                continue
+            if word in exact:
+                hits = [word]
+            elif len(folded.get(word.lower(), ())) == 1:
+                hits = folded[word.lower()]
+            elif any(c in word for c in "*?["):
+                hits = [n for n in names if fnmatch.fnmatchcase(n.lower(), word.lower())]
+            else:
+                hits = []
+            if hits:
+                picked.extend(hits)
+            else:
+                unknown.append(word)
+    return list(dict.fromkeys(picked)), unknown
+
+
+def unmatched_note(unknown: Sequence[str]) -> str:
+    """What `match_names` could not place, for the reply after a names field."""
+    if not unknown:
+        return ""
+    shown = ", ".join(f"`{w[:40]}`" for w in unknown[:10])
+    more = f" and {len(unknown) - 10} more" if len(unknown) > 10 else ""
+    return f"**Not in this list:** {shown}{more}"
+
+
 class PageJumpModal(ui.Modal):
     """Jump-to-page prompt for any paginated view.
 
@@ -659,24 +703,42 @@ class PageJumpModal(ui.Modal):
     arrive as arguments.
 
     on_jump is awaited as on_jump(interaction, page), with page already converted to
-    the caller's indexing convention.
+    the caller's indexing convention -- or None, when only the names field was used.
+
+    `on_names` adds that field to a multi-select of names, prefilled with `selected`:
+    awaited as on_names(text, replace) before on_jump repaints, it returns a note for
+    the user or "". The field mirrors the selection, so `replace` is True -- unless the
+    selection is too long to prefill, when the field only adds: saved as an empty
+    field, it would have deselected everything it could not show.
     """
 
     def __init__(self, max_pages: int, on_jump: Callable[..., Awaitable[None]], *,
                  title: str = "Jump to Page", label: str = "Page Number",
-                 zero_indexed: bool = False):
+                 zero_indexed: bool = False, selected: Sequence[str] = (),
+                 on_names: Optional[Callable[[str, bool], Awaitable[str]]] = None):
         super().__init__(title=title)
         self.max_pages = max(1, int(max_pages or 1))
         self.on_jump = on_jump
         self.zero_indexed = zero_indexed
+        self.on_names = on_names
         self.page_input = ui.TextInput(
             label=label,
             placeholder=f"Enter a number between 1 and {self.max_pages}",
-            required=True,
-            min_length=1,
+            required=on_names is None,
+            min_length=0 if on_names else 1,
             max_length=5,
         )
         self.add_item(self.page_input)
+        if on_names:
+            prefill = "\n".join(selected)
+            self.replace = len(prefill) <= 4000
+            self.prefill = prefill if self.replace else ""
+            self.names_input = ui.TextInput(
+                label="Selected" if self.replace else "Add (too many selected to list)",
+                style=discord.TextStyle.paragraph, required=False, max_length=4000,
+                default=self.prefill or None,
+                placeholder="One per line, or separated by commas. Luna* is every name starting Luna.")
+            self.add_item(self.names_input)
 
     async def on_submit(self, interaction: discord.Interaction):
         # Parsing is validated separately from running on_jump on purpose. The copies
@@ -684,19 +746,29 @@ class PageJumpModal(ui.Modal):
         # raised anywhere downstream in the repaint was reported to the user as
         # "please enter a valid number".
         raw = (self.page_input.value or "").strip()
-        try:
-            page = int(raw)
-        except ValueError:
-            page = None
+        page = None
+        if raw or not self.on_names:
+            try:
+                page = int(raw)
+            except ValueError:
+                page = None
+            if page is None or page < 1 or page > self.max_pages:
+                await interaction.response.send_message(
+                    embed=text_embed(f"❌ Please enter a valid number between 1 and {self.max_pages}."),
+                    ephemeral=True,
+                )
+                return
 
-        if page is None or page < 1 or page > self.max_pages:
-            await interaction.response.send_message(
-                embed=text_embed(f"❌ Please enter a valid number between 1 and {self.max_pages}."),
-                ephemeral=True,
-            )
-            return
+        note = ""
+        # Untouched, the field restates the selection: nothing to apply, nothing to save.
+        if self.on_names and (self.names_input.value or "") != self.prefill:
+            note = await self.on_names(self.names_input.value or "", self.replace)
 
-        await self.on_jump(interaction, page - 1 if self.zero_indexed else page)
+        if page is not None and self.zero_indexed:
+            page -= 1
+        await self.on_jump(interaction, page)
+        if note:
+            await interaction.followup.send(embed=text_embed(note), ephemeral=True)
 
 
 #: The values of the three page controls a paginated dropdown carries above its items.
@@ -726,23 +798,31 @@ def paged_nav_options(current_page: int, num_pages: int, *, values=PAGE_NAV_VALU
 
 
 def build_pagination_controls(view: ui.View, current_page: int, num_pages: int, row: int,
-                              turn: Callable[[discord.Interaction, int], Awaitable[None]]):
+                              turn: Callable[[discord.Interaction, int], Awaitable[None]], *,
+                              selected: Optional[Callable[[], Sequence[str]]] = None,
+                              on_names: Optional[Callable[[str, bool], Awaitable[str]]] = None):
     """◀ n/m ▶ under a paged list, the middle button asking for a page number.
 
     `turn(interaction, delta)` moves the page by `delta` and repaints. A jump is a turn by
     the distance to the page asked for, so a screen writes one callback and gets all three.
     It may be handed the modal's submission, which edits the same message a click would.
+
+    `on_names` gives a multi-select of names the modal's names field (`PageJumpModal`),
+    prefilled from `selected()` -- read at the click, not the render, so a selection
+    another admin moved since is not written back over theirs.
     """
     if num_pages <= 1:
         return
 
     async def jump(i: discord.Interaction):
-        async def to_page(submitted: discord.Interaction, page: int):
-            await turn(submitted, page - current_page)
-        await i.response.send_modal(PageJumpModal(num_pages, to_page, zero_indexed=True))
+        async def to_page(submitted: discord.Interaction, page: Optional[int]):
+            await turn(submitted, 0 if page is None else page - current_page)
+        await i.response.send_modal(PageJumpModal(
+            num_pages, to_page, zero_indexed=True,
+            selected=selected() if on_names and selected else (), on_names=on_names))
 
     add_button(view, "◀", lambda i: turn(i, -1), row=row, disabled=current_page == 0)
-    add_button(view, f"{current_page + 1}/{num_pages}", jump, row=row)
+    add_button(view, f"{'🔎 ' if on_names else ''}{current_page + 1}/{num_pages}", jump, row=row)
     add_button(view, "▶", lambda i: turn(i, 1), row=row, disabled=current_page >= num_pages - 1)
 
 class ConfigModal(ui.Modal):
@@ -966,7 +1046,9 @@ class BaseBulkProfileView(BlockedGuard, ui.View):
             self._build_view()
             await self._edit(i)
 
-        build_pagination_controls(self, self.current_page, num_pages, btn_row, turn)
+        build_pagination_controls(self, self.current_page, num_pages, btn_row, turn,
+                                  selected=lambda: sorted(self.selected_profiles),
+                                  on_names=self._select_typed_names)
 
         # Only when there is something to clear. "Select All" across both sources is
         # one click, and undoing it by paging through every page to unselect is not;
@@ -975,6 +1057,13 @@ class BaseBulkProfileView(BlockedGuard, ui.View):
             add_button(self, "Clear", self.clear_selection_callback,
                        style=discord.ButtonStyle.secondary, row=btn_row,
                        custom_id="clear_selection")
+
+    async def _select_typed_names(self, text: str, replace: bool) -> str:
+        """The page modal's names field. Matched across both sources whichever is in view,
+        as the selection spans them -- a borrow may not take a personal profile's name."""
+        picked, unknown = match_names(text, self.personal_profiles + self.borrowed_profiles)
+        self.selected_profiles = set(picked) if replace else set(self.selected_profiles) | set(picked)
+        return unmatched_note(unknown)
 
     async def clear_selection_callback(self, interaction: discord.Interaction):
         """Drops the whole selection, both sources, every page."""

@@ -17,7 +17,8 @@ from ..utils import follow_ups
 from .base_components import (BlockedGuard, PageJumpModal, SELECT_ALL, SELECT_PAGE, add_button,
                               paged_nav_options, send_status, settle_status, update_status,
                               add_select, build_pagination_controls,
-                              bulk_select_options, refuse_uninformed, resolve_bulk_select)
+                              bulk_select_options, match_names, refuse_uninformed,
+                              resolve_bulk_select, unmatched_note)
 from ..services.generation.compaction import compaction_model_config, resolve_compaction_settings
 from ..utils.user_defaults import chain_lines
 from ..managers.session_manager import (director_enabled, director_model_config, feature_access,
@@ -1909,6 +1910,46 @@ class SessionConfigView(BlockedGuard, ui.View):
             if self._participant_key(p) not in drop]
         self._seated_cache = None
 
+    def _selected_names(self) -> List[str]:
+        """The source in view's seated names, for the page modal's names field. Fresh: the
+        cast moves under an open editor."""
+        self._seated_cache = None
+        return [item for item in self.lists[self.view_source] if self._is_selected(item)]
+
+    async def _seat_typed_names(self, text: str, replace: bool) -> str:
+        """The page modal's names field: the source in view, seated as typed, through the
+        same `_seat_items`/`_unseat_items` the dropdown uses."""
+        self._seated_cache = None
+        items = self.lists[self.view_source]
+        picked, unknown = match_names(text, items)
+        if replace:
+            keep = set(picked)
+            self._unseat_items([item for item in items if item not in keep])
+        blocked = self._seat_items(picked)
+        await self._cast_changed()
+        return "\n\n".join(note for note in (self._not_added(blocked) if blocked else "",
+                                             unmatched_note(unknown)) if note)
+
+    async def _cast_changed(self) -> None:
+        """Saves a changed cast, and tells a live one's child bots."""
+        self.cog.session_manager._save_multi_profile_sessions()
+        # Only a live session needs telling. Seating a cast into a draft announces
+        # nothing -- Start / Update Session does that for the whole cast at once.
+        if self.cog.session_manager.is_started(self.session):
+            for p_data in self.session.get('profiles', []):
+                if p_data.get('method') == 'child_bot':
+                    await self.cog.manager_queue.put({
+                        "action": "send_to_child", "bot_id": p_data['bot_id'],
+                        "payload": {"action": "session_update_add", "channel_id": self.original_interaction.channel_id}
+                    })
+
+    @staticmethod
+    def _not_added(blocked: List[Tuple[str, str]]) -> str:
+        lines = [f"• **{name}** {why}" for name, why in blocked[:5]]
+        if len(blocked) > 5:
+            lines.append(f"…and {len(blocked) - 5} more.")
+        return "**Not added:**\n" + "\n".join(lines)
+
     #: Tabs a non-administrator may open when Open casting let them in here. Casting is
     #: the whole of what Open casting grants: a member seats and unseats characters, and
     #: everything else on this card -- the master prompt, TTS, reactivity, proactivity,
@@ -2145,26 +2186,10 @@ class SessionConfigView(BlockedGuard, ui.View):
                 by_value = {_value_of(item): item for item in page_items}
                 blocked = self._seat_items([by_value[v] for v in raw_vals if v in by_value])
 
-            self.cog.session_manager._save_multi_profile_sessions()
-
-            # Only a live session needs telling. Seating a cast into a draft
-            # announces nothing -- Start / Update Session does that for the whole
-            # cast at once.
-            if self.cog.session_manager.is_started(self.session):
-                for p_data in self.session.get('profiles', []):
-                    if p_data.get('method') == 'child_bot':
-                        await self.cog.manager_queue.put({
-                            "action": "send_to_child", "bot_id": p_data['bot_id'],
-                            "payload": {"action": "session_update_add", "channel_id": self.original_interaction.channel_id}
-                        })
-
+            await self._cast_changed()
             await i.response.defer(); await self.update_display()
             if blocked:
-                lines = [f"• **{name}** {why}" for name, why in blocked[:5]]
-                if len(blocked) > 5:
-                    lines.append(f"…and {len(blocked) - 5} more.")
-                await i.followup.send(embed=text_embed("**Not added:**\n" + "\n".join(lines)),
-                                      ephemeral=True)
+                await i.followup.send(embed=text_embed(self._not_added(blocked)), ephemeral=True)
         add_select(self, options, cast_cb, placeholder=placeholder, min_values=0,
                    max_values=len(options) if page_items else 1, row=1,
                    disabled=not page_items)
@@ -2197,7 +2222,13 @@ class SessionConfigView(BlockedGuard, ui.View):
         self.add_item(src_sel)
 
         if num_pages > 1:
-            build_pagination_controls(self, self.current_page, num_pages, 2, self._turn_page)
+            # The names field only where a name is one entry: the viewer's own indexes and
+            # the System one. In Child Bots and In This Session, two can share a name.
+            typed = self.view_source in ('personal', 'borrowed', 'system')
+            build_pagination_controls(
+                self, self.current_page, num_pages, 2, self._turn_page,
+                selected=self._selected_names if typed else None,
+                on_names=self._seat_typed_names if typed else None)
 
         # Row 2 now holds at most three pagination controls, so there is room for
         # this beside them. Only rendered when the cast is non-empty -- the dropdown

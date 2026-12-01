@@ -5,6 +5,7 @@ import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from ...utils.constants import (
+    COMPACTION_ATTEMPT_SECONDS, COMPACTION_CHAIN_SECONDS, COMPACTION_OUTPUT_TOKENS,
     COMPACTION_CHUNK_DEFAULT, COMPACTION_CHUNK_MIN, COMPACTION_MAX_CHUNK_RATIO,
     COMPACTION_SYNOPSIS_WORDS_DEFAULT, COMPACTION_SYNOPSIS_WORDS_MAX,
     COMPACTION_SYNOPSIS_WORDS_MIN, COMPACTION_THRESHOLD_DEFAULT, COMPACTION_THRESHOLD_MAX,
@@ -29,6 +30,14 @@ from ..api_service import key_state_failure
 #: the shipped chain like the rest instead of staying on nova-micro for good.
 _SEEDED_MODELS = {"model": "OPENROUTER/amazon/nova-micro-v1",
                   "fallback_model": "GOOGLE/gemini-2.5-flash-lite"}
+
+
+def _synopsis_cap(thinking: Dict[str, Any]) -> Optional[int]:
+    """COMPACTION_OUTPUT_TOKENS plus any token budget, at low thinking or lighter. None,
+    the shared cap, above that: reasoning counts as output, and alone could run past it."""
+    if str(thinking.get("thinking_level") or "high").lower() not in ("low", "minimal", "none"):
+        return None
+    return COMPACTION_OUTPUT_TOKENS + max(0, int(thinking.get("thinking_budget") or 0))
 
 
 def compaction_model_config(session: Dict[str, Any]) -> Dict[str, Optional[str]]:
@@ -183,7 +192,7 @@ class SessionCompactionMixin:
             return False
         indices, settings = plan
 
-        folded = await self._fold(channel_id, session, indices, settings)
+        folded = await self._fold(channel_id, session, indices, settings, held=held)
         if not folded:
             # Tried again once another fold's worth of public turns has built up. Held in
             # memory only: a restart is a fair moment to try again. A fold of nothing
@@ -238,12 +247,13 @@ class SessionCompactionMixin:
         return text
 
     async def _fold(self, channel_id: int, session: Dict[str, Any], indices: List[int],
-                    settings: Dict[str, Any]) -> Optional[int]:
+                    settings: Dict[str, Any], held: str = "is_compacting") -> Optional[int]:
         """Fold the turns at `indices` into one synopsis placed after them.
 
-        Returns how many were folded; 0 when there was nothing to summarise or the log
-        was replaced while the summariser ran; None when the summariser failed. Saving
-        is the caller's: a manual compact folds several times and writes the log once.
+        Returns how many were folded; 0 when there was nothing to summarise, or the log
+        was replaced or the channel taken while the summariser ran; None when the
+        summariser failed. Saving is the caller's: a manual compact folds several times and
+        writes the log once. `held` is the caller's own claim on the channel.
         """
         unified_log = session["unified_log"]
         turns = [unified_log[i] for i in indices]
@@ -264,6 +274,11 @@ class SessionCompactionMixin:
         # Re-read the log: generating awaited, and a whisper or a delete could have
         # landed on it. Positions are only meaningful against the list we planned from.
         if session.get("unified_log") is not unified_log:
+            return 0
+        # Nor may anything have started under it. A round stops waiting on `is_compacting`
+        # after WHISPER_BUSY_WAIT_TIMEOUT_SECONDS, and a synopsis inserted now would shift
+        # every position it captured.
+        if any(session.get(flag) for flag in SESSION_BUSY_FLAGS if flag != held):
             return 0
 
         marked_ids = []
@@ -438,19 +453,38 @@ class SessionCompactionMixin:
         # its excerpt's facts are hidden once folded, and a refusal written as text has no list.
         keeps_list = "standing facts:" in system_instruction.casefold()
 
+        # Wall time, for each model and for the chain: see COMPACTION_CHAIN_SECONDS. A
+        # timeout is transient to `run_with_fallback`, so the next model still gets a go.
+        ends = time.monotonic() + COMPACTION_CHAIN_SECONDS
+        #: Every model asked, for the failure line: one that failed on its key says nothing.
+        tried = []
+
         async def _attempt(model_name, is_fallback):
+            tried.append(model_name)
             # `{}` here was the same defect the LTM summariser had: not "no thinking"
             # but "whatever the adapter defaults to", which is high.
+            thinking = resolve_thinking_params(
+                session.get("compaction"), "compaction", "fallback" if is_fallback else "primary")
             model = self.cog.api_service._instantiate_model(
                 model_name, guild_id, session.get("owner_id"),
                 system_instruction=system_instruction,
                 config_owner_id=session.get("owner_id"),
                 # Summariser Model's Hosts & Tier.
                 profile_settings=session.get("compaction"),
-                thinking_params=resolve_thinking_params(
-                    session.get("compaction"), "compaction", "fallback" if is_fallback else "primary"))
-            resp = await model.generate_content_async(
-                [user_prompt], generation_config=dict(GREEDY_SAMPLING))
+                thinking_params=thinking)
+            config = dict(GREEDY_SAMPLING)
+            if cap := _synopsis_cap(thinking):
+                config["max_output_tokens"] = cap
+            seconds = min(COMPACTION_ATTEMPT_SECONDS, ends - time.monotonic())
+            try:
+                if seconds <= 0:
+                    raise asyncio.TimeoutError
+                resp = await asyncio.wait_for(
+                    model.generate_content_async([user_prompt], generation_config=config), seconds)
+            except asyncio.TimeoutError:
+                timeout = TimeoutError(f"no synopsis after {max(0.0, seconds):.0f}s")
+                timeout.formatted_reason = str(timeout)
+                raise timeout from None
             candidate = (getattr(resp, "candidates", None) or [None])[0]
             finish = str(getattr(candidate, "finish_reason", None) or "").upper()
             text = getattr(resp, "text", None) or ""
@@ -471,7 +505,8 @@ class SessionCompactionMixin:
             # the next fold's worth (`_compaction_retry_at`). Phrased: `{e}` is the
             # provider's JSON body, a kilobyte a line in the journal.
             if not key_state_failure(e):
-                print(f"[Compaction] Synopsis generation failed for channel {channel_id}: {_format_api_error(e)}")
+                print(f"[Compaction] Synopsis generation failed for channel {channel_id} "
+                      f"({', '.join(tried) or 'no model'}): {_format_api_error(e)}")
             return None
 
         text = getattr(resp, "text", None) if resp else None
