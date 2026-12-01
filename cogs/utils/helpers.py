@@ -55,6 +55,7 @@ from .constants import (
     LIMIT_SERVER_EMOJIS, SERVER_TOPIC_MAX_CHARS,
 )
 from .constants import GIF_LINK_HOSTS
+from ..managers.session_state import Session
 
 
 #: Discord serves six default avatars at this path. A profile with no avatar of its
@@ -228,7 +229,7 @@ def kickstart_note(history: List[Dict[str, Any]],
     alone all evening is periodically asked to carry on rather than told forty times
     over that nobody is there.
 
-    The run length is `len(parts)` on the trailing model entry: `_build_history_for_participant`
+    The run length is `len(parts)` on the trailing model entry: `build_history_for_participant`
     merges consecutive same-role turns and contributes exactly one part per turn, so it
     is how many times in a row this character has spoken with nobody -- no user, no
     other participant -- answering. A turn from anyone else ends the entry, and the
@@ -270,7 +271,7 @@ def whisper_recap(pending: List[Dict[str, Any]], timezone: Optional[str],
                   global_prompts: Optional[Dict[str, str]] = None) -> Optional[str]:
     """The recap of whispers a character has not yet spoken since, on its own clock.
 
-    `pending` is whisper turns, as `_get_pending_whispers_for_participant` returns them.
+    `pending` is whisper turns, as `pending_whispers_for_participant` returns them.
     They used to be the stored text, on whatever clock it was stamped in, so a character
     in AEST read a whisper stamped in UTC a minute ago as ten hours old. None when there
     are none.
@@ -2090,7 +2091,7 @@ def always_reads_synopsis(config: Optional[Dict[str, Any]]) -> bool:
     back it is. Off, it reads it only as a turn inside its STM window.
 
     Absent means on, which is how every profile read it before the setting existed. The
-    two halves -- `_construct_system_instructions` and `_build_history_for_participant`
+    two halves -- `_construct_system_instructions` and `build_history_for_participant`
     -- both ask this, so the synopsis is sent once or, scrolled out, not at all.
     """
     return (config or {}).get("always_read_synopsis") is not False
@@ -2156,7 +2157,7 @@ def variety_hint(replies: List[str]) -> Optional[str]:
     return None
 
 
-def resolve_critic_settings(session: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def resolve_critic_settings(session: Optional[Session]) -> Dict[str, Any]:
     """The Anti-Repetition Critic's effective settings for one session (`session['critic']`).
 
     Values out of range are clamped rather than rejected: these arrive from a Discord
@@ -2164,7 +2165,7 @@ def resolve_critic_settings(session: Optional[Dict[str, Any]]) -> Dict[str, Any]
     because someone typed 400. `skip` is the PIDs of the seats left out: stored that way
     round so a character seated later is screened without anyone ticking it.
     """
-    config = (session or {}).get("critic") or {}
+    config = session.config.critic if session else {}
 
     mode = str(config.get("mode") or "").strip().lower()
     if mode not in CRITIC_MODES:
@@ -2201,11 +2202,11 @@ def resolve_critic_settings(session: Optional[Dict[str, Any]]) -> Dict[str, Any]
 
 # --- Server context (`/session config` -> Server Context) ---------------------------
 
-def server_context_guild(session: Optional[Dict], channel) -> Optional[discord.Guild]:
+def server_context_guild(session: Optional[Session], channel) -> Optional[discord.Guild]:
     """The guild a session's characters are told about, or None while its Server Context
     is off. The one test for both halves: the block in the prompt and the emoji swap on
     the reply, so a character is never shown a list it cannot use, or the reverse."""
-    if not session or not session.get("server_context", True):
+    if not session or not session.config.server_context:
         return None
     return getattr(channel, "guild", None)
 

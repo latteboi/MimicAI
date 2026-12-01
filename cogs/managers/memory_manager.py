@@ -690,7 +690,7 @@ class MemoryManager:
         """The owner of the session in `channel_id` -- whose borrow a seat's memories are
         (`_resolve_ltm_storage_target`) -- or None outside one."""
         session = self.cog.multi_profile_channels.get(channel_id) if channel_id else None
-        return session.get("owner_id") if session else None
+        return session.config.owner_id if session else None
 
     async def _add_ltm(self, profile_owner_id: int, profile_name: str, summary: str, summary_embedding_b64: str, guild_id: Optional[int], triggering_user_id: int, user_dn: Optional[str] = None, duplicate_similarity: Optional[float] = None, source: Optional[str] = None) -> bool:
         """Appends one memory to a profile's own file for `guild_id`. False if not stored."""

@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 from ...utils.constants import (
     DEFAULT_SPEAK_REWRITE_STRICT, DEFAULT_SPEAK_REWRITE_LOOSE,
     SPEAK_REWRITE_HISTORY_TURNS, SPEAK_REWRITE_MAX_INPUT_CHARS,
-    PLACEHOLDER_EMOJI, EDIT_ATTRIBUTION, PROFILE_MESSAGE_MAX_LENGTH, SESSION_BUSY_FLAGS,
+    PLACEHOLDER_EMOJI, EDIT_ATTRIBUTION, PROFILE_MESSAGE_MAX_LENGTH,
 )
 from ...utils.constants import SAFETY_SETTINGS
 from ...utils.helpers import (
@@ -17,9 +17,11 @@ from ...utils.helpers import (
     split_turn, suppress_link_previews, tighten_line_spacing,
 )
 from ...managers.session_manager import intern_turn
+from ...managers.session_history import build_history_for_participant, compaction_enabled
 from ...utils.signatures import unsign
 from . import tool_loop
 from ...gui.base_components import text_embed
+from ...managers.session_state import Session
 
 
 #: What the channel shows around a message's share of a reply but the log does not keep:
@@ -130,11 +132,11 @@ class SpeakAsMixin:
         session = self.cog.multi_profile_channels.get(channel.id)
         
         # [NEW] Force hydration if session exists or might exist on disk
-        if not session or not session.get("is_hydrated"):
+        if not session or not session.is_hydrated:
             session = await self.cog.session_manager._ensure_session_hydrated(channel.id, "multi")
 
         if session:
-            participant_data = next((p for p in session.get("profiles", []) if p.get("owner_id") == user_id and p.get("profile_name") == profile_name), None)
+            participant_data = next((p for p in session.profiles if p.get("owner_id") == user_id and p.get("profile_name") == profile_name), None)
             if not participant_data:
                 await interaction_to_respond.followup.send(embed=text_embed(f"The profile '{profile_name}' is not an active participant in this channel's multi-profile session."), ephemeral=True)
                 return None
@@ -203,7 +205,7 @@ class SpeakAsMixin:
 
         The prompt is the one the profile would get for an ordinary turn --
         _construct_system_instructions unchanged, history from
-        _build_history_for_participant unchanged -- with the directive appended as the
+        build_history_for_participant unchanged -- with the directive appended as the
         last part of the final user turn.
 
         That position is the feature. Every block in the system instruction says "you
@@ -232,10 +234,10 @@ class SpeakAsMixin:
         contents = []
         if session:
             bot_pid = self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name)
-            contents = self.cog.session_manager._build_history_for_participant(
-                session.get("unified_log", []), bot_pid,
+            contents = build_history_for_participant(
+                session.unified_log, bot_pid,
                 {**p_settings, "stm_length": SPEAK_REWRITE_HISTORY_TURNS},
-                hide_folded=self.cog.session_manager.compaction_enabled(session), stepped=False,
+                hide_folded=compaction_enabled(session), stepped=False,
             )
 
         # One tuple for the prompt and both models -- see tool_loop.
@@ -333,7 +335,7 @@ class SpeakAsMixin:
 
         names = [ctx["speaker_display_name"], ctx["effective_profile_name"], profile_name]
         if session:
-            for p in session.get("profiles", []):
+            for p in session.profiles:
                 names.append(p['profile_name'])
                 other_name, _ = self._resolve_appearance_data(p['owner_id'], p['profile_name'])
                 names.append(other_name)
@@ -362,10 +364,10 @@ class SpeakAsMixin:
 
         session = self.cog.multi_profile_channels.get(channel.id)
         if session:
-            if not session.get("is_hydrated"):
-                session = await self.cog.session_manager._ensure_session_hydrated(channel.id, session.get("type", "multi"))
+            if not session.is_hydrated:
+                session = await self.cog.session_manager._ensure_session_hydrated(channel.id, session.config.type)
             if session and not any(p.get("owner_id") == ctx["user_id"] and p.get("profile_name") == ctx["profile_name"]
-                                   for p in session.get("profiles", [])):
+                                   for p in session.profiles):
                 return False
 
         history_line = _format_history_entry(
@@ -394,9 +396,9 @@ class SpeakAsMixin:
                 "authored_by": author.id,
                 "speak_style": style,
             }
-            session.setdefault("unified_log", []).append(intern_turn(turn_object))
+            session.unified_log.append(intern_turn(turn_object))
 
-            session_type = session.get("type", "multi")
+            session_type = session.config.type
             self.cog.session_manager._mark_session_accessed(channel.id)
             # message_ids land below once the send returns, and that flush persists both.
             self.cog.session_manager.mark_session_dirty((channel.id, None, None), session_type)
@@ -426,14 +428,14 @@ class SpeakAsMixin:
         if sent_messages and turn_object and session:
             for msg in sent_messages:
                 turn_object.setdefault("message_ids", []).append(msg.id)
-            session['last_bot_message_id'] = sent_messages[-1].id
-            await self.cog.session_manager.flush_session((channel.id, None, None), session.get("type", "multi"))
+            session.runtime.last_bot_message_id = sent_messages[-1].id
+            await self.cog.session_manager.flush_session((channel.id, None, None), session.config.type)
 
         return True
 
     # --- Editing a sent message -----------------------------------------------
 
-    def _profile_edit_target(self, session: Optional[Dict], message: discord.Message) -> Tuple[Optional[Dict], str]:
+    def _profile_edit_target(self, session: Optional[Session], message: discord.Message) -> Tuple[Optional[Dict], str]:
         """What an edit of `message` rewrites, or (None, refusal).
 
         One message, not the whole reply: every message a profile sends leaves room for
@@ -448,13 +450,13 @@ class SpeakAsMixin:
         synopsis, which would go on repeating the old words to every prompt.
         """
         session = session or {}
-        turn = next((t for t in session.get("unified_log") or ()
+        turn = next((t for t in session.unified_log or ()
                      if message.id in (t.get("message_ids") or ())), None)
         if not turn or turn.get("is_user") is not False or turn.get("type"):
             return None, "Only a profile's reply in this channel's session can be edited."
         if turn.get("compacted"):
             return None, "That reply is folded into the session synopsis, so it can no longer be edited."
-        if any(session.get(flag) for flag in SESSION_BUSY_FLAGS):
+        if session.runtime.busy():
             return None, "The channel is busy. Try again once the current turn has finished."
         parts = split_turn(turn.get("content"))
         if not parts:
@@ -530,9 +532,9 @@ class SpeakAsMixin:
         turn["content"] = header + body[:start] + text + body[end:] + closer
         turn["edited_by"] = interaction.user.id
         turn["edited_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        log = session.get("unified_log") or []
+        log = session.unified_log or []
         index = next((i for i, t in enumerate(log) if t is turn), 0)
         await self.cog.session_manager.flush_session(
-            (channel.id, None, None), session.get("type", "multi"),
-            structural=index < session.get("_log_cold_len", 0))
+            (channel.id, None, None), session.config.type,
+            structural=index < session.log_cold_len)
         await interaction.followup.send(embed=text_embed("Message edited."), ephemeral=True)

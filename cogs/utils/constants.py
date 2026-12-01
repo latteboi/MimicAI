@@ -2476,7 +2476,7 @@ BLACKLIST_EXEMPT_COMMANDS = frozenset({"data", "privacy", "terms", "settings"})
 STM_LIMIT_MAX = 200
 
 # How much of a session round's own messages may sit outside STM. The turns a round is
-# answering are exempt from the window (see _bound_reserved_tail); past either bound the
+# answering are exempt from the window (see bound_reserved_tail); past either bound the
 # older ones fall back under STM like any other turn. The newest is always exempt.
 ROUND_EXEMPT_USER_TURNS = 20
 
@@ -2502,13 +2502,13 @@ TYPING_INDICATOR_SECONDS = 10.0
 MENTION_POINTER_COOLDOWN_SECONDS = 600
 
 # Archive depth for a session's unified_log, which is NOT its context window --
-# _build_history_for_participant windows to stm_length. These bound what regeneration,
+# build_history_for_participant windows to stm_length. These bound what regeneration,
 # purges and an un-compacted synopsis can still reach. Two numbers so the trim has
 # hysteresis; trimming *to* the threshold is pathological.
 LOG_TRIM_TARGET = 250
 
 # Comments elsewhere cost their optimisation against "a 1000-turn log" -- intern_turn,
-# the tail-flush note, _select_history_window, loop_probe. Those predate this cap and
+# the tail-flush note, select_history_window, loop_probe. Those predate this cap and
 # were taken at the largest log then allowed; the reasoning holds, the figures scale.
 LOG_TRIM_HIGH_WATER = 400
 
@@ -3843,7 +3843,7 @@ SYSTEM_XML_TAGS = [
     # Follow-ups (cogs/utils/follow_ups.py). `follow_up` is taken off a reply first; this
     # catches one on a path that never asked for it.
     "follow_up", "follow_ups", "follow_up_rules",
-    # Read Reactions (session_manager.reaction_lines).
+    # Read Reactions (session_history.reaction_lines).
     "reactions",
 ]
 

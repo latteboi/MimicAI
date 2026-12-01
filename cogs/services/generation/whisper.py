@@ -15,7 +15,9 @@ from . import tool_loop
 from .reply import ReplyText, reply_gen_config
 from ...gui.gui_sessions import WhisperActionView, WhisperCancelView
 from ...managers.session_manager import feature_allowed, feature_refusal, intern_turn
+from ...managers.session_history import build_history_for_participant, compaction_enabled
 from ...gui.base_components import dismissible, text_embed
+from ...managers.session_state import Session
 
 
 class WhisperMixin:
@@ -42,8 +44,8 @@ class WhisperMixin:
         session = self.cog.multi_profile_channels.get(interaction.channel_id)
 
         # [NEW] Force hydration if session exists or might exist on disk
-        if not session or not session.get("is_hydrated"):
-            session = await self.cog.session_manager._ensure_session_hydrated(interaction.channel_id, session.get("type", "multi") if session else "multi")
+        if not session or not session.is_hydrated:
+            session = await self.cog.session_manager._ensure_session_hydrated(interaction.channel_id, session.config.type if session else "multi")
 
         if not session: 
             await interaction.followup.send(embed=text_embed("Session not found."), ephemeral=True)
@@ -54,10 +56,10 @@ class WhisperMixin:
         participant_key = (owner_id, profile_name)
 
         # Ensure session is hydrated to get history
-        if not session.get("is_hydrated"):
-            session = await self.cog.session_manager._ensure_session_hydrated(interaction.channel_id, session.get("type", "multi"))
+        if not session.is_hydrated:
+            session = await self.cog.session_manager._ensure_session_hydrated(interaction.channel_id, session.config.type)
 
-        participant_keys = {(p['owner_id'], p['profile_name']) for p in session.get("profiles", [])}
+        participant_keys = {(p['owner_id'], p['profile_name']) for p in session.profiles}
         if participant_key not in participant_keys:
             await interaction.followup.send(embed=text_embed("An error occurred: Could not find that participant in this session."), ephemeral=True)
             return
@@ -67,14 +69,14 @@ class WhisperMixin:
         # that never goes quiet -- polling for an idle instant at 2 Hz would lose that race
         # every time against a worker that re-arms is_running the moment its queue refills.
         cancel = WhisperCancelView(self.cog, dismissible(text_embed("Whisper cancelled. Nothing was recorded.")))
-        session['whisper_waiting'] = session.get('whisper_waiting', 0) + 1
+        session.runtime.whisper_waiting += 1
         waiting_msg = None
         try:
             # Tell the user *before* the wait, not after it -- an ephemeral that sits on
             # "thinking" for a whole round is indistinguishable from a dead command. The
             # notice is then edited into the placeholder rather than replaced, so this costs
             # no extra message when the channel was busy and none at all when it was not.
-            if any(session.get(flag) for flag in SESSION_BUSY_FLAGS):
+            if session.runtime.busy():
                 waiting_msg = await interaction.followup.send(embed=text_embed(WHISPER_WAITING_NOTICE), view=cancel,
                                                               ephemeral=True, wait=True)
 
@@ -91,18 +93,18 @@ class WhisperMixin:
 
             # No await between the clear return above and this claim, which is what makes
             # check-then-set atomic on a single-threaded loop.
-            session['is_whispering'] = True
+            session.runtime.is_whispering = True
         finally:
             # Released on the claim, not on completion -- from here the channel is held by
             # is_whispering, and a worker still parked on this counter would deadlock.
-            session['whisper_waiting'] = max(0, session.get('whisper_waiting', 1) - 1)
+            session.runtime.whisper_waiting = max(0, session.runtime.whisper_waiting - 1)
 
         try:
             await self._run_whisper_turn(interaction, session, target_participant, whisper_message, cancel, waiting_msg)
         finally:
-            session['is_whispering'] = False
+            session.runtime.is_whispering = False
 
-    async def _whisper_reply(self, interaction: discord.Interaction, session: Dict,
+    async def _whisper_reply(self, interaction: discord.Interaction, session: Session,
                              target_participant: Dict, p_settings: Dict, history,
                              placeholder_msg, custom_emoji: str, display_name: str, avatar_url,
                              log_context: str) -> ReplyText:
@@ -131,7 +133,7 @@ class WhisperMixin:
 
         # Every name the history wraps a turn in: the whisperer, and each seated profile under
         # both the name its private turns are logged as and the one it is shown as.
-        names = [interaction.user.name, *(p['profile_name'] for p in session.get("profiles", [])),
+        names = [interaction.user.name, *(p['profile_name'] for p in session.profiles),
                  *self._participant_names(session)]
         state_container = {"custom_emoji": custom_emoji, "placeholder_msg": placeholder_msg,
                            "message_type": "embed"}
@@ -167,7 +169,7 @@ class WhisperMixin:
             text += "\n\n" + "\n".join(f"-# {i+1}. {w}" for i, w in enumerate(reply.warnings))
         return text[:4096]
 
-    def _whisper_history(self, session: Dict, log, bot_pid: str, p_settings: Dict, whisper_turn: Dict):
+    def _whisper_history(self, session: Session, log, bot_pid: str, p_settings: Dict, whisper_turn: Dict):
         """What a whisper is answered from: `log` as this participant sees it, then the
         whisper itself in its <whisper_context>. The one prompt for a whisper and its
         regeneration, which used to read the whisper back out of the log as a bare
@@ -175,12 +177,12 @@ class WhisperMixin:
         turn since the last user message from STM.
 
         Derived from unified_log, the single source of truth, rather than a shadow copy
-        maintained by incremental appends. _build_history_for_participant already rewrites
+        maintained by incremental appends. build_history_for_participant already rewrites
         this participant's own whispers and private responses into their XML tags, and
         hides other participants' — so the privacy boundary is enforced in one place.
         """
-        contents = self.cog.session_manager._build_history_for_participant(
-            log, bot_pid, p_settings, hide_folded=self.cog.session_manager.compaction_enabled(session))
+        contents = build_history_for_participant(
+            log, bot_pid, p_settings, hide_folded=compaction_enabled(session))
         # On the character's clock, like every turn the builder shows it. It went as stored,
         # in UTC, so a character in AEST was whispered to ten hours from its own present.
         clock, _ = _resolve_zoneinfo(p_settings.get("timezone"))
@@ -217,7 +219,7 @@ class WhisperMixin:
         embed.set_footer(text=f"{whisper_message}"[:1000], icon_url=interaction.user.display_avatar.url)
         return embed
 
-    async def _run_whisper_turn(self, interaction: discord.Interaction, session: Dict, target_participant: Dict, whisper_message: str,
+    async def _run_whisper_turn(self, interaction: discord.Interaction, session: Session, target_participant: Dict, whisper_message: str,
                                 cancel: WhisperCancelView, waiting_msg: Optional[discord.Message] = None):
         """The whisper turn proper. Only called with the channel already claimed by
         _execute_whisper -- never call this directly."""
@@ -245,7 +247,7 @@ class WhisperMixin:
             "timestamp": interaction.created_at.isoformat(),
         }
         contents_for_api_call = self._whisper_history(
-            session, session.get("unified_log", []), bot_pid, p_settings, whisper_turn)
+            session, session.unified_log, bot_pid, p_settings, whisper_turn)
 
         placeholder_embed = self._whisper_embed(interaction, self._placeholder(custom_emoji), display_name, avatar_url,
                                                 whisper_message, interaction.created_at)
@@ -277,7 +279,7 @@ class WhisperMixin:
             response_text += "\n\n" + "\n".join(sources)
 
         whisper_turn_id = whisper_turn["turn_id"]
-        session.setdefault("unified_log", []).append(intern_turn(whisper_turn))
+        session.unified_log.append(intern_turn(whisper_turn))
 
         response_turn_id = str(uuid.uuid4())
         profile_id = self.cog.profile_manager._get_profile_id(effective_owner_id, effective_profile_name)
@@ -294,17 +296,17 @@ class WhisperMixin:
             "timestamp": now.isoformat()
         }
 
-        session.setdefault("unified_log", []).append(intern_turn(resp_log))
+        session.unified_log.append(intern_turn(resp_log))
 
-        # Both turns are already in unified_log above; _build_history_for_participant
+        # Both turns are already in unified_log above; build_history_for_participant
         # wraps them in <private_whisper> / <private_response> when it derives this
         # participant's history, so there is no second copy to maintain here.
 
         # Add to pending whispers to be injected into the next public turn
-        session.setdefault("pending_whispers", {}).setdefault(participant_key, []).append(whisper_turn)
+        session.pending_whispers.setdefault(participant_key, []).append(whisper_turn)
 
         # [NEW] Immediate persistence for private whisper turns
-        session_type = session.get("type", "multi")
+        session_type = session.config.type
         await self.cog.session_manager.flush_session((interaction.channel_id, None, None), session_type)
 
         # self.cog, not self. WhisperActionView reaches for cog.multi_profile_channels and
@@ -332,8 +334,8 @@ class WhisperMixin:
         session = self.cog.multi_profile_channels.get(interaction.channel_id)
 
         # [NEW] Force hydration if session exists or might exist on disk
-        if not session or not session.get("is_hydrated"):
-            session = await self.cog.session_manager._ensure_session_hydrated(interaction.channel_id, session.get("type", "multi") if session else "multi")
+        if not session or not session.is_hydrated:
+            session = await self.cog.session_manager._ensure_session_hydrated(interaction.channel_id, session.config.type if session else "multi")
 
         if not session:
             await interaction.response.send_message(embed=text_embed("Session not found."), ephemeral=True)
@@ -346,10 +348,10 @@ class WhisperMixin:
         # Cancelled, the card goes back to the reply it was showing, its buttons with it.
         cancel = WhisperCancelView(self.cog, interaction.message.embeds[0], WhisperActionView(
             self.cog, interaction, whisper_turn_id, response_turn_id, target_participant, whisper_message))
-        session['whisper_waiting'] = session.get('whisper_waiting', 0) + 1
+        session.runtime.whisper_waiting += 1
         answered = False
         try:
-            if any(session.get(flag) for flag in SESSION_BUSY_FLAGS):
+            if session.runtime.busy():
                 await interaction.response.edit_message(content=None, embed=text_embed(WHISPER_WAITING_NOTICE), view=cancel)
                 answered = True
 
@@ -364,16 +366,16 @@ class WhisperMixin:
                     await interaction.response.send_message(embed=text_embed(timed_out), ephemeral=True)
                 return
 
-            session['is_whispering'] = True
+            session.runtime.is_whispering = True
         finally:
-            session['whisper_waiting'] = max(0, session.get('whisper_waiting', 1) - 1)
+            session.runtime.whisper_waiting = max(0, session.runtime.whisper_waiting - 1)
 
         try:
             await self._run_whisper_regeneration(interaction, session, whisper_turn_id, response_turn_id, target_participant, whisper_message, cancel, answered)
         finally:
-            session['is_whispering'] = False
+            session.runtime.is_whispering = False
 
-    async def _run_whisper_regeneration(self, interaction: discord.Interaction, session: Dict, whisper_turn_id: str, response_turn_id: str, target_participant: Dict, whisper_message: str,
+    async def _run_whisper_regeneration(self, interaction: discord.Interaction, session: Session, whisper_turn_id: str, response_turn_id: str, target_participant: Dict, whisper_message: str,
                                         cancel: WhisperCancelView, answered: bool = False):
         """Only called with the channel already claimed by _execute_whisper_regeneration."""
         owner_id = target_participant['owner_id']
@@ -386,7 +388,7 @@ class WhisperMixin:
             self._whisper_appearance(owner_id, profile_name, p_settings)
 
         # When the whisper was sent, not this press: from the log, which the card was drawn from.
-        whispered_at = next((turn_posted_at(t) for t in session.get("unified_log", [])
+        whispered_at = next((turn_posted_at(t) for t in session.unified_log
                              if t.get("turn_id") == whisper_turn_id), None)
         placeholder_embed = self._whisper_embed(interaction, self._placeholder(custom_emoji), display_name, avatar_url,
                                                 whisper_message, whispered_at)
@@ -398,7 +400,7 @@ class WhisperMixin:
         placeholder_msg = await interaction.original_response()
 
         # Reconstruct context for AI
-        log = session.get("unified_log", [])
+        log = session.unified_log
         indices = {t.get("turn_id"): i for i, t in enumerate(log)
                    if t.get("turn_id") in (whisper_turn_id, response_turn_id)}
         if response_turn_id not in indices:
@@ -446,7 +448,7 @@ class WhisperMixin:
                 turn.pop('thought_signature', None) # Clean up legacy signature
                 break
 
-        await self.cog.session_manager._save_session_to_disk((interaction.channel_id, None, None), session.get("type", "multi"), log)
+        await self.cog.session_manager._save_session_to_disk((interaction.channel_id, None, None), session.config.type, log)
         # No is_hydrated=False here: this rewrites one turn's content, which nothing
         # derives from, and clearing the flag without rehydrating left the session
         # holding a full unified_log that _evict_inactive_sessions then skipped --

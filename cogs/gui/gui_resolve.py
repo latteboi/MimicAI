@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable, List, Optional, Sequence
 
 from .base_components import BlockedGuard, add_button, add_select, closed_embed, text_embed
 from ..utils.fuzzy import MAX_CHOICES, best_match, rank_keyed
+from ..managers.session_state import Session
 
 if TYPE_CHECKING:
     # This only runs during "hinting" and prevents the circular crash
@@ -307,7 +308,7 @@ def gather_owned_candidates(cog: 'MimicCog', user_id: int, *,
     return candidates
 
 
-def gather_participant_candidates(session: dict, *,
+def gather_participant_candidates(session: Session, *,
                                   only: Optional[Callable[[dict], bool]] = None
                                   ) -> List[ProfileCandidate]:
     """Active participants in `session`, valued as "owner_id:name".
@@ -316,7 +317,7 @@ def gather_participant_candidates(session: dict, *,
     and both already parse that composite value, so it is what the prompt hands back.
     """
     candidates: List[ProfileCandidate] = []
-    for participant in session.get("profiles", []):
+    for participant in session.profiles:
         if only is not None and not only(participant):
             continue
         name = participant.get("profile_name")

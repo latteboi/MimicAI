@@ -538,7 +538,7 @@ class ProfileManager:
         # What holds the name in memory, carried across. The child bot registry is
         # rebuilt only on a reconnect, so until then the bot answered under the old
         # name -- no config, no persona -- and `/session swap` could not find it.
-        for p in (p for s in self.cog.multi_profile_channels.values() for p in s.get("profiles", [])):
+        for p in (p for s in self.cog.multi_profile_channels.values() for p in s.profiles):
             if p["owner_id"] == user_id and p["profile_name"] == old_name:
                 p["profile_name"] = new_name
         by_name = self.cog.child_bots_by_owner_profile
@@ -1003,9 +1003,9 @@ class ProfileManager:
         guild = getattr(channel, "guild", None)
         # Its pings too, here and never in the log (`ping_people`); left as typed when a
         # mention's extra characters would not fit the room every part was cut to.
-        session = self.cog.multi_profile_channels.get(getattr(channel, "id", None)) or {}
+        session = self.cog.multi_profile_channels.get(getattr(channel, "id", None))
         text = signatures.strip(text)
-        pinged = ping_people(text, session.get("unified_log"), guild)
+        pinged = ping_people(text, session.unified_log if session else [], guild)
         if len(pinged) <= max(len(text), PROFILE_MESSAGE_MAX_LENGTH):
             text = pinged
         return signatures.attach(text, self.signature_token(

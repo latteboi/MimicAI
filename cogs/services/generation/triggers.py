@@ -18,7 +18,8 @@ from ...utils.http_client import get_shared_client
 from ...utils import mimic_media
 from ...utils.memory_tuning import low_memory
 from ..api.streaming import _stream_to_tempfile
-from ...managers.session_manager import feature_allowed, intern_turn, log_user_turn, reply_quote
+from ...managers.session_manager import feature_allowed, intern_turn, log_user_turn
+from ...managers.session_history import reply_quote
 from ...managers.ignored_users import IGNORED
 from ...utils.constants import (
     defaultConfig, DISCORD_NOTICE_TAG, GIF_COPIES_MAX_BYTES, GIF_PREVIEW_WAIT_SECONDS, GIF_SHEET_LABELS,
@@ -28,6 +29,7 @@ from ...utils.constants import (
 )
 from ...utils.discord_cdn import unsigned_attachment_url
 from ...utils.signatures import unsign
+from ...managers.session_state import Session
 
 
 def said(message: Any) -> str:
@@ -445,11 +447,11 @@ class BatchedMessage(NamedTuple):
     reply_ref: Optional[Dict[str, Any]]
 
 
-def log_system_note(session: Dict[str, Any], content: str, new_round_turn_data: list) -> None:
+def log_system_note(session: Session, content: str, new_round_turn_data: list) -> None:
     """A note nobody said -- the AI Director's -- as a SYSTEM turn the round reads. No
     name or timestamp header: it is not a line of the conversation."""
     system_content = f"<system_note>\n{content}\n</system_note>"
-    session.setdefault("unified_log", []).append(intern_turn({
+    session.unified_log.append(intern_turn({
         "turn_id": str(uuid.uuid4()),
         "is_user": False,
         "speaker_pid": "SYSTEM",
@@ -789,7 +791,7 @@ class TriggerIntakeMixin:
                 # A child bot's payload carries the snapshot its listener took.
                 reply_ref = (trigger_obj.get('replied_to') if is_child_mention
                              else await referenced_message(message_trigger) if message_trigger else None)
-                reply_to, reply_media = reply_record(session.get("unified_log", []), reply_ref)
+                reply_to, reply_media = reply_record(session.unified_log, reply_ref)
 
                 # What the person typed, before text files and the quoted reply are folded
                 # in. URL Context reads links from this alone: a link inside an attached file
@@ -817,7 +819,7 @@ class TriggerIntakeMixin:
                 # [NEW] URL Context Logic: Enforce Profile Setting & Separation
                 any_url_enabled = False
                 any_url_rag = False
-                for p in session['profiles']:
+                for p in session.profiles:
                     p_index = self.cog.profile_manager._get_user_index(p['owner_id'])
                     p_is_b = p['profile_name'] in p_index.get("borrowed", [])
                     p_settings = self.cog.profile_manager._get_profile_config(p['owner_id'], p['profile_name'], p_is_b) or {}

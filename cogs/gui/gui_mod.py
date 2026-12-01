@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 from .gui_profiles import (ModelPickerMixin, OpenRouterHostView, ProfileManageView,
                            SingleProfileThinkingView, ThinkingPickerMixin)
 from .base_components import dismissible, text_embed
+from ..managers.session_state import Session
 
 class ModBaseView(TabbedView):
     """Base for every /mod tab.
@@ -819,7 +820,7 @@ class ModStatsView(ModBaseView):
         if kind == "user":
             await self._load_user(ident)
             channels = [ch for ch, s in self.cog.multi_profile_channels.items()
-                        if s.get("owner_id") == ident]
+                        if s.config.owner_id == ident]
         else:
             channels = self._sessions_by_guild().get(ident, [])
         await self._load_last_active(channels)
@@ -840,10 +841,10 @@ class ModStatsView(ModBaseView):
         sm = self.cog.session_manager
         dirs = {}
         for channel_id in channels:
-            session = self.cog.multi_profile_channels.get(channel_id) or {}
+            session = self.cog.multi_profile_channels.get(channel_id)
             try:
                 dirs[channel_id] = str(sm._get_session_dir_path(
-                    (channel_id, None, None), session.get("type", "multi")))
+                    (channel_id, None, None), session.config.type if session else "multi"))
             except ValueError:
                 pass
         written = await asyncio.to_thread(_last_written, dirs)
@@ -1015,7 +1016,7 @@ class ModStatsView(ModBaseView):
         roles: Dict[int, List[str]] = {}
         if guild and guild.owner_id:
             roles[guild.owner_id] = ["Server owner"]
-        owned = Counter(self.cog.multi_profile_channels[ch].get("owner_id") for ch in channels)
+        owned = Counter(self.cog.multi_profile_channels[ch].config.owner_id for ch in channels)
         for uid, n in owned.most_common():
             if uid:
                 roles.setdefault(int(uid), []).append(f"owns {n} session{'' if n == 1 else 's'} here")
@@ -1059,7 +1060,7 @@ class ModStatsView(ModBaseView):
 
         servers = {g.id: "Server owner" for g in self.cog.bot.guilds if g.owner_id == uid}
         for gid, chs in self._sessions_by_guild().items():
-            n = sum(self.cog.multi_profile_channels[ch].get("owner_id") == uid for ch in chs)
+            n = sum(self.cog.multi_profile_channels[ch].config.owner_id == uid for ch in chs)
             if n:
                 servers[gid] = " · ".join(filter(None, (servers.get(gid),
                                                         f"owns {n} session{'' if n == 1 else 's'}")))
@@ -1224,9 +1225,9 @@ class ModStatsView(ModBaseView):
 
         embed.add_field(name="Sessions", inline=False, value=(
             f"`{len(sessions)}` configured · `{len(started)}` started · "
-            f"`{sum(bool(s.get('is_hydrated')) for s in sessions)}` in memory · "
-            f"`{sum(bool((s.get('proactivity') or {}).get('enabled')) for s in started)}` proactive · "
-            f"`{sum(bool(s.get('is_running')) for s in sessions)}` replying now"))
+            f"`{sum(s.is_hydrated for s in sessions)}` in memory · "
+            f"`{sum(bool(s.config.proactivity.get('enabled')) for s in started)}` proactive · "
+            f"`{sum(s.runtime.is_running for s in sessions)}` replying now"))
 
         guilds = self.cog.bot.guilds
         week_ago = discord.utils.utcnow() - datetime.timedelta(days=7)
@@ -1288,8 +1289,8 @@ class ModStatsView(ModBaseView):
         sm = self.cog.session_manager
         started = [s for s in sessions if sm.is_started(s)]
         lines.append(f"\n**Sessions** `{len(sessions)}` · `{len(started)}` started · "
-                     f"`{sum(bool(s.get('is_hydrated')) for s in sessions)}` in memory · "
-                     f"`{sum(bool((s.get('proactivity') or {}).get('enabled')) for s in started)}` proactive")
+                     f"`{sum(s.is_hydrated for s in sessions)}` in memory · "
+                     f"`{sum(bool(s.config.proactivity.get('enabled')) for s in started)}` proactive")
         start = self.current_page * _SESSION_ROWS
         for channel_id in channels[start:start + _SESSION_ROWS]:
             lines.append(self._session_line(channel_id, self.cog.multi_profile_channels[channel_id]))
@@ -1299,18 +1300,18 @@ class ModStatsView(ModBaseView):
         embed.set_footer(text="Latest activity first · in memory = log loaded, evicted after 5 idle minutes")
         return embed
 
-    def _session_line(self, channel_id: int, session: Dict) -> str:
+    def _session_line(self, channel_id: int, session: Session) -> str:
         channel = self.cog.bot.get_channel(channel_id)
         # Bold: a name like `🤖・┆chat` otherwise reads as two fields of this line.
         where = f"**#{channel.name}**" if channel else f"`{channel_id}`"
-        cast = ", ".join(p.get("profile_name", "?") for p in session.get("profiles", [])) or "*empty cast*"
+        cast = ", ".join(p.get("profile_name", "?") for p in session.profiles) or "*empty cast*"
         flags = [word for word, on in (
             ("draft", not self.cog.session_manager.is_started(session)),
-            ("in memory", session.get("is_hydrated")),
-            ("proactive", (session.get("proactivity") or {}).get("enabled")),
-            ("replying", session.get("is_running"))) if on]
+            ("in memory", session.is_hydrated),
+            ("proactive", (session.config.proactivity or {}).get("enabled")),
+            ("replying", session.runtime.is_running)) if on]
         seen = self._last_active.get(channel_id)
-        return (f"{where} · {self._name(session.get('owner_id'))} · {cast[:80]}"
+        return (f"{where} · {self._name(session.config.owner_id)} · {cast[:80]}"
                 + (f" · <t:{int(seen)}:R>" if seen else "")
                 + "".join(f" · *{f}*" for f in flags))
 
@@ -1338,8 +1339,8 @@ class ModStatsView(ModBaseView):
             lines.append("Owns " + ", ".join(f"**{g.name}**" for g in owns[:10])
                          + (f" and `{len(owns) - 10}` more" if len(owns) > 10 else ""))
 
-        own = [(ch, s) for ch, s in self.cog.multi_profile_channels.items() if s.get("owner_id") == uid]
-        seated = sum(s.get("owner_id") != uid and any(p.get("owner_id") == uid for p in s.get("profiles", []))
+        own = [(ch, s) for ch, s in self.cog.multi_profile_channels.items() if s.config.owner_id == uid]
+        seated = sum(s.config.owner_id != uid and any(p.get("owner_id") == uid for p in s.profiles)
                      for s in self.cog.multi_profile_channels.values())
         lines.append(f"\n**Sessions** owns `{len(own)}` · has a character seated in `{seated}` more")
         for channel_id, session in own[:10]:

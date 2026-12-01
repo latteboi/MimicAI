@@ -415,6 +415,6 @@ class DeliveryMixin:
                 )
                 if sent_msgs and turn_object and session:
                     turn_object.setdefault("message_ids", []).extend([m.id for m in sent_msgs])
-                    await self.cog.session_manager.flush_session((channel.id, None, None), session.get("type", "multi"))
+                    await self.cog.session_manager.flush_session((channel.id, None, None), session.config.type)
         except Exception as e:
             print(f"Failed to dispatch warnings: {e}")

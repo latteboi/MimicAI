@@ -128,7 +128,8 @@ cogs/
     voice_sample_manager.py    cog.voice_samples: voice sample recordings and consent
     persona_content.py     cog.persona_content: lorebook, fixed examples, bonds, birthday
     ticket_store.py        cog.tickets: /help support tickets -- tickets.json + sealed bodies
-    session_manager.py     hydration/dehydration, eviction, history derivation
+    session_manager.py     hydration/dehydration, eviction, proactivity clocks
+    session_history.py     history projection: one reader's view of a log (pure functions)
     memory_manager.py      LTM, embeddings, cosine/MMR retrieval, training examples
     server_manager.py      per-guild index, webhooks, global prompts, system models
     child_bot_manager.py   child-bot client lifecycle and command dispatch
@@ -188,6 +189,11 @@ that is why they are called out here.
 Sessions have their own eviction: `session_last_accessed` plus an `eviction_heap`, swept by
 `SessionManager.evict_inactive_sessions_task`. An evicted session is *dehydrated* to disk,
 not lost — `_ensure_session_hydrated` reloads it on the next trigger.
+
+A live session (`cogs/managers/session_state.py`) is three parts with three lifetimes:
+`SessionConfig`, what the blueprint saves; `SessionRuntime`, the worker, its queue and the
+busy flags (`runtime.busy()`), kept across an eviction; and the `Session` itself — cast, log,
+the log's cold boundary and what is derived from it, which `Session.dehydrate` drops.
 
 A session's blueprint — `active_sessions` in `servers/<guild_id>/index.json` — outlives its
 channel dropping out of discord.py's cache, which an archived thread does and a guild in an
@@ -404,7 +410,7 @@ channel. Its shape:
 1. **Hydrate.** `_ensure_session_hydrated` pulls the session from memory or disk, and
    lazily validates every participant (once per distinct owner, not once per participant —
    that scan decrypts profile files).
-2. **Block on the queue.** `session['task_queue'].get()` waits for a trigger.
+2. **Block on the queue.** `session.runtime.task_queue.get()` waits for a trigger.
 3. **Batch.** Everything already queued is drained into one round, and a round someone's
    message opens then waits behind its placeholder (step 5) for the channel to go quiet
    (`ROUND_SETTLE_SECONDS`, capped at `ROUND_SETTLE_MAX_SECONDS`) and drains again — so a
@@ -415,7 +421,7 @@ channel. Its shape:
    whoever began typing while the last seat wrote. Every drain goes through `withdraw_cancelled_triggers`, which drops
    reactions pulled back and messages deleted while they waited; a round left with nothing
    ends there. The round's messages are exempt from STM only up to
-   `ROUND_EXEMPT_USER_TURNS` / `ROUND_EXEMPT_USER_CHARS` (`_bound_reserved_tail`), and each
+   `ROUND_EXEMPT_USER_TURNS` / `ROUND_EXEMPT_USER_CHARS` (`bound_reserved_tail`), and each
    character is sent the newest `ROUND_MEDIA_MAX` attachments (`_round_media`).
 4. **Yield.** A queued whisper or an in-flight purge/regeneration takes precedence, using
    flag counters rather than polling — see the comments around `whisper_waiting` for why
@@ -453,7 +459,7 @@ again. New synopses record `covers_turn_ids`; older ones are found by position. 
 stay hidden, and the synopsis is sent, only while the session's rolling synopsis is on
 (`compaction_enabled`), so switching it off puts the whole transcript back in the prompt.
 A profile with Always Read Synopsis off (`always_reads_synopsis`) is not sent it in the system
-instruction; `_build_history_for_participant` shows it the newest synopsis as a turn, where it was
+instruction; `build_history_for_participant` shows it the newest synopsis as a turn, where it was
 written, only while its STM window still reaches it.
 
 `/compact` and the Compaction tab's buttons run `manual_compaction`: fold every public turn
@@ -471,7 +477,7 @@ prompt cache is cold anyway, and is evicted on a later tick.
 ### Histories are derived, never maintained
 
 There is exactly one `unified_log` per session. Each participant's view of the conversation
-is computed from it by `SessionManager._build_history_for_participant`, which walks the
+is computed from it by `session_history.build_history_for_participant`, which walks the
 log's tail and, for each turn, assigns `role: 'model'` when `speaker_pid` matches this
 participant and `role: 'user'` otherwise — so every profile sees its own past messages as
 its own and everyone else's as input. The same pass filters private turns to their owner
@@ -822,7 +828,7 @@ every call re-billed the transcript uncached. A new block goes in `turn_parts` u
 changes only when someone edits it. The clock is on trial there: a probe run had models
 asked the time at 11 AM answer "midnight" more often from the turn context than from the
 system instruction (`prod_tests/prompt_cache_live.py`). The transcript holds still
-too: `_build_history_for_participant` moves the window's start in steps of half the STM
+too: `build_history_for_participant` moves the window's start in steps of half the STM
 rather than a turn at a time, which would change the first message on every call.
 `cached_tokens` on a turn's meta is what the provider says its cache served. An edit still lands on the next call: nothing holds a
 built instruction, so a change just starts a new cached prefix.

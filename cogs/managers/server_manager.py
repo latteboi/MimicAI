@@ -542,7 +542,7 @@ class ServerManager:
             # keeps generating in their name.
             seated = [cid for cid, session in self.cog.multi_profile_channels.items()
                       if any(int(p.get("owner_id") or 0) == int(user_id)
-                             for p in session.get("profiles", []))]
+                             for p in session.profiles)]
             for channel_id in seated:
                 await self.cog.session_manager.suspend_channel_session(channel_id)
             if seated:

@@ -15,6 +15,7 @@ from . import fixed_examples, lorebook
 from .constants import GROUNDING_MODE_LABELS, GROUNDING_TIMING_LABELS, MEDIA_RESOLUTIONS, ROUND_SETTLE_SECONDS, defaultConfig
 from .helpers import (_estimate_text_tokens, resolve_critic_settings, resolve_grounding_mode,
                       resolve_media_resolution, resolve_thinking_params, resolve_url_mode)
+from ..managers.session_state import Session
 
 LARGE, MEDIUM, SMALL = "🔴", "🟠", "🟡"
 _RANK = {LARGE: 0, MEDIUM: 1, SMALL: 2}
@@ -64,7 +65,7 @@ def quiet_label(seconds: Any) -> str:
 
 def stm_window(config: Dict[str, Any]) -> Tuple[int, int]:
     """(STM Length, the most turns a prompt then carries): the window moves in steps of
-    half the STM so it can be cached (`_build_history_for_participant`)."""
+    half the STM so it can be cached (`build_history_for_participant`)."""
     stm = int(config.get("stm_length", defaultConfig.CHATBOT_MEMORY_LENGTH))
     return stm, stm + stm // 2 - 1
 
@@ -195,16 +196,16 @@ def cast_costs(log: List[Dict[str, Any]], seats: Sequence[Dict[str, Any]]) -> Li
             for owner, name in keys]
 
 
-def session_advice(session: Dict[str, Any], seats: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], *,
+def session_advice(session: Session, seats: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]], *,
                    settle: Tuple[float, float, float], compaction: Dict[str, Any],
                    director: bool, custom_emojis: bool) -> List[Advice]:
     """What this session's settings cost, largest first. `seats` is each seated
     participant with its profile's config; `settle`, `compaction` and `director` as the
     session reads them; `custom_emojis` whether the server has any to send."""
     items = []
-    log = session.get("unified_log") or []
+    log = session.unified_log or []
     answering = [seat for seat, _cfg in seats if not seat.get("is_skipped")]
-    limit = int(session.get("max_responses", 10))
+    limit = int(session.config.max_responses)
 
     measured = replies_per_message(log)
     if measured:
@@ -221,7 +222,7 @@ def session_advice(session: Dict[str, Any], seats: Sequence[Tuple[Dict[str, Any]
                             "Every reply sends that character's whole prompt, and names and wakewords can "
                             "bring more in.", "reactivity"))
 
-    pro = session.get("proactivity") or {}
+    pro = session.config.proactivity or {}
     if pro.get("enabled"):
         cooldown = max(60.0, float(pro.get("cooldown", 300)))
         chance = pro.get("chance", 10)
@@ -238,7 +239,7 @@ def session_advice(session: Dict[str, Any], seats: Sequence[Tuple[Dict[str, Any]
                             "config:critic"))
 
     voiced = [seat for seat, cfg in seats if cfg.get("speech_tts_enabled")]
-    if session.get("audio_mode", "off") == "on" and voiced:
+    if session.config.audio_mode == "on" and voiced:
         items.append(Advice(LARGE, "Text-to-Speech: On",
                             f"{len(voiced)} of the cast {'is' if len(voiced) == 1 else 'are'} voiced: each of "
                             "their replies is billed per second of audio, on top of its text.", "config:features"))
@@ -254,7 +255,7 @@ def session_advice(session: Dict[str, Any], seats: Sequence[Tuple[Dict[str, Any]
                             "message leaves Short-Term Memory. Compact Now folds it into the synopsis.",
                             "compaction"))
 
-    prompt_tokens = _estimate_text_tokens(session.get("session_prompt") or "")
+    prompt_tokens = _estimate_text_tokens(session.config.session_prompt or "")
     if prompt_tokens >= STANDING_ITEM_TOKENS:
         items.append(Advice(size_of(prompt_tokens), f"Master Prompt: ~{prompt_tokens:,} tokens",
                             "Sent to every character on every call, and cached until it is edited.",
@@ -285,7 +286,7 @@ def session_advice(session: Dict[str, Any], seats: Sequence[Tuple[Dict[str, Any]
                             "A quick run of messages gets a round each, where a longer wait answers them "
                             "together.", "config:settle"))
 
-    if session.get("server_context", True) and custom_emojis:
+    if session.config.server_context and custom_emojis:
         items.append(Advice(SMALL, "Server Context: On",
                             "Custom emojis people post are sent as pictures, up to 4 a round, to each "
                             "character that replies, at its own image setting.", "config:server"))

@@ -15,7 +15,7 @@ from ...utils.constants import (
     DEFAULT_ENHANCE_AWARENESS,
     DEFAULT_ROLEPLAY_FORMATTING, DEFAULT_INTERNAL_MONOLOGUE,
 )
-from ...managers.session_manager import _TURN_IDENTITY
+from ...managers.session_history import _TURN_IDENTITY, get_latest_synopsis
 from ...utils import fixed_examples, lorebook
 from ...utils.bonds import render as render_bonds, take_updates as take_bond_updates
 from ...utils.birthdays import birthday_offset, describe_birthday
@@ -24,6 +24,7 @@ from ...utils.helpers import (TURN_TIME_FORMAT, Timeout, _get_user_hash, _resolv
                               neuro_levels, server_context_block, store_neuro_levels)
 from ._shared import NEURO_BARE_PATTERN, NEURO_TAG_PATTERN
 from .ltm_capture import memory_written_ago
+from ...managers.session_state import Session
 
 #: One axis as a model writes it inside the tag: a letter or the whole name, `:` or `=`,
 #: then the number. Found one at a time, so the separators between them are free.
@@ -62,15 +63,15 @@ class PromptBuilderMixin:
         except Exception:
             pass
 
-    def _users_in_history_window(self, session: Optional[Dict], profile_data: Dict[str, Any]) -> List[Tuple[int, str]]:
+    def _users_in_history_window(self, session: Optional[Session], profile_data: Dict[str, Any]) -> List[Tuple[int, str]]:
         """(user id, display name) for each user with a public turn inside this profile's
         history window, most recent speaker first.
 
-        The window is the profile's `stm_length`, the span `_build_history_for_participant`
+        The window is the profile's `stm_length`, the span `build_history_for_participant`
         shows it. A user who spoke earlier than that, or only in a whisper, is not part of
         the conversation this prompt answers, and their details stay out of it.
         """
-        log = (session or {}).get("unified_log") or []
+        log = session.unified_log if session else []
         stm_length = int(profile_data.get("stm_length", defaultConfig.CHATBOT_MEMORY_LENGTH))
         users: Dict[int, str] = {}
         for turn in itertools.islice(reversed(log), max(stm_length, 0)):
@@ -90,13 +91,13 @@ class PromptBuilderMixin:
                 break
         return list(users.items())
 
-    def _bond_roster(self, session: Optional[Dict], profile_data: Dict[str, Any],
+    def _bond_roster(self, session: Optional[Session], profile_data: Dict[str, Any],
                      self_id: str) -> List[Tuple[str, str]]:
         """(ID, name) for the last BOND_ROSTER_SIZE others with a public turn in this
         profile's history window, humans and characters alike, newest first. Read off each
         turn's header, so the ID is the one the model sees there -- bar a person's turn logged
         before v0.8.4, whose header holds the legacy ID: a person is named by today's."""
-        log = (session or {}).get("unified_log") or []
+        log = session.unified_log if session else []
         stm_length = int(profile_data.get("stm_length", defaultConfig.CHATBOT_MEMORY_LENGTH))
         people: Dict[str, str] = {}
         for turn in itertools.islice(reversed(log), max(stm_length, 0)):
@@ -244,12 +245,12 @@ class PromptBuilderMixin:
         if is_multi_profile:
             # Where the conversation is, ahead of what is going on in it: both belong to the
             # channel and read the same for every character in the cast.
-            if session and session.get("server_context", True):
+            if session and session.config.server_context:
                 server_block = server_context_block(self.cog.bot.get_channel(channel_id))
                 if server_block:
                     stable_parts.append(server_block)
-            if session and session.get("session_prompt"):
-                stable_parts.append(f"<scene_prompt>\n{session['session_prompt']}\n</scene_prompt>")
+            if session and session.config.session_prompt:
+                stable_parts.append(f"<scene_prompt>\n{session.config.session_prompt}\n</scene_prompt>")
 
         if persona_data and any(persona_data.values()):
             persona_blocks = []
@@ -344,8 +345,8 @@ class PromptBuilderMixin:
             # what happened *before* the transcript, so it reads ahead of it.
             #
             # Unless the profile reads it only inside its STM: then it is a turn, and
-            # `_build_history_for_participant` places it.
-            synopsis = (self.cog.session_manager.get_latest_synopsis(session, at)
+            # `build_history_for_participant` places it.
+            synopsis = (get_latest_synopsis(session, at)
                         if always_reads_synopsis(profile_data) else None)
             if synopsis:
                 slow_parts.append(f"<session_synopsis>\n{synopsis}\n</session_synopsis>")
@@ -403,7 +404,7 @@ class PromptBuilderMixin:
         if present_users is None:
             present_users = self._users_in_history_window(session, profile_data) if session else []
         cast = [(seat.get("owner_id"), seat.get("profile_name"))
-                for seat in (session or {}).get("profiles") or []]
+                for seat in (session.profiles if session else [])]
         birthday_lines = self._birthday_lines(profile_owner_id, profile_name_to_use, now.date(),
                                               present_users, cast)
         if birthday_lines:
@@ -432,7 +433,7 @@ class PromptBuilderMixin:
         # answered is already in the log. Only in a session: elsewhere there is no log to read.
         if session and any(e.get("keys") for e in lore):
             recent = []
-            for turn in reversed(session.get("unified_log") or []):
+            for turn in reversed(session.unified_log or []):
                 if not turn.get("type") and not turn.get("is_hidden"):
                     recent.append(str(turn.get("content") or ""))
                     if len(recent) >= LORE_SCAN_TURNS:
@@ -448,7 +449,7 @@ class PromptBuilderMixin:
         # gone. The brief in the instruction is what stays static.
         if session and ltm_flag_enabled(profile_data):
             back = memory_written_ago(
-                session.get("unified_log", []),
+                session.unified_log,
                 self.cog.profile_manager._get_pid_from_name_any(profile_owner_id, profile_name_to_use))
             if back:
                 turn_parts.append(self.cog.global_prompts.get("MEMORY_WRITTEN_NOTE", DEFAULT_MEMORY_WRITTEN_NOTE).format(
@@ -478,7 +479,7 @@ class PromptBuilderMixin:
         # back to the shipped wording, as HARD_LIMITS does, rather than removing it.
         # The one exception is a session the bot owner switched it off in (Config tab,
         # owner-only); <hard_limits> stays either way.
-        if not session or session.get("content_policy", True):
+        if not session or session.config.content_policy:
             trailing_parts.append(self.cog.global_prompts.get("CONTENT_POLICY", "").strip() or DEFAULT_CONTENT_POLICY)
         trailing_parts.append(self.cog.global_prompts.get("HARD_LIMITS", "").strip() or DEFAULT_HARD_LIMITS)
 

@@ -18,6 +18,7 @@ from ...utils.helpers import (
 from . import tool_loop
 from .reply import _merge_sources, reply_gen_config
 from ...gui.base_components import text_embed
+from ...managers.session_state import GlobalChatSession
 
 #: Speakers named on the card before the rest collapse into "+n". Four fits the footer
 #: and the field title at any sensible display-name length.
@@ -60,7 +61,7 @@ def _incoming_from_log(log: List[Dict]) -> List[Dict]:
 
 
 def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
-                            session_data: Optional[Dict], *,
+                            session_data: Optional[GlobalChatSession], *,
                             description: Optional[str] = None,
                             incoming: Optional[List[Dict]] = None,
                             footer: Optional[str] = None,
@@ -85,8 +86,8 @@ def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
     in each reader's zone -- `replied_at`, or the log's when `description` is not overridden --
     and each incoming line carries its own.
     """
-    session_data = session_data or {}
-    log = session_data.get("unified_log") or []
+    session_data = session_data or GlobalChatSession()
+    log = session_data.unified_log
 
     eff_owner, eff_name = cog.profile_manager._resolve_effective_profile(host_user_id, profile_name)
     appearance = cog.profile_manager._get_user_appearance(host_user_id, profile_name) or {}
@@ -134,8 +135,8 @@ def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
         embed.set_footer(text=footer[:2048])
         return embed
 
-    queue = session_data.get("pending_queue") or {}
-    locked = session_data.get("is_locked", True)
+    queue = session_data.pending_queue
+    locked = session_data.is_locked
     status = ["🔒 Only the host can reply" if locked else "🔓 Anyone here can reply"]
     if queue:
         status.append("waiting on " + _name_list(
@@ -234,7 +235,7 @@ class GlobalChatMixin:
                 session_data = await self.cog.session_manager._load_session_from_disk(model_cache_key, 'global_chat')
 
             if not session_data:
-                session_data = {'unified_log': []}
+                session_data = GlobalChatSession()
 
             self.cog.global_chat_sessions[model_cache_key] = session_data
 
@@ -244,7 +245,7 @@ class GlobalChatMixin:
             # GoogleGenAIChatSession held on session_data, which was then overwritten from
             # the same log a few lines below — the object never carried state between turns.
             rebuilt_history = []
-            for t in session_data.get('unified_log', []):
+            for t in session_data.unified_log:
                 t_role = t.get('role')
                 parts = [t.get('content')]
 
@@ -259,7 +260,7 @@ class GlobalChatMixin:
 
             if len(rebuilt_history) > STM_LIMIT_MAX * 2:
                 rebuilt_history = rebuilt_history[-(STM_LIMIT_MAX * 2):]
-            session_data['unified_log'] = session_data['unified_log'][-(STM_LIMIT_MAX * 2):]
+            session_data.unified_log = session_data.unified_log[-(STM_LIMIT_MAX * 2):]
 
             combined_prompt_text = "\n\n".join([f"{t['display_name']}: {t['content']}" for t in queued_turns])
 
@@ -409,14 +410,13 @@ class GlobalChatMixin:
             if sources_text_list:
                 response_text += "\n\n" + "\n".join(sources_text_list)
 
-            current_log = session_data.get('unified_log', [])
-            if len(current_log) > STM_LIMIT_MAX * 2:
-                session_data['unified_log'] = current_log[-(STM_LIMIT_MAX * 2):]
+            if len(session_data.unified_log) > STM_LIMIT_MAX * 2:
+                session_data.unified_log = session_data.unified_log[-(STM_LIMIT_MAX * 2):]
 
             # --- Turn Logging ---
             for turn in queued_turns:
                 user_turn_id = str(uuid.uuid4())
-                session_data.setdefault('unified_log', []).append({
+                session_data.unified_log.append({
                     "turn_id": user_turn_id, "role": "user", "content": turn["content"], "timestamp": turn["timestamp"], "user_id": turn["user_id"], "display_name": turn["display_name"]
                 })
 
@@ -426,7 +426,7 @@ class GlobalChatMixin:
                 "turn_id": model_turn_id, "role": "model", "content": response_text, "timestamp": timestamp
             }
             
-            session_data.setdefault('unified_log', []).append(model_log)
+            session_data.unified_log.append(model_log)
 
             text_for_embed = response_text
 

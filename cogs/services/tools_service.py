@@ -19,6 +19,7 @@ from ..utils.helpers import (_format_api_error, _truncate_text_by_char,
                             resolve_thinking_params, links_to_read)
 from ..utils.net_guard import UnsafeURL, safe_stream
 from .api_service import MissingKeyError
+from ..managers.session_state import Session
 
 
 #: The researcher's verdict, read off its first line. "yes" has to be the first word
@@ -278,7 +279,7 @@ class ToolsService:
         self.cog = cog
 
     async def _run_critic(self, history: list, char_name: str, guild_id: int,
-                          session: Dict[str, Any],
+                          session: Session,
                           session_transcript: Optional[List[str]] = None
                           ) -> Tuple[Optional[str], Optional[str]]:
         """Finds linguistic loops in recent output and returns a negative constraint.
@@ -300,8 +301,8 @@ class ToolsService:
         settings = resolve_critic_settings(session)
         if not settings["enabled"]:
             return None, None
-        store = session.get("critic") or {}
-        owner_id = session.get("owner_id")
+        store = session.config.critic or {}
+        owner_id = session.config.owner_id
 
         # Both sources arrive as *stored* turns -- `<Name> [ID: pid] [timestamp]:` around
         # the dialogue, and sometimes a Duration line under it. That envelope is byte

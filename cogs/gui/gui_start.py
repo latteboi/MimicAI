@@ -376,9 +376,9 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
         and (is_owner or getattr(interaction.user, "guild_permissions", None)
              and interaction.user.guild_permissions.administrator))
 
-    profiles = (session or {}).get("profiles") or []
-    log = (session or {}).get("unified_log") or []
-    hydrated = bool((session or {}).get("is_hydrated"))
+    profiles = session.profiles if session else []
+    log = session.unified_log if session else []
+    hydrated = bool(session and session.is_hydrated)
 
     state.update({
         "in_guild": guild is not None,

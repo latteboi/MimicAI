@@ -1502,13 +1502,10 @@ class ShutdownConfirmView(BlockedGuard, ui.View):
         for session_key, session_data in self.cog.global_chat_sessions.items():
             await self.cog.session_manager._save_session_to_disk(session_key, 'global_chat', session_data)
         
-        for ch_id, session_data in self.cog.multi_profile_channels.items():
-            if session_data.get("is_hydrated"):
-                session_type = session_data.get("type", "multi")
-                unified_log = session_data.get("unified_log")
-                if unified_log is not None:
-                    dummy_session_key = (ch_id, None, None)
-                    await self.cog.session_manager._save_session_to_disk(dummy_session_key, session_type, unified_log)
+        for ch_id, session in self.cog.multi_profile_channels.items():
+            if session.is_hydrated:
+                await self.cog.session_manager._save_session_to_disk(
+                    (ch_id, None, None), session.config.type, session.unified_log)
 
         # 3. Force stop all loops and close
         if self.cog.has_lock:

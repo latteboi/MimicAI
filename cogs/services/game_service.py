@@ -68,6 +68,7 @@ from .games import narration, table_view
 from .games._shared import Event, Ev, IllegalMove
 from .games.neuro import PRESETS, Temperament
 from .games.eights import RuleSet
+from ..managers.session_state import Session
 
 #: How often a human turn wakes to redraw. Short enough that the footer's countdown
 #: reads as a clock and a buried table comes back quickly, long enough that a
@@ -161,7 +162,7 @@ class GameService:
         except Exception:
             return profile_name
 
-    def _build_roster(self, session: Dict[str, Any], limit: int) -> List[Seat]:
+    def _build_roster(self, session: Session, limit: int) -> List[Seat]:
         """Snapshot the session's cast into seats.
 
         Deduplicates by `participant_identity`: the same profile can legitimately
@@ -176,7 +177,7 @@ class GameService:
             # *after* appending, so without this a full table still seats one profile.
             return seats
         seen = set()
-        for participant in session.get("profiles", []):
+        for participant in session.profiles:
             owner_id = participant.get("owner_id")
             profile_name = participant.get("profile_name")
             if not owner_id or not profile_name:
@@ -294,7 +295,7 @@ class GameService:
         if blocked:
             return blocked
         session = self.cog.multi_profile_channels.get(channel_id)
-        if not session or session.get("type") != "multi":
+        if not session or session.config.type != "multi":
             return ("There is no active session in this channel. Use `/session config` "
                     "to build a cast first — the table is drawn from it.")
         return None
@@ -306,7 +307,7 @@ class GameService:
         who gets bumped as people sit down instead of promising a cast it will not deal.
         """
         session = self.cog.multi_profile_channels.get(lobby.channel_id)
-        if not session or session.get("type") != "multi":
+        if not session or session.config.type != "multi":
             return []
         return self._build_roster(session, lobby.limit - len(lobby.humans))
 
@@ -322,7 +323,7 @@ class GameService:
         the host presses Start.
         """
         session = self.cog.multi_profile_channels.get(lobby.channel_id)
-        if not session or session.get("type") != "multi":
+        if not session or session.config.type != "multi":
             return ("The session in this channel has gone. Use `/session config` to "
                     "build a cast, then deal again.")
 
@@ -838,7 +839,7 @@ class GameService:
 
 
 
-    def _participant_for(self, session: Dict[str, Any], seat: Seat):
+    def _participant_for(self, session: Session, seat: Seat):
         """The seat's entry in the live session cast, by identity.
 
         Identity matters rather than equality: the worker rotates the cast with
@@ -849,13 +850,13 @@ class GameService:
         a profile renamed mid-game had left the session as far as its seat could tell.
         """
         identity = (int(seat.owner_id), seat.pid)
-        for participant in session.get("profiles", []):
+        for participant in session.profiles:
             if (participant.get("owner_id")
                     and self.cog.session_manager.participant_identity(participant) == identity):
                 return participant
         return None
 
-    def _ensure_worker(self, channel_id: int, session: Dict[str, Any]) -> None:
+    def _ensure_worker(self, channel_id: int, session: Session) -> None:
         """Make sure something is going to take what we just queued.
 
         The channel worker is spawned lazily, by whatever first gives the session work
@@ -869,12 +870,12 @@ class GameService:
 
         Idempotent: a live worker is left alone, and a finished one is replaced.
         """
-        task = session.get('worker_task')
+        task = session.runtime.worker_task
         if task is not None and not task.done():
             return
         task = self.cog.bot.loop.create_task(
             self.cog.generation_service._multi_profile_worker(channel_id))
-        session['worker_task'] = task
+        session.runtime.worker_task = task
         self.cog.background_tasks.add(task)
         task.add_done_callback(self.cog.background_tasks.discard)
 
@@ -902,7 +903,7 @@ class GameService:
         session = self.cog.multi_profile_channels.get(game.channel_id)
         if not session:
             return
-        queue = session.get("task_queue")
+        queue = session.runtime.task_queue
         if queue is None:
             return
         participant = self._participant_for(session, seat)
@@ -942,7 +943,7 @@ class GameService:
         session = self.cog.multi_profile_channels.get(game.channel_id)
         if not session:
             return
-        queue = session.get("task_queue")
+        queue = session.runtime.task_queue
         if queue is None:
             return
         beat = _KITS[game.kind].narration.finale_beat(game)

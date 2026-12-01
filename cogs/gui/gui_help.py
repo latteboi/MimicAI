@@ -46,7 +46,7 @@ def guide_seated(cog, channel_id: int) -> bool:
     session = cog.multi_profile_channels.get(channel_id)
     owner_id = int(defaultConfig.DISCORD_OWNER_ID)
     return bool(session) and any(p.get("owner_id") == owner_id and p.get("profile_name") == GUIDE_PROFILE
-                                 for p in session["profiles"])
+                                 for p in session.profiles)
 
 
 def guide_refusal(cog, interaction: discord.Interaction) -> Optional[str]:

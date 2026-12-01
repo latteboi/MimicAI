@@ -34,6 +34,7 @@ from ...utils.helpers import (
 from ._shared import _strip_neuro_update_and_scrub, take_memory_flag
 from . import latency, tool_loop
 from .tool_loop import FunctionContext
+from ...managers.session_state import Session
 
 #: Sampling keys a profile may set beyond temperature, top_p and top_k. Sent only when set.
 _ADVANCED_SAMPLING_KEYS = ("frequency_penalty", "presence_penalty", "repetition_penalty", "min_p", "top_a")
@@ -284,10 +285,10 @@ def reply_meta(attempt: ReplyAttempt, *, duration: float, training_examples, ltm
 class ReplyMixin:
     """The generate-and-fall-back step and the text it yields, for GenerationService."""
 
-    def _participant_names(self, session: Dict) -> List[str]:
+    def _participant_names(self, session: Session) -> List[str]:
         """Every seated profile's display name, which a reply must not prefix itself with."""
         return [self._resolve_appearance_data(p['owner_id'], p['profile_name'])[0]
-                for p in session.get("profiles", [])]
+                for p in session.profiles]
 
     async def _attempt_reply(self, *, channel, participant, p_settings: Dict, owner_id: int,
                              user_id: int, system_instruction, primary_model: str,

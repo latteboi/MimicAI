@@ -100,7 +100,7 @@ def start() -> None:
     global _started
     if not ENABLED or _started:
         return
-    # 8 frames: enough to tell _build_history_for_participant's allocations from
+    # 8 frames: enough to tell build_history_for_participant's allocations from
     # _construct_system_instructions', which one frame cannot.
     tracemalloc.start(8 if _FULL else 1)
     _started = True

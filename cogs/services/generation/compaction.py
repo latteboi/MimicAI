@@ -22,8 +22,10 @@ Progress = Callable[[str], Awaitable[None]]
 async def _no_progress(_text: str) -> None:
     pass
 from ...utils.helpers import _format_api_error, _resolve_zoneinfo, restamp_turn, resolve_thinking_params, turn_posted_at
-from ...managers.session_manager import SessionManager, intern_turn, reply_tags, turn_lookup, with_reply
+from ...managers.session_manager import intern_turn
+from ...managers.session_history import compaction_enabled, reply_tags, turn_lookup, with_reply
 from ..api_service import key_state_failure
+from ...managers.session_state import Session
 
 #: What the settings modal wrote into every session it saved, typed or not: the shipped
 #: pair of the day, seeded rather than resolved. Read as unset, so those sessions follow
@@ -40,18 +42,18 @@ def _synopsis_cap(thinking: Dict[str, Any]) -> Optional[int]:
     return COMPACTION_OUTPUT_TOKENS + max(0, int(thinking.get("thinking_budget") or 0))
 
 
-def compaction_model_config(session: Dict[str, Any]) -> Dict[str, Optional[str]]:
+def compaction_model_config(session: Session) -> Dict[str, Optional[str]]:
     """The session's own summariser choice, None where it made none, for
     `model_chain(this, "compaction_model", ...)`: unchosen, the synopsis's shipped chain under
     the session owner's preference. A Primary and a Fallback, never a third model.
     """
-    raw = session.get("compaction") or {}
+    raw = session.config.compaction or {}
     chosen = {key: (str(raw.get(key) or "").strip() or None) for key in _SEEDED_MODELS}
     return {slot: None if chosen[key] == _SEEDED_MODELS[key] else chosen[key]
             for key, slot in (("model", "compaction_model"), ("fallback_model", "compaction_fallback_model"))}
 
 
-def resolve_compaction_settings(session: Dict[str, Any]) -> Dict[str, Any]:
+def resolve_compaction_settings(session: Session) -> Dict[str, Any]:
     """The session's compaction config, clamped to something that can actually run.
 
     Session config is user-entered and persisted, so a value that was valid when it was
@@ -60,7 +62,7 @@ def resolve_compaction_settings(session: Dict[str, Any]) -> Dict[str, Any]:
     against. Clamping here rather than at the modal means old sessions and hand-edited
     blueprints get the same guarantees.
     """
-    raw = session.get("compaction") or {}
+    raw = session.config.compaction or {}
 
     threshold = raw.get("threshold", COMPACTION_THRESHOLD_DEFAULT)
     try:
@@ -86,7 +88,7 @@ def resolve_compaction_settings(session: Dict[str, Any]) -> Dict[str, Any]:
     words = max(COMPACTION_SYNOPSIS_WORDS_MIN, min(COMPACTION_SYNOPSIS_WORDS_MAX, words))
 
     return {
-        "enabled": SessionManager.compaction_enabled(session),
+        "enabled": compaction_enabled(session),
         "threshold": threshold,
         # Due sooner once the channel is quiet -- see `_plan_compaction`.
         "idle_threshold": min(threshold, chunk + COMPACT_KEEP_DEFAULT),
@@ -102,7 +104,7 @@ class SessionCompactionMixin:
     Three properties this deliberately holds to:
 
     *Only public turns are eligible.* Whispers and private responses are per-participant
-    by construction -- `_build_history_for_participant` shows each profile only its own.
+    by construction -- `build_history_for_participant` shows each profile only its own.
     One shared synopsis cannot represent them without telling every profile what another
     was told privately, so they are skipped as sources and left visible as turns.
 
@@ -116,7 +118,7 @@ class SessionCompactionMixin:
     that backwards walk, or every session would re-inject whispers it answered hours ago.
     """
 
-    def _compaction_settings(self, session: Dict[str, Any]) -> Dict[str, Any]:
+    def _compaction_settings(self, session: Session) -> Dict[str, Any]:
         return resolve_compaction_settings(session)
 
     @staticmethod
@@ -137,7 +139,7 @@ class SessionCompactionMixin:
                 return (unified_log[i].get("content") or "").strip() or None
         return None
 
-    def _plan_compaction(self, session: Dict[str, Any],
+    def _plan_compaction(self, session: Session,
                          idle: bool = False) -> Optional[Tuple[List[int], Dict[str, Any]]]:
         """The indices to fold this pass, or None if the session is not due.
 
@@ -155,7 +157,7 @@ class SessionCompactionMixin:
         if not settings["enabled"]:
             return None
 
-        unified_log = session.get("unified_log")
+        unified_log = session.unified_log
         if not unified_log:
             return None
 
@@ -164,7 +166,7 @@ class SessionCompactionMixin:
             return None
         # Backing off after a failure. On a server where neither summariser can run,
         # every round end used to spend both attempts again, for the life of the session.
-        if len(candidates) < session.get("_compaction_retry_at", 0):
+        if len(candidates) < session.runtime.compaction_retry_at:
             return None
 
         return candidates[:settings["chunk"]], settings
@@ -178,13 +180,13 @@ class SessionCompactionMixin:
         each participant's prompt is built.
         """
         session = self.cog.multi_profile_channels.get(channel_id)
-        if not session or not session.get("is_hydrated"):
+        if not session or not session.is_hydrated:
             return False
 
         # The caller's own claim is excluded -- is_running for the worker at round end,
         # is_compacting for an idle fold; the rest mean another operation is mid-flight.
         held = 'is_compacting' if idle else 'is_running'
-        if any(session.get(flag) for flag in SESSION_BUSY_FLAGS if flag != held):
+        if session.runtime.busy(held):
             return False
 
         plan = self._plan_compaction(session, idle)
@@ -197,23 +199,23 @@ class SessionCompactionMixin:
             # Tried again once another fold's worth of public turns has built up. Held in
             # memory only: a restart is a fair moment to try again. A fold of nothing
             # waits too, or the idle sweep would retry it every minute and never evict.
-            session["_compaction_retry_at"] = (
-                len(self._compactable_indices(session.get("unified_log") or [])) + settings["chunk"])
+            session.runtime.compaction_retry_at = (
+                len(self._compactable_indices(session.unified_log or [])) + settings["chunk"])
             return False
-        session.pop("_compaction_retry_at", None)
+        session.runtime.compaction_retry_at = 0.0
         await self._flush_folds(channel_id, session)
         return True
 
-    def start_idle_compaction(self, channel_id: int, session: Dict[str, Any]) -> bool:
+    def start_idle_compaction(self, channel_id: int, session: Session) -> bool:
         """Folds a quiet session in the background if it is due. True if started.
 
         The eviction sweep calls this on a session it found idle and not busy, and the
         claim is taken before returning, with no await since that check: the worker waits
         on is_compacting, so no round can capture its positions under the fold.
         """
-        if not session.get("is_hydrated") or self._plan_compaction(session, idle=True) is None:
+        if not session.is_hydrated or self._plan_compaction(session, idle=True) is None:
             return False
-        session["is_compacting"] = True
+        session.runtime.is_compacting = True
 
         async def fold():
             try:
@@ -221,10 +223,10 @@ class SessionCompactionMixin:
             except Exception as e:
                 # Raised rather than failed: retried every minute, it would also keep the
                 # session from ever being evicted. Until a restart, as a failure waits.
-                session["_compaction_retry_at"] = float("inf")
+                session.runtime.compaction_retry_at = float("inf")
                 print(f"[Compaction] Idle fold failed for channel {channel_id}: {e}")
             finally:
-                session["is_compacting"] = False
+                session.runtime.is_compacting = False
 
         task = asyncio.create_task(fold())
         self.cog.background_tasks.add(task)
@@ -246,7 +248,7 @@ class SessionCompactionMixin:
             text += f"\n<document_context>\n{turn['url_context']}\n</document_context>"
         return text
 
-    async def _fold(self, channel_id: int, session: Dict[str, Any], indices: List[int],
+    async def _fold(self, channel_id: int, session: Session, indices: List[int],
                     settings: Dict[str, Any], held: str = "is_compacting") -> Optional[int]:
         """Fold the turns at `indices` into one synopsis placed after them.
 
@@ -255,11 +257,11 @@ class SessionCompactionMixin:
         summariser failed. Saving is the caller's: a manual compact folds several times and
         writes the log once. `held` is the caller's own claim on the channel.
         """
-        unified_log = session["unified_log"]
+        unified_log = session.unified_log
         turns = [unified_log[i] for i in indices]
         # One clock for a synopsis the whole cast shares: the session owner's. Stored
         # turns carry each speaker's own, and a date read across two zones is wrong.
-        clock, _ = _resolve_zoneinfo(self.cog.user_settings.user_timezone(session.get("owner_id")))
+        clock, _ = _resolve_zoneinfo(self.cog.user_settings.user_timezone(session.config.owner_id))
         tags, find = reply_tags(turns), turn_lookup(unified_log)
         transcript = "\n".join(text for text in (self._fold_text(t, clock, tags, find) for t in turns) if text)
         if not transcript.strip():
@@ -273,12 +275,12 @@ class SessionCompactionMixin:
 
         # Re-read the log: generating awaited, and a whisper or a delete could have
         # landed on it. Positions are only meaningful against the list we planned from.
-        if session.get("unified_log") is not unified_log:
+        if session.unified_log is not unified_log:
             return 0
         # Nor may anything have started under it. A round stops waiting on `is_compacting`
         # after WHISPER_BUSY_WAIT_TIMEOUT_SECONDS, and a synopsis inserted now would shift
         # every position it captured.
-        if any(session.get(flag) for flag in SESSION_BUSY_FLAGS if flag != held):
+        if session.runtime.busy(held):
             return 0
 
         marked_ids = []
@@ -309,12 +311,12 @@ class SessionCompactionMixin:
         unified_log.insert(indices[-1] + 1, synopsis_turn)
         return marked
 
-    async def _flush_folds(self, channel_id: int, session: Dict[str, Any]):
+    async def _flush_folds(self, channel_id: int, session: Session):
         # Structural: the flags land on turns anywhere in the log, including ones already
         # sealed into the cold segment, and an insert or removal shifts the tail boundary.
-        session["_log_cold_len"] = 0
+        session.log_cold_len = 0
         await self.cog.session_manager.flush_session(
-            (channel_id, None, None), session.get("type", "multi"), structural=True)
+            (channel_id, None, None), session.config.type, structural=True)
 
     async def manual_compaction(self, channel_id: int, *, undo: bool = False,
                                 keep: int = COMPACT_KEEP_DEFAULT,
@@ -329,26 +331,26 @@ class SessionCompactionMixin:
         session = self.cog.multi_profile_channels.get(channel_id)
         if not session:
             return "There is no session in this channel."
-        if not session.get("is_hydrated"):
+        if not session.is_hydrated:
             session = await self.cog.session_manager._ensure_session_hydrated(
-                channel_id, session.get("type", "multi"))
+                channel_id, session.config.type)
             if not session:
                 return "Could not load this session's transcript."
-        if any(session.get(flag) for flag in SESSION_BUSY_FLAGS):
+        if session.runtime.busy():
             await progress("Waiting for the current round to finish...")
         if not await self.cog.session_manager._wait_for_session_flags(
                 session, SESSION_BUSY_FLAGS, PURGE_BUSY_WAIT_TIMEOUT_SECONDS):
             return (f"The session is still busy after {int(PURGE_BUSY_WAIT_TIMEOUT_SECONDS)}s. "
                     "Nothing was changed \u2014 try again in a moment.")
-        session["is_compacting"] = True
+        session.runtime.is_compacting = True
         try:
             if undo:
                 return await self._unfold_all(channel_id, session)
             return await self._fold_all(channel_id, session, keep, progress)
         finally:
-            session["is_compacting"] = False
+            session.runtime.is_compacting = False
 
-    async def _fold_all(self, channel_id: int, session: Dict[str, Any], keep: int,
+    async def _fold_all(self, channel_id: int, session: Session, keep: int,
                         progress: Progress = _no_progress) -> str:
         """Fold every public turn but the newest `keep`, in passes of bounded size, starting
         none after COMPACT_RUN_DEADLINE_SECONDS."""
@@ -356,7 +358,7 @@ class SessionCompactionMixin:
         folded, failed, out_of_time = 0, False, False
         deadline = time.monotonic() + COMPACT_RUN_DEADLINE_SECONDS
         while True:
-            log = session.get("unified_log") or []
+            log = session.unified_log or []
             candidates = self._compactable_indices(log)
             foldable = candidates[:max(0, len(candidates) - keep)]
             if not foldable:
@@ -385,20 +387,20 @@ class SessionCompactionMixin:
         if not folded:
             if failed:
                 return "The summariser could not run, so nothing was folded."
-            live = len(self._compactable_indices(session.get("unified_log") or []))
+            live = len(self._compactable_indices(session.unified_log or []))
             return f"Nothing to fold: the session has {live} live turn(s), and the newest {keep} are kept."
 
-        session.pop("_compaction_retry_at", None)
+        session.runtime.compaction_retry_at = 0.0
         notes = []
         if not settings["enabled"]:
             # Folded turns are hidden, and the synopsis sent, only while it is on. Left
             # off, this would have paid for a synopsis nobody reads and hidden nothing.
-            session.setdefault("compaction", {})["enabled"] = True
+            session.config.compaction["enabled"] = True
             self.cog.session_manager._save_multi_profile_sessions()
             notes.append("The rolling synopsis was off and is now on, or the synopsis would never be sent.")
         await self._flush_folds(channel_id, session)
 
-        remaining = len(self._compactable_indices(session["unified_log"]))
+        remaining = len(self._compactable_indices(session.unified_log))
         message = f"Folded {folded} turn(s) into the session synopsis; {remaining} live turn(s) remain."
         if failed:
             message += " The summariser failed partway, so some of those were meant to be folded too."
@@ -406,9 +408,9 @@ class SessionCompactionMixin:
             message += " It stopped there to finish within Discord's time limit; run it again to fold the rest."
         return " ".join([message, *notes])
 
-    async def _unfold_all(self, channel_id: int, session: Dict[str, Any]) -> str:
+    async def _unfold_all(self, channel_id: int, session: Session) -> str:
         """Unfold every folded turn and drop every synopsis block, back to the transcript."""
-        log = session.get("unified_log") or []
+        log = session.unified_log or []
         folded = [turn for turn in log if turn.get("compacted")]
         synopses = sum(1 for turn in log if turn.get("type") == "synopsis")
         if not folded and not synopses:
@@ -417,7 +419,7 @@ class SessionCompactionMixin:
             del turn["compacted"]
         # In place: whatever holds this list keeps seeing the session's log.
         log[:] = [turn for turn in log if turn.get("type") != "synopsis"]
-        session.pop("_compaction_retry_at", None)
+        session.runtime.compaction_retry_at = 0.0
         await self._flush_folds(channel_id, session)
 
         message = f"Unfolded {len(folded)} turn(s) and removed {synopses} synopsis block(s)."
@@ -429,7 +431,7 @@ class SessionCompactionMixin:
                         "on the Compaction tab of `/session config` to keep them.")
         return message
 
-    async def _generate_synopsis(self, channel_id: int, session: Dict[str, Any], transcript: str,
+    async def _generate_synopsis(self, channel_id: int, session: Session, transcript: str,
                                  previous: Optional[str], settings: Dict[str, Any]) -> Optional[str]:
         channel = self.cog.bot.get_channel(channel_id)
         guild_id = channel.guild.id if channel and getattr(channel, 'guild', None) else 0
@@ -464,13 +466,13 @@ class SessionCompactionMixin:
             # `{}` here was the same defect the LTM summariser had: not "no thinking"
             # but "whatever the adapter defaults to", which is high.
             thinking = resolve_thinking_params(
-                session.get("compaction"), "compaction", "fallback" if is_fallback else "primary")
+                session.config.compaction, "compaction", "fallback" if is_fallback else "primary")
             model = self.cog.api_service._instantiate_model(
-                model_name, guild_id, session.get("owner_id"),
+                model_name, guild_id, session.config.owner_id,
                 system_instruction=system_instruction,
-                config_owner_id=session.get("owner_id"),
+                config_owner_id=session.config.owner_id,
                 # Summariser Model's Hosts & Tier.
-                profile_settings=session.get("compaction"),
+                profile_settings=session.config.compaction,
                 thinking_params=thinking)
             config = dict(GREEDY_SAMPLING)
             if cap := _synopsis_cap(thinking):
@@ -497,8 +499,8 @@ class SessionCompactionMixin:
         try:
             resp, _used, _was_fallback = await self.cog.api_service.run_with_fallback(
                 *self.cog.api_service.model_chain(
-                    compaction_model_config(session), "compaction_model", session.get("owner_id"),
-                    guild_id=guild_id, user_id=session.get("owner_id")),
+                    compaction_model_config(session), "compaction_model", session.config.owner_id,
+                    guild_id=guild_id, user_id=session.config.owner_id),
                 _attempt, label="Session synopsis")
         except Exception as e:
             # A spent or rate-limited key is the owner's, and the turns wait unfolded for

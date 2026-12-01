@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from .constants import (DEFAULT_FOLLOW_UP_DUE, DEFAULT_FOLLOW_UP_RULES, FOLLOW_UP_EXPIRY_HOURS,
                         FOLLOW_UP_MAX_HOURS, FOLLOW_UP_NOTE_MAX, FOLLOW_UP_PER_CHARACTER)
 from .helpers import turn_posted_at
+from ..managers.session_state import Session
 
 TAG = re.compile(r'<follow_up\b([^>]*)>(.*?)</follow_up>', re.IGNORECASE | re.DOTALL)
 _ATTR = re.compile(r'(\w+)\s*=\s*["\']([^"\']*)["\']')
@@ -29,8 +30,8 @@ _HEADER = re.compile(r'<([^>\r\n]+)> \[ID: ([^\]\r\n]+)\]')
 Pending = Tuple[str, Dict[str, Any]]
 
 
-def enabled(session: Optional[Dict[str, Any]]) -> bool:
-    return bool(((session or {}).get("proactivity") or {}).get("follow_ups"))
+def enabled(session: Optional[Session]) -> bool:
+    return bool(session and session.config.proactivity.get("follow_ups"))
 
 
 def take(raw_text: str) -> Tuple[str, Optional[Dict[str, str]]]:
@@ -161,9 +162,9 @@ def summary(log: List[Dict[str, Any]], seats: List[Tuple[Dict[str, Any], str]],
             sum(bool(m.get("follow_up_answered")) for m in metas), waiting)
 
 
-def note_set(session: Dict[str, Any], record: Dict[str, Any]) -> None:
+def note_set(session: Session, record: Dict[str, Any]) -> None:
     """Moves the session's hint (`fire`) up to a newly set follow-up's due time."""
-    pro = session.setdefault("proactivity", {})
+    pro = session.config.proactivity
     pro["follow_up_at"] = min(pro.get("follow_up_at") or record["due"], record["due"])
 
 

@@ -53,6 +53,9 @@ from ..managers.session_manager import (commit_reactions, director_enabled, dire
                                         drop_reaction_turns, feature_access, intern_turn,
                                         keep_url_context, log_user_turn, pin_grounding,
                                         rotated_cast)
+from ..managers.session_history import (build_history_for_participant, compaction_enabled,
+                                        get_latest_synopsis)
+from ..managers.session_state import Session
 
 from .generation.heartbeat import HeartbeatMixin
 from .generation.prompt_builder import PromptBuilderMixin
@@ -81,7 +84,7 @@ class Round:
     misspelt field raises instead of quietly becoming a new one. The names are the
     worker's own locals, which it builds this from.
     """
-    session: dict
+    session: Session
     session_type: str
     channel_id: int
     channel: Any
@@ -169,7 +172,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         beat_participant = None
         beat_cast = []
         surviving = []
-        queue = session.get('task_queue')
+        queue = session.runtime.task_queue
 
         def drop():
             if queue is not None:
@@ -240,7 +243,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         for t in triggers:
             if isinstance(t, tuple) and t[0] in ('reaction', 'reaction_single'):
                 self.cog.session_manager.note_reaction_queued(session, (t[1].message_id, str(t[1].emoji)))
-                session['task_queue'].put_nowait(t)
+                session.runtime.task_queue.put_nowait(t)
             else:
                 kept.append(t)
         return kept
@@ -344,7 +347,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         they would go on answering to a name the profile has since been renamed from.
         """
         words = list(seat.get('wakewords') or ())
-        if session.get('name_wakewords', True):
+        if session.config.name_wakewords:
             words.append(seat['profile_name'])
             words.append(self._resolve_appearance_data(seat['owner_id'], seat['profile_name'])[0])
         return words
@@ -362,7 +365,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         A wakeword makes its seat answer whatever its chance, and where nothing else named
         who goes first, the seat called earliest in the text does.
         """
-        session_mode = session.get("session_mode", "sequential")
+        session_mode = session.config.session_mode
         is_single_turn_only = self._is_single_turn_round(
             initial_trigger, triggers, game_beat_participant, game_beat_cast)
 
@@ -370,7 +373,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
         active_participants = []
         called = []  # (position, seat) for each seat a wakeword called
-        for p in session['profiles']:
+        for p in session.profiles:
             if p.get('is_skipped', False): continue
             position = wakeword_position(self._seat_wakewords(session, p), trigger_content_lower)
             if position is not None:
@@ -398,7 +401,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         named = isinstance(first, tuple) and (first[0] == 'cue' or (
             first[0] == 'reaction_single' and str(getattr(first[1], 'emoji', '')) == SPEAK_AGAIN_EMOJI))
         if (named and starting_profile_override is not None
-                and starting_profile_override in session['profiles']
+                and starting_profile_override in session.profiles
                 and not starting_profile_override.get('is_skipped')
                 and starting_profile_override not in active_participants):
             active_participants.insert(0, starting_profile_override)
@@ -429,7 +432,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             if start_p.get('is_skipped') or start_p not in active_participants:
                 # A ▶️ or 🍿 asks for the next turn, not that seat's: lost, it walks on round
                 # the cast to the first seat that won its roll.
-                cast = session['profiles']
+                cast = session.profiles
                 at = cast.index(start_p) if is_reaction and start_p in cast else None
                 walk = cast[at:] + cast[:at] if at is not None else []
                 start_p = next((p for p in walk if p in active_participants), active_participants[0])
@@ -440,20 +443,20 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             if is_single_turn_only:
                 profile_order = [start_p]
             else:
-                profile_order = [p for p in session['profiles'] if p in active_participants]
+                profile_order = [p for p in session.profiles if p in active_participants]
                 if session_mode == 'random':
                     if start_p in profile_order: profile_order.remove(start_p)
                     random.shuffle(profile_order)
                     profile_order.insert(0, start_p)
         else:
-            profile_order = [p for p in session['profiles'] if p in active_participants]
+            profile_order = [p for p in session.profiles if p in active_participants]
             if session_mode == 'random':
                 random.shuffle(profile_order)
             else:
                 profile_order = [p for p in rotated_cast(session) if p in active_participants]
 
         # Apply response limit if set
-        max_responses = session.get("max_responses", 10)
+        max_responses = session.config.max_responses
         if len(profile_order) > max_responses:
             profile_order = profile_order[:max_responses]
 
@@ -483,7 +486,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         if participant.get('ephemeral'):
             return True
         identity = self.cog.session_manager.participant_identity
-        return identity(participant) in {identity(p) for p in session.get('profiles') or []}
+        return identity(participant) in {identity(p) for p in session.profiles or []}
 
     def _seat_settings(self, seat) -> dict:
         """The stored config of the profile a seat speaks as, `{}` when it has none."""
@@ -496,11 +499,11 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         on -- replied to, @'d, reacted to, named -- keeps, so the rounds after go on from it
         rather than from where the cast stood. Sequential sessions only; the caller asks.
         A seat outside the cast (a reply's ephemeral one) changes nothing."""
-        profiles = session.get('profiles') or []
+        profiles = session.profiles or []
         if seat in profiles:
             start = profiles.index(seat)
             if start:
-                session['profiles'] = profiles[start:] + profiles[:start]
+                session.profiles = profiles[start:] + profiles[:start]
                 self.cog.session_manager._save_multi_profile_sessions()
 
     def _give_next_turn(self, session, channel, profile_order, i, seat, capped=True) -> bool:
@@ -525,13 +528,13 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                   seat['owner_id'], seat['profile_name'], channel)
               or self._delivery_refused(seat, channel)):
             return False
-        elif capped and len(profile_order) >= session.get("max_responses", 10) and not waiting:
+        elif capped and len(profile_order) >= session.config.max_responses and not waiting:
             return False
-        if session.get("session_mode", "sequential") == 'sequential' and seat in session.get('profiles', []):
+        if session.config.session_mode == 'sequential' and seat in session.profiles:
             self._turn_cast_to(session, seat)
-            ring = session['profiles']
+            ring = session.profiles
             waiting.sort(key=lambda p: ring.index(p) if p in ring else len(ring))
-        if brought_in and capped and len(profile_order) >= session.get("max_responses", 10):
+        if brought_in and capped and len(profile_order) >= session.config.max_responses:
             waiting.pop()
         profile_order[i + 1:] = [seat] + waiting
         return True
@@ -545,7 +548,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         """
         spoken = {(p['owner_id'], p['profile_name']) for p in profile_order[:i + 1]}
         waiting = profile_order[i + 1:]
-        candidates = waiting + [p for p in session.get('profiles', []) if p not in waiting]
+        candidates = waiting + [p for p in session.profiles if p not in waiting]
         text = reply_text.lower()
         called = []
         for p in candidates:
@@ -573,7 +576,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             elif not isinstance(t, discord.Message):
                 continue
             text = self._trigger_text(t)
-            called = [(position, p) for p in session.get('profiles', []) if not p.get('is_skipped')
+            called = [(position, p) for p in session.profiles if not p.get('is_skipped')
                       and (position := wakeword_position(self._seat_wakewords(session, p), text)) is not None]
             if called:
                 return min(called, key=lambda c: c[0])[1]
@@ -607,7 +610,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         self.cog.placement_notices[key] = time.monotonic()
         await self._send_channel_message(channel, f"**{seat['profile_name']}** {refusal}")
 
-    def _director_history(self, session: dict) -> str:
+    def _director_history(self, session: Session) -> str:
         """What the AI Director reads: the scene, its synopsis, and the last ten public turns.
 
         Public only. Its note is narrated to the whole cast, so a whisper it read could
@@ -616,14 +619,14 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         event fits the setting: ten lines alone rarely say where anyone is. On the
         session owner's clock, like any text the cast shares.
         """
-        log = session.get("unified_log") or []
+        log = session.unified_log or []
         recent = list(itertools.islice(
             (t for t in reversed(log) if not t.get("type") and not t.get("is_hidden")), 10))
-        clock, _ = _resolve_zoneinfo(self.cog.user_settings.user_timezone(session.get("owner_id")))
+        clock, _ = _resolve_zoneinfo(self.cog.user_settings.user_timezone(session.config.owner_id))
         parts = []
-        if session.get("session_prompt"):
-            parts.append(f"<scene_prompt>\n{session['session_prompt']}\n</scene_prompt>")
-        synopsis = self.cog.session_manager.get_latest_synopsis(session)
+        if session.config.session_prompt:
+            parts.append(f"<scene_prompt>\n{session.config.session_prompt}\n</scene_prompt>")
+        synopsis = get_latest_synopsis(session)
         if synopsis:
             parts.append(f"<session_synopsis>\n{synopsis}\n</session_synopsis>")
         parts.extend(restamp_turn(t.get("content") or "", turn_posted_at(t), clock).strip()
@@ -634,14 +637,14 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         """The (seat, follow-up) a proactive round raises, or None; the hint moved on to the
         next one either way (`follow_ups.fire`)."""
         session = self.cog.multi_profile_channels.get(channel_id)
-        if not (session or {}).get("is_hydrated"):
+        if not (session and session.is_hydrated):
             session = await self.cog.session_manager._ensure_session_hydrated(channel_id, session_type)
         if not session:
             return None
         seats = [(p, p.get("pid") or self.cog.profile_manager._get_pid_from_name_any(p['owner_id'], p['profile_name']))
-                 for p in session['profiles'] if not p.get('is_skipped')]
-        fired, next_at = follow_ups.fire(session.get("unified_log") or [], seats, time.time())
-        pro = session.setdefault("proactivity", {})
+                 for p in session.profiles if not p.get('is_skipped')]
+        fired, next_at = follow_ups.fire(session.unified_log or [], seats, time.time())
+        pro = session.config.proactivity
         if next_at:
             pro["follow_up_at"] = next_at
         else:
@@ -649,19 +652,19 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         self.cog.session_manager._save_multi_profile_sessions()
         return fired
 
-    async def _director_note(self, channel_id: int, session: dict) -> Optional[str]:
+    async def _director_note(self, channel_id: int, session: Session) -> Optional[str]:
         """The AI Director's note for a proactive round, or None when it is off or fails.
 
         Its models are its own, as the session synopsis's are: a model the session chose
         goes first, none chosen means the shipped one, and either falls back
         rather than leaving the round with no event because one provider was busy.
         """
-        pro = session.get("proactivity") or {}
+        pro = session.config.proactivity or {}
         if not director_enabled(pro):
             return None
         channel = self.cog.bot.get_channel(channel_id)
         guild_id = channel.guild.id if channel and getattr(channel, 'guild', None) else 0
-        owner_id = session.get("owner_id")
+        owner_id = session.config.owner_id
         instructions = pro.get("director_instructions") or DEFAULT_DIRECTOR_INSTRUCTIONS
         request = self.cog.global_prompts.get("DIRECTOR_USER_PROMPT", DEFAULT_DIRECTOR_USER_PROMPT).format(
             history=self._director_history(session))
@@ -691,7 +694,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
     #: How often a settling round looks at the queue and the typers.
     SETTLE_POLL_SECONDS = 0.25
 
-    async def _settle_round(self, session: dict, handoff: bool = False) -> None:
+    async def _settle_round(self, session: Session, handoff: bool = False) -> None:
         """Wait until the channel has settled, per the session's Settle Window.
 
         Holds while the channel has not been quiet for the quiet gap (each message
@@ -709,7 +712,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         quiet, burst_cap, typing_cap = self.cog.session_manager.settle_window(session)
         if handoff and not typing_cap:
             return
-        queue = session['task_queue']
+        queue = session.runtime.task_queue
         start = quiet_since = time.monotonic()
         seen = queue.qsize()
         anchor = None
@@ -717,7 +720,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             now = time.monotonic()
             if queue.qsize() != seen:
                 seen, quiet_since = queue.qsize(), now
-            typers = {uid: first for uid, (first, last) in (session.get('typing') or {}).items()
+            typers = {uid: first for uid, (first, last) in (session.runtime.typing or {}).items()
                       if now - last < TYPING_INDICATOR_SECONDS}
             if anchor is None and typers:
                 anchor = min(typers, key=typers.get)
@@ -757,26 +760,22 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         if stm <= 0:
             return []
         pid = self.cog.profile_manager._get_pid_from_name_any(seat['owner_id'], seat['profile_name'])
-        return self.cog.session_manager._build_history_for_participant(
-            session.get("unified_log", []), pid, settings, cast_size or 1,
-            hide_folded=self.cog.session_manager.compaction_enabled(session),
+        return build_history_for_participant(
+            session.unified_log, pid, settings, cast_size or 1,
+            hide_folded=compaction_enabled(session),
         )[-(stm * 2):]
 
     async def _multi_profile_worker(self, channel_id: int):
         session = self.cog.multi_profile_channels.get(channel_id)
         if not session: return
 
-        session_type = session.get("type", "multi")
+        session_type = session.config.type
         session = await self.cog.session_manager._ensure_session_hydrated(channel_id, session_type)
         if not session:
             print(f"Worker for channel {channel_id} could not hydrate session. Aborting.")
             return
 
-        # Ensure task queue is firmly initialised
-        if 'task_queue' not in session or session['task_queue'] is None:
-            session['task_queue'] = asyncio.Queue()
-
-        session['is_running'] = False
+        session.runtime.is_running = False
         recent_processed_ids = collections.deque(maxlen=20)
         #: Speech files synthesised and not yet removed. A turn removes its own once it has
         #: been delivered; the round's `finally` sweeps what a turn that raised left behind.
@@ -789,16 +788,16 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 rnd = None  # the round, once built; the `finally` below reads it
                 
                 try:
-                    initial_trigger = await session['task_queue'].get()
+                    initial_trigger = await session.runtime.task_queue.get()
 
                     # Bounded, as the whisper wait below is: a flag a dead task leaked must make this
                     # round late, never stop the channel answering for the life of the process. Long
                     # enough for a compaction or a regeneration to finish.
                     busy = ('is_purging', 'is_regenerating', 'is_memorising', 'is_compacting')
-                    if any(session.get(f) for f in busy):
+                    if any(getattr(session.runtime, f) for f in busy):
                         if not await self.cog.session_manager._wait_for_session_flags(
                                 session, busy, WHISPER_BUSY_WAIT_TIMEOUT_SECONDS):
-                            print(f"Channel {channel_id} is still flagged {[f for f in busy if session.get(f)]} "
+                            print(f"Channel {channel_id} is still flagged {[f for f in busy if getattr(session.runtime, f)]} "
                                   f"after {WHISPER_BUSY_WAIT_TIMEOUT_SECONDS:.0f}s; proceeding with the round.")
 
                     # Yield to a whisper that is already queued for this channel. Without
@@ -809,19 +808,19 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     # is what closes that gap: it is set before the whisper starts waiting.
                     # This cannot deadlock -- a whisper never waits on this counter, and it
                     # drops the counter at the instant it claims is_whispering.
-                    if session.get('whisper_waiting'):
+                    if session.runtime.whisper_waiting:
                         await self.cog.session_manager._wait_for_session_flags(
                             session, ('whisper_waiting',), WHISPER_BUSY_WAIT_TIMEOUT_SECONDS)
 
-                    session['is_running'] = True
+                    session.runtime.is_running = True
 
                 except asyncio.CancelledError:
                     raise
 
                 # [NEW] Gather all batched triggers immediately
                 all_triggers_for_round = [initial_trigger]
-                while not session['task_queue'].empty():
-                    try: all_triggers_for_round.append(session['task_queue'].get_nowait())
+                while not session.runtime.task_queue.empty():
+                    try: all_triggers_for_round.append(session.runtime.task_queue.get_nowait())
                     except asyncio.QueueEmpty: break
                 
                 # Reactions pulled back off while they waited are withdrawn, and every
@@ -850,10 +849,10 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # forever, on precisely the sessions long enough for it to hurt.
                 # Trimming to LOG_TRIM_TARGET only once the log reaches
                 # LOG_TRIM_HIGH_WATER pays that rewrite once per 150 rounds instead.
-                if len(session.get("unified_log", [])) > LOG_TRIM_HIGH_WATER:
-                    session["unified_log"] = session["unified_log"][-LOG_TRIM_TARGET:]
+                if len(session.unified_log) > LOG_TRIM_HIGH_WATER:
+                    session.unified_log = session.unified_log[-LOG_TRIM_TARGET:]
                     # A new list object whose head no longer matches the cold segment.
-                    session["_log_cold_len"] = 0
+                    session.log_cold_len = 0
                     self.cog.session_manager.mark_session_dirty(
                         (channel_id, None, None), session_type, structural=True)
                 # Read Reactions Disabled takes back what the cast already read. Here for the
@@ -864,7 +863,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                         (channel_id, None, None), session_type, structural=True)
 
                 # [NEW] Record the start of this batch for Hybrid STM
-                batch_start_index = len(session.get("unified_log", []))
+                batch_start_index = len(session.unified_log)
 
                 is_proactive_auto_round = False
                 # A due follow-up's round: its character alone speaks, with the reminder, and
@@ -885,11 +884,11 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                         all_triggers_for_round[i] = await self._director_note(channel_id, session)
 
                 if not all_triggers_for_round and not is_proactive_auto_round:
-                    session['is_running'] = False
+                    session.runtime.is_running = False
                     continue
                 
                 # We re-verify hydration here to catch sessions that were dehydrated during the await queue.get()
-                if not session.get("is_hydrated"):
+                if not session.is_hydrated:
                     session = await self.cog.session_manager._ensure_session_hydrated(channel_id, session_type)
 
                 # Bound once for the whole round: discord.py updates a cached channel in
@@ -900,7 +899,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 if channel is None:
                     print(f"Channel {channel_id} is not in the cache; dropping the round.")
                     for trigger in all_triggers_for_round:
-                        if trigger is not None: session['task_queue'].task_done()
+                        if trigger is not None: session.runtime.task_queue.task_done()
                     continue
                 has_gemini = self.cog.storage_manager._get_api_key_for_guild(channel.guild.id, "gemini")
                 has_openrouter = self.cog.storage_manager._get_api_key_for_guild(channel.guild.id, "openrouter")
@@ -911,7 +910,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 has_ollama = False
                 if not (has_gemini or has_openrouter):
                     guest = self._starting_override(all_triggers_for_round)
-                    for p in [*session['profiles'], *([guest] if guest and guest.get('ephemeral') else [])]:
+                    for p in [*session.profiles, *([guest] if guest and guest.get('ephemeral') else [])]:
                         if (self._seat_settings(p).get("primary_model", "").upper().startswith("OLLAMA/")
                                 and self.cog.user_settings.may_use_ollama(p['owner_id'])):
                             has_ollama = True
@@ -923,7 +922,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
                     # Mark triggers as done to prevent queue stalling
                     for trigger in all_triggers_for_round:
-                        if trigger is not None: session['task_queue'].task_done()
+                        if trigger is not None: session.runtime.task_queue.task_done()
                     continue
 
                 # Now process triggers into new_round_turn_data and unified_log...
@@ -935,44 +934,12 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 new_round_turn_data = [] 
                 round_author_name = "A user"
                 starting_profile_override = None
-                triggering_user_id = session.get("owner_id")
+                triggering_user_id = session.config.owner_id
 
                 # [NEW] Standardized initialization to prevent UnboundLocalErrors
                 pre_generation_warnings = []
                 pending_url_fetches = []
                 urls_skipped = 0
-
-                if is_proactive_auto_round and session.get("proactive_initial_rounds") == 1:
-                    cast = session['profiles']
-                    if len(cast) > 1:
-                        target_participant = cast[1]
-                        target_id = target_participant['owner_id']
-                        target_profile = target_participant['profile_name']
-                        
-                        target_index = self.cog.profile_manager._get_user_index(target_id)
-                        target_appearance_name = target_profile
-                        if target_profile in target_index.get("borrowed", []):
-                            target_appearance_name = self.cog.profile_manager._resolve_effective_profile(
-                                target_id, target_profile)[1]
-
-                        target_display_name = target_appearance_name
-                        if str(target_id) in self.cog.user_appearances and target_appearance_name in self.cog.user_appearances[str(target_id)]:
-                            appearance = self.cog.user_appearances[str(target_id)][target_appearance_name]
-                            if appearance.get("custom_display_name"):
-                                target_display_name = appearance["custom_display_name"]
-
-                        scene_starters = [
-                            "You see {target} walk into the room. What do you say or do?",
-                            "The topic of {topic} comes to mind. You decide to bring it up with {target}.",
-                            "You notice {target} seems lost in thought. You approach them.",
-                            "You and {target} are the only two left in the channel. The silence is getting awkward. You decide to break it."
-                        ]
-                        topics = ["the weather", "a recent rumor", "a strange noise", "an old memory", "a new idea"]
-                        prompt_template = random.choice(scene_starters)
-                        director_prompt = prompt_template.format(target=target_display_name, topic=random.choice(topics))
-                        
-                        # [UPDATED] Use new_round_turn_data with tuple format
-                        new_round_turn_data.append((director_prompt, None, []))
 
                 # Who speaks is settled before the trigger intake runs, not after it. The
                 # choice reads only the raw triggers and the cast, and the placeholder waits
@@ -1011,7 +978,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
                 # The order and whose turn it is, for the turn-order dashboards (`turn_order`).
                 # The list itself, so the handoffs that move seats in it show as they land.
-                session['round_order'] = (profile_order, 0)
+                session.runtime.round_order = (profile_order, 0)
 
                 # --- Synchronised Feedback Step ---
                 # As early as it can safely go. Everything that decides who speaks is settled
@@ -1042,7 +1009,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     if isinstance(initial_trigger, discord.Message) or (
                             isinstance(initial_trigger, tuple)
                             and initial_trigger[0] in ('reply', 'child_mention')):
-                        queue = session['task_queue']
+                        queue = session.runtime.task_queue
                         await self._await_with_status(
                             self._settle_round(session), STATUS_THINKING,
                             channel, first_participant, pending_state_container)
@@ -1078,7 +1045,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
                 if not profile_order:
                     for trigger in all_triggers_for_round:
-                        if trigger is not None: session['task_queue'].task_done()
+                        if trigger is not None: session.runtime.task_queue.task_done()
                     continue
 
                 # --- Whisper barrier ---
@@ -1097,7 +1064,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 #
                 # Bounded, and proceeds anyway on timeout -- a leaked is_whispering must
                 # degrade to "the round runs late", never to a channel that stops answering.
-                if session.get('is_whispering'):
+                if session.runtime.is_whispering:
                     # Thinking, not named: a whisper is private, and naming the wait
                     # would tell the channel one is under way.
                     if not await self._await_with_status(
@@ -1141,7 +1108,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 else:
                     # Auto-continue or reactor: use the last bot message in the session
                     try:
-                        last_mid = session.get('last_bot_message_id')
+                        last_mid = session.runtime.last_bot_message_id
                         if last_mid: anchor_message = await channel.fetch_message(last_mid)
                     except Exception: pass
 
@@ -1222,7 +1189,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                             grounding_template = self.cog.global_prompts.get("IMAGE_GROUNDING", DEFAULT_IMAGE_GROUNDING)
                             image_gen_prompt = grounding_template.format(prompt=image_gen_prompt, grounding=g_context)
                         else:
-                            pin_grounding(session.setdefault("unified_log", []), g_context)
+                            pin_grounding(session.unified_log, g_context)
 
                             # The purge above rewrites turns anywhere in the log, including
                             # ones already sealed into the cold segment, so this cannot ride
@@ -1255,7 +1222,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 if round_url_turns:
                     # Structural for the same reason as the grounding purge above: older
                     # turns lose their url_context as well as these gaining theirs.
-                    purged = keep_url_context(session.get("unified_log", []), round_url_turns)
+                    purged = keep_url_context(session.unified_log, round_url_turns)
                     self.cog.session_manager.mark_session_dirty(
                         (channel_id, None, None), session_type, structural=purged)
 
@@ -1291,13 +1258,13 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # A mid-round `!image` replaces the round's image, and it is that one removed below.
                 generated_image_path_for_round = rnd.generated_image_path_for_round
 
-                session.pop('round_order', None)
+                session.runtime.round_order = None
                 self.cog.session_manager.mark_session_dirty((channel_id, None, None), session_type)
 
                 for trigger in all_triggers_for_round:
                     if trigger is not None:
                         try:
-                            session['task_queue'].task_done()
+                            session.runtime.task_queue.task_done()
                         except (ValueError, RuntimeError):
                             pass
 
@@ -1370,8 +1337,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     traceback.print_exc()
             finally:
                 # Round has concluded, AI is no longer active
-                session['is_running'] = False
-                session.pop('round_order', None)
+                session.runtime.is_running = False
+                session.runtime.round_order = None
                 # Speech files a turn made but never reached its own cleanup for: a delivery
                 # that raised. Each is a whole reply as WAV, so /tmp would fill with them.
                 for audio_path in round_audio_paths:
@@ -1400,7 +1367,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # tearing down a live one would cancel its heartbeat and delete its
                 # placeholder out from under it.
                 me = asyncio.current_task()
-                abandoned = [c for c in session.get('in_flight', ())
+                abandoned = [c for c in session.runtime.in_flight
                              if c.get('owner_task') is me]
                 if abandoned:
                     ch = self.cog.bot.get_channel(channel_id)
@@ -1421,8 +1388,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         # [NEW] Lifecycle protection: Remove from background set and clear reference
         ctask = asyncio.current_task()
         self.cog.background_tasks.discard(ctask)
-        if session.get('worker_task') == ctask:
-            session['worker_task'] = None
+        if session.runtime.worker_task == ctask:
+            session.runtime.worker_task = None
 
     async def _run_seat_turn(self, rnd: Round, i: int, participant: dict) -> bool:
         """One seat's turn in `rnd`: True to go on to the next seat, False to end the round.
@@ -1441,7 +1408,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         # the turn has already taken it down, and the `finally` finds nothing left.
         state_container, rnd.pending_state_container = rnd.pending_state_container, None
         try:
-            session['round_order'] = (rnd.profile_order, i)
+            session.runtime.round_order = (rnd.profile_order, i)
             turn_warnings = []
             if i == 0:
                 turn_warnings.extend(rnd.pre_generation_warnings)
@@ -1580,7 +1547,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # A `!image` taken in mid-round is drawn here, by the seat it reached,
                 # as the opening one is before the loop: the seats after see this image.
                 # Not by a seat that cannot draw: the request stays an ordinary message.
-                mid_round_image = session.pop('pending_image_gen_data', None)
+                mid_round_image, session.runtime.pending_image_gen_data = session.runtime.pending_image_gen_data, None
                 if mid_round_image and p_settings.get("image_generation_enabled", False):
                     if rnd.generated_image_path_for_round:
                         # The round's earlier image, posted by its seat already.
@@ -1624,12 +1591,12 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
                 # Read Reactions caught since the last seat spoke, appended for this
                 # one. The first seat's were committed with the round.
-                if i and commit_reactions(session, len(session.get("unified_log", []))):
+                if i and commit_reactions(session, len(session.unified_log)):
                     self.cog.session_manager.mark_session_dirty((channel_id, None, None), session_type)
 
-                unified_log = session.get("unified_log", [])
-                hide_folded = self.cog.session_manager.compaction_enabled(session)
-                contents_for_api_call = self.cog.session_manager._build_history_for_participant(
+                unified_log = session.unified_log
+                hide_folded = compaction_enabled(session)
+                contents_for_api_call = build_history_for_participant(
                     unified_log, bot_pid, p_settings,
                     len(rnd.profile_order) or 1,
                     reserved_tail=len(unified_log) - rnd.batch_start_index,
@@ -1640,9 +1607,9 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 dynamic_context_for_turn = (round_context_text + "\n" + "\n".join(
                     text for _, text in rnd.responses_this_round)).strip()
                 
-                if not dynamic_context_for_turn and session.get("unified_log"):
+                if not dynamic_context_for_turn and session.unified_log:
                     # Fallback to the last available turn for vector search context
-                    dynamic_context_for_turn = session["unified_log"][-1].get("content", "")
+                    dynamic_context_for_turn = session.unified_log[-1].get("content", "")
 
                 # Parallelise Training Examples, LTM retrieval, and Help Context
                 ltm_task = self.cog.memory_manager._get_relevant_ltm_for_prompt(session_key, unified_log, owner_id, profile_name, dynamic_context_for_turn, rnd.round_author_name, channel.guild.id, rnd.triggering_user_id,
@@ -1670,7 +1637,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                         participant)[1] in critic_settings["skip"]:
                     critic_settings = None
                 if critic_settings:
-                    cache = session.setdefault("critic_cache", {}).get(participant_key)
+                    cache = session.runtime.critic_cache.get(participant_key)
 
                     if cache and cache.get("rounds", 0) > 0:
                         critic_constraints = cache["text"]
@@ -1704,7 +1671,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                                 session, session_transcript=session_transcript),
                             STATUS_THINKING, channel, participant, state_container)
                         if critic_constraints and critic_settings["persistence"] > 0:
-                            session["critic_cache"][participant_key] = {
+                            session.runtime.critic_cache[participant_key] = {
                                 "text": critic_constraints,
                                 "rounds": critic_settings["persistence"],
                             }
@@ -1756,7 +1723,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
                 # [UPDATED] Standardised XML injection for pending whispers
                 whisper_context = whisper_recap(
-                    session.get("pending_whispers", {}).pop(participant_key, None),
+                    session.pending_whispers.pop(participant_key, None),
                     p_settings.get("timezone"), self.cog.global_prompts)
                 if whisper_context:
                     supplementary_parts.append(whisper_context)
@@ -1770,7 +1737,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     rnd.new_round_turn_data, links=resolve_url_mode(p_settings) != "off",
                     emojis=server_context_guild(session, channel) is not None)
                 # Each GIF as a sheet of its frames; converted once, whoever speaks first.
-                all_current_media = await animated_parts(all_current_media, session.get("animated_images"))
+                all_current_media = await animated_parts(all_current_media, session.config.animated_images)
                 if media_skipped_note:
                     supplementary_parts.append(media_skipped_note)
                 if rnd.urls_skipped and resolve_url_mode(p_settings) == "rag":
@@ -1849,7 +1816,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 if (reply.follow_up and not was_blocked and not rnd.is_proactive_auto_round
                         and follow_ups.enabled(session)):
                     set_follow_up = follow_ups.resolve(
-                        reply.follow_up, session.get("unified_log", []), time.time())
+                        reply.follow_up, session.unified_log, time.time())
                     if set_follow_up:
                         follow_ups.note_set(session, set_follow_up)
                         self.cog.session_manager._save_multi_profile_sessions()
@@ -1971,8 +1938,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             # Clean up any legacy signature if it exists
             turn_object.pop('thought_signature', None)
             
-            session.setdefault("unified_log", []).append(intern_turn(turn_object))
-            session['last_speaker_key'] = participant_key
+            session.unified_log.append(intern_turn(turn_object))
+            session.runtime.last_speaker_key = participant_key
             # What the seats after this one search their memories with, and the
             # speech that voices them hears as the round so far.
             if not (was_blocked or generation_failed):
@@ -1992,7 +1959,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             # Not for a reply that failed: that is the profile's error text, and
             # voicing it bought a second paid call and held the failure back for
             # the half-minute synthesis takes.
-            if (profile_settings.get("speech_tts_enabled", False) and session.get("audio_mode", "off") == "on"
+            if (profile_settings.get("speech_tts_enabled", False) and session.config.audio_mode == "on"
                     and not was_blocked and not generation_failed):
                 s_voice = profile_settings.get("speech_voice", DEFAULT_SPEECH_VOICE)
                 s_model = profile_settings.get("speech_model")
@@ -2198,7 +2165,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     audio_carriers.extend(sent_child_messages or [])
                 
                 if sent_child_messages:
-                    session['last_bot_message_id'] = sent_child_messages[-1].id
+                    session.runtime.last_bot_message_id = sent_child_messages[-1].id
                     for sm in sent_child_messages:
                         turn_object.setdefault("message_ids", []).append(sm.id)
 
@@ -2287,7 +2254,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     if t_msgs: sent_messages.extend(t_msgs)
 
                 if sent_messages:
-                    session['last_bot_message_id'] = sent_messages[-1].id
+                    session.runtime.last_bot_message_id = sent_messages[-1].id
                     
                     for msg in sent_messages:
                         turn_object.setdefault("message_ids", []).append(msg.id)
@@ -2329,7 +2296,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             contents_for_api_call.clear()
 
             # Check if session was cancelled mid-turn and stop the round
-            if not session.get('is_running') and not session.get('is_regenerating'):
+            if not session.runtime.is_running and not session.runtime.is_regenerating:
                 return False
 
             # Ahead of `next_p`, so the placeholder that goes up is the named seat's.
@@ -2350,8 +2317,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # the response limit, as its own round would have been. What arrives
                 # while it settles is read as history, as at the round's opening.
                 batched_triggers = []
-                while not session['task_queue'].empty():
-                    try: batched_triggers.append(session['task_queue'].get_nowait())
+                while not session.runtime.task_queue.empty():
+                    try: batched_triggers.append(session.runtime.task_queue.get_nowait())
                     except asyncio.QueueEmpty: break
                 batched_triggers = self._defer_reactions(session, self.cog.session_manager.withdraw_cancelled_triggers(
                     session, batched_triggers))
@@ -2381,8 +2348,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     self._settle_round(session, handoff=True), STATUS_THINKING,
                     channel, next_p, rnd.pending_state_container)
 
-                while not session['task_queue'].empty():
-                    try: batched_triggers.append(session['task_queue'].get_nowait())
+                while not session.runtime.task_queue.empty():
+                    try: batched_triggers.append(session.runtime.task_queue.get_nowait())
                     except asyncio.QueueEmpty: break
                 # The whole batch again: a message taken above can be deleted while
                 # it settles.
@@ -2405,7 +2372,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     # Whether any seat fetches links itself: asked once for the batch, and only when a
                     # message in it has a link to open.
                     any_url_enabled_batch = bool(opened) and any(
-                        resolve_url_mode(self._seat_settings(p)) == "rag" for p in session['profiles'])
+                        resolve_url_mode(self._seat_settings(p)) == "rag" for p in session.profiles)
                     for batch_index, (trigger, msg) in enumerate(batched):
                         if msg is not None:
                             # None when there is nothing to draw, which queues no
@@ -2413,11 +2380,11 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                             # an ordinary turn.
                             batched_image_prompt = image_command_prompt(msg.typed)
                             if batched_image_prompt and self._may_draw(session, channel_id, msg.author_id):
-                                session['pending_image_gen_data'] = {'prompt': batched_image_prompt}
+                                session.runtime.pending_image_gen_data = {'prompt': batched_image_prompt}
 
                             author_name = msg.author_name
                             reply_to, reply_media = reply_record(
-                                session.get("unified_log", []), msg.reply_ref)
+                                session.unified_log, msg.reply_ref)
                             batch_turn = await self._compose_user_turn(
                                 msg.typed, msg.attachments)
                             content, batch_msg_media = batch_turn.content, batch_turn.media_parts
@@ -2455,7 +2422,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                             if url_text_batch:
                                 new_turn_object["url_context"] = url_text_batch
                                 rnd.round_url_turns.append(new_turn_object)
-                                if keep_url_context(session.get("unified_log", []), rnd.round_url_turns):
+                                if keep_url_context(session.unified_log, rnd.round_url_turns):
                                     self.cog.session_manager.mark_session_dirty(
                                         (channel_id, None, None), session_type, structural=True)
                             # Before the reply that was still being delivered when

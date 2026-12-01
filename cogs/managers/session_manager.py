@@ -9,30 +9,28 @@ import asyncio
 import random
 import time
 import contextlib
-import re
+import traceback
 from discord.ext import tasks
 import pathlib
 import datetime
 import collections
 import discord
-from typing import Callable, Dict, List, Any, Optional, Set, Union, Tuple
+from typing import Dict, List, Any, Optional, Set, Union, Tuple
 import orjson as json
 
 from ..utils.constants import (
     USERS_DIR, SERVERS_DIR, SESSIONS_GLOBAL_DIR, defaultConfig,
     PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME,
     DEFAULT_CAST_POLICY, DELIVERY_GUARD_SECONDS,
-    ROUND_EXEMPT_USER_TURNS, ROUND_EXEMPT_USER_CHARS, SESSION_BUSY_FLAGS,
-    PATTERN_SPEAKER_CLOSE, REPLY_IN_VIEW, REPLY_QUOTE_CHARS, REPLY_UNAVAILABLE,
     ROUND_SETTLE_SECONDS, ROUND_SETTLE_MAX_SECONDS, ROUND_SETTLE_TYPING_SECONDS,
     FOLLOW_UP_QUIET_SECONDS, FEATURE_ACCESS_LABELS, SESSION_FEATURES, FEATURE_DEFAULT_ACCESS,
-    REACTION_LINES_MAX, REACTION_NAMES_SHOWN,
+    REACTION_LINES_MAX,
 )
 from ..utils import follow_ups
 from ..utils.discord_cdn import unsigned_attachment_url
-from ..utils.helpers import (TURN_TIME_FORMAT, _resolve_zoneinfo, always_reads_synopsis,
-                             resolve_grounding_mode, resolve_url_mode, restamp_turn,
-                             split_turn, turn_posted_at)
+from ..utils.helpers import turn_posted_at
+from .session_history import pending_whispers_for_participant
+from .session_state import GlobalChatSession, Session, SessionConfig, session_from_blueprint
 from ..services.generation.turn_deletion import branch_log
 from .storage_manager import (UNDECODABLE, IOManager, _atomic_write, _delete_file_shard,
                               _get_compressor, _get_decompressor, quarantine, seal_blob,
@@ -52,7 +50,8 @@ SESSION_FLUSH_INTERVAL_SECONDS = 5.0
 
 # A session created from here on starts with the rolling synopsis on. Only the switch is
 # written: the other fields resolve to today's defaults in resolve_compaction_settings.
-# Existing sessions are deliberately left as they were -- see compaction_enabled.
+# Existing sessions are deliberately left as they were -- see
+# session_history.compaction_enabled.
 NEW_SESSION_COMPACTION = {"enabled": True}
 
 # Repeated verbatim on every turn of a session's log: interning them means one string
@@ -60,49 +59,14 @@ NEW_SESSION_COMPACTION = {"enabled": True}
 _INTERNED_TURN_FIELDS = ("speaker_pid", "target_pid", "profile_name", "role", "type", "speaker_name")
 
 
-def blueprint_settings(blueprint: Dict[str, Any]) -> Dict[str, Any]:
-    """A session's settings as its blueprint stores them, each one absent at its default.
-
-    The one reading of a blueprint. Boot, hydration, the `/session config` shell and a
-    branch each listed these by hand once, and a setting one of them left out saved,
-    showed and worked, then reverted on the next restart.
-
-    A copy, as `_blueprint` is: shared with the cached server index, a setting edited in
-    place (`proactivity`, `compaction`, `settle`) changed the index too, so the save saw no
-    difference and wrote nothing. `tests/test_session_persistence.py`.
-    """
-    return json.loads(json.dumps({
-        "type": "multi",
-        "owner_id": blueprint.get("owner_id"),
-        "session_prompt": blueprint.get("session_prompt"),
-        "session_mode": blueprint.get("session_mode", "sequential"),
-        "proactivity": blueprint.get("proactivity", {}),
-        "compaction": blueprint.get("compaction", {}),
-        "critic": blueprint.get("critic", {}),
-        # Absent means CLOSED: a blueprint written before this field existed keeps the
-        # admin-only access it was configured under.
-        "cast_policy": blueprint.get("cast_policy", DEFAULT_CAST_POLICY),
-        "started": blueprint.get("started", True),
-        "audio_mode": blueprint.get("audio_mode", "off"),
-        "max_responses": blueprint.get("max_responses", 10),
-        "settle": blueprint.get("settle", {}),
-        "name_wakewords": blueprint.get("name_wakewords", True),
-        "server_context": blueprint.get("server_context", True),
-        # Sparse: None is unset, read as ANIMATED_IMAGE_MODES' first.
-        "animated_images": blueprint.get("animated_images"),
-        "content_policy": blueprint.get("content_policy", True),
-        "features": blueprint.get("features", {}),
-    }))
-
-
-def feature_access(session: Optional[Dict[str, Any]], key: str) -> str:
+def feature_access(session: Optional[Session], key: str) -> str:
     """Who may use `SESSION_FEATURES[key]` here: "off", "admins" or "everyone". Absent is the
     feature's own default (`FEATURE_DEFAULT_ACCESS`, else "admins"), so a session that never
     set it follows whatever default ships next."""
-    return ((session or {}).get("features") or {}).get(key, FEATURE_DEFAULT_ACCESS.get(key, "admins"))
+    return (session.config.features if session else {}).get(key, FEATURE_DEFAULT_ACCESS.get(key, "admins"))
 
 
-def feature_allowed(session: Optional[Dict[str, Any]], key: str, is_admin: bool) -> bool:
+def feature_allowed(session: Optional[Session], key: str, is_admin: bool) -> bool:
     """Whether someone may use a session feature. Disabled holds administrators too.
 
     A reaction's removal asks this as well as its add: pulling a refused press back off
@@ -113,7 +77,7 @@ def feature_allowed(session: Optional[Dict[str, Any]], key: str, is_admin: bool)
     return access == "everyone" or (access == "admins" and is_admin)
 
 
-def feature_refusal(session: Optional[Dict[str, Any]], key: str) -> str:
+def feature_refusal(session: Optional[Session], key: str) -> str:
     """What someone refused a feature is told, and where it is changed."""
     access = FEATURE_ACCESS_LABELS[feature_access(session, key)]
     return (f"**{SESSION_FEATURES[key][0]}**: {access} in this session. An administrator can "
@@ -124,17 +88,6 @@ def may_mute(turn: Dict[str, Any], user_id: int, is_admin: bool) -> bool:
     """A member mutes a character's turn or their own message, never another member's:
     nothing in the channel says who did it, so it would quietly write them out of the scene."""
     return is_admin or turn.get("is_user") is not True or turn.get("speaker_pid") == str(user_id)
-
-
-def session_from_blueprint(blueprint: Dict[str, Any], profiles: List[Dict]) -> Dict[str, Any]:
-    """A dehydrated session restored from `blueprint`, seating `profiles`. Its first
-    trigger loads the log (`_ensure_session_hydrated`)."""
-    return {
-        "profiles": profiles, "unified_log": [], "is_hydrated": False,
-        "last_bot_message_id": None, "is_running": False,
-        "task_queue": asyncio.Queue(), "worker_task": None,
-        **blueprint_settings(blueprint),
-    }
 
 
 def intern_turn(turn: Dict[str, Any]) -> Dict[str, Any]:
@@ -182,7 +135,7 @@ def keep_url_context(unified_log: List[Dict[str, Any]], keep: List[Dict[str, Any
     return purged
 
 
-def log_user_turn(session: Dict[str, Any], turn: Dict[str, Any],
+def log_user_turn(session: Session, turn: Dict[str, Any],
                   posted_at: Optional[datetime.datetime]) -> int:
     """Put a user's turn in the log where the channel shows it. Returns its index.
 
@@ -202,7 +155,7 @@ def log_user_turn(session: Dict[str, Any], turn: Dict[str, Any],
     every one of them above the synopsis and into the history it stands in for. Another
     user's turn is a wall too: those are already in the order they were queued.
     """
-    unified_log = session.setdefault("unified_log", [])
+    unified_log = session.unified_log
     index = len(unified_log)
     if posted_at is not None:
         while index > 0:
@@ -226,9 +179,9 @@ def log_user_turn(session: Dict[str, Any], turn: Dict[str, Any],
     # cold[:cold_len] + tail -- and keeps this a tail write. A full rewrite instead
     # would be the round's whole log re-serialised, compressed and encrypted, on an
     # e2-micro, every time somebody typed while a character was thinking.
-    cold_len = session.get("_log_cold_len", 0)
+    cold_len = session.log_cold_len
     if isinstance(cold_len, int) and index < cold_len:
-        session["_log_cold_len"] = index
+        session.log_cold_len = index
     return index
 
 
@@ -238,7 +191,7 @@ def log_user_turn(session: Dict[str, Any], turn: Dict[str, Any],
 # {"type": "reaction", "reactions": [[target turn_id, emoji, [names], [user ids]], ...]}, which
 # the history builder renders per reader. It has no content, speaker, is_user or message_ids.
 
-def commit_reactions(session: Dict[str, Any], start: int) -> bool:
+def commit_reactions(session: Session, start: int) -> bool:
     """The pending reactions, as one turn just above the round's first message at `start`.
     True if one was written: the caller marks the session dirty, a tail write.
 
@@ -250,8 +203,8 @@ def commit_reactions(session: Dict[str, Any], start: int) -> bool:
     so every target sits above its reaction turn and a later edit of it rewrites nothing
     already cached. Only a public turn in the log is a target; anything else is dropped.
     """
-    pending = session.get("pending_reactions")
-    log = session.get("unified_log", [])
+    pending = session.runtime.pending_reactions
+    log = session.unified_log
     if not pending:
         return False
     above = {mid: t["turn_id"] for t in log[:start] if not t.get("type") and t.get("turn_id")
@@ -262,7 +215,7 @@ def commit_reactions(session: Dict[str, Any], start: int) -> bool:
     for (mid, uid, emoji), name in pending.items():
         if mid not in this_round and (tid := above.get(mid)):
             grouped.setdefault((tid, emoji), {})[uid] = name
-    session["pending_reactions"] = {k: v for k, v in pending.items() if k[0] in this_round}
+    session.runtime.pending_reactions = {k: v for k, v in pending.items() if k[0] in this_round}
     if not grouped:
         return False
     # The ids beside the names, so taking a reaction off after the commit finds its person.
@@ -273,45 +226,45 @@ def commit_reactions(session: Dict[str, Any], start: int) -> bool:
         "reactions": entries[-REACTION_LINES_MAX:]}))
     # A flush while the round's messages were logged can seal past `start`: pulled back as
     # log_user_turn does, so the insert stays a tail write.
-    if start < session.get("_log_cold_len", 0):
-        session["_log_cold_len"] = start
+    if start < session.log_cold_len:
+        session.log_cold_len = start
     return True
 
 
-def drop_reaction_turns(session: Dict[str, Any]) -> bool:
+def drop_reaction_turns(session: Session) -> bool:
     """Read Reactions set to Disabled: every reaction turn leaves the log, the ones already
     read included. True if any went, which the caller saves as structural, once."""
-    log = session.get("unified_log") or []
+    log = session.unified_log or []
     if not any(t.get("type") == "reaction" for t in log):
         return False
-    session["unified_log"] = [t for t in log if t.get("type") != "reaction"]
-    session["_log_cold_len"] = 0
+    session.unified_log = [t for t in log if t.get("type") != "reaction"]
+    session.log_cold_len = 0
     return True
 
 
-def drop_reactions_to(session: Dict[str, Any], turn_id: str, message_ids) -> None:
+def drop_reactions_to(session: Session, turn_id: str, message_ids) -> None:
     """A regenerated turn's reactions, committed and pending, go: a 😂 on the old reply is not
     one on the new. A reaction turn left empty stays and renders nothing, since removing it
     would shift the indices a regeneration holds. Rides on the regeneration's own save: a
     reaction turn sits below its target, so it is sealed only if the target is."""
-    for t in session.get("unified_log") or ():
+    for t in session.unified_log or ():
         if t.get("type") == "reaction" and any(e[0] == turn_id for e in t.get("reactions") or ()):
             t["reactions"] = [e for e in t["reactions"] if e[0] != turn_id]
-    pending = session.get("pending_reactions")
+    pending = session.runtime.pending_reactions
     if pending:
         gone = set(message_ids or ())
         for key in [k for k in pending if k[0] in gone]:
             del pending[key]
 
 
-def retract_reaction(session: Dict[str, Any], message_id: int, user_id: Optional[int] = None,
+def retract_reaction(session: Session, message_id: int, user_id: Optional[int] = None,
                      emoji: Optional[str] = None) -> bool:
     """A reaction taken off after a round read it: its person leaves the line, and a line left
     with nobody goes. No `user_id` is a moderator's clear: everyone's `emoji`, or with no
     `emoji`, every line on the message. True if anything changed, which the caller saves as structural: the
     reaction turn may be sealed. Re-bills each reader from that turn on, once, as an edit does.
     A reaction turn left empty stays and renders nothing, as in `drop_reactions_to`."""
-    log = session.get("unified_log") or ()
+    log = session.unified_log or ()
     tid = next((t["turn_id"] for t in log if not t.get("type") and t.get("turn_id")
                 and message_id in (t.get("message_ids") or ())), None)
     changed = False
@@ -337,66 +290,17 @@ def retract_reaction(session: Dict[str, Any], message_id: int, user_id: Optional
     return changed
 
 
-def reactors(names: List[str]) -> str:
-    """`Ibby, Sam` or `Jo, Ash, Kim and 4 others`, the same from the same list every time."""
-    extra = len(names) - REACTION_NAMES_SHOWN
-    shown = ", ".join(names[:REACTION_NAMES_SHOWN])
-    return f"{shown} and {extra} other{'s' if extra > 1 else ''}" if extra > 0 else shown
-
-
-def reaction_lines(turn: Dict[str, Any], tags: Dict[str, int]) -> List[str]:
-    """A reaction turn's lines, each naming its target by its `#n` in `tags`. A target `tags`
-    does not hold -- out of view, muted, folded, gone -- drops its line: never quoted."""
-    return [f"{reactors(names)} reacted {emoji} to #{tags[tid]}"
-            for tid, emoji, names, *_ in turn.get("reactions") or () if tid in tags]
-
-
-def _written_after(turn: Dict[str, Any], at: Optional[datetime.datetime]) -> bool:
-    """Whether `turn` was written after `at`; never when either moment is unknown."""
-    posted = turn_posted_at(turn) if at else None
-    return bool(posted and posted > at)
-
-
-def round_reserve(earlier: List[Dict[str, Any]], speaker_pid: str) -> int:
-    """How many of `earlier`'s trailing turns the round that wrote the next turn had in it:
-    a regeneration's `reserved_tail`, so it sees what the live round exempted from STM.
-
-    The log does not record rounds, so this reads one off it. A round's replies are
-    consecutive and one per seat, after whatever triggered it -- user messages, a
-    director's note. Walking back, a repeat speaker (the regenerating profile included),
-    or a reply above a trigger, belongs to an earlier round. It reserved everything since
-    the last user message, so a scene run on 🍿 -- or a log with no user turn at all --
-    was regenerated with its whole history and no STM.
-    """
-    speakers = {speaker_pid}
-    start = len(earlier)
-    triggered = False
-    for index in range(len(earlier) - 1, -1, -1):
-        turn = earlier[index]
-        if turn.get("type"):
-            continue  # whispers and synopses: not the round's; the builder decides who sees them
-        if turn.get("is_user") is True or turn.get("speaker_pid") == "SYSTEM":
-            triggered = True
-        elif triggered or turn.get("speaker_pid") in speakers:
-            break
-        else:
-            speakers.add(turn.get("speaker_pid"))
-        start = index
-    return len(earlier) - start
-
-
-def rotated_cast(session: Dict[str, Any]) -> List[Dict[str, Any]]:
+def rotated_cast(session: Session) -> List[Dict[str, Any]]:
     """The cast from the seat after the last speaker: a sequential round's order before
     its roll, and what the turn-order dashboards show for the next round. The cast as
     seated while nobody has spoken, or the last speaker has left it."""
-    profiles = session.get('profiles') or []
-    last_key = session.get('last_speaker_key')
+    profiles = session.profiles or []
+    last_key = session.runtime.last_speaker_key
     last = next((n for n, p in enumerate(profiles)
                  if (p['owner_id'], p['profile_name']) == last_key), None)
     return profiles if last is None else profiles[last + 1:] + profiles[:last + 1]
 
 
-#: A stored turn's identity, `<Name> [ID: x]`, as its header shows it to the model.
 def director_enabled(proactivity: Optional[Dict[str, Any]]) -> bool:
     """Whether the AI Director writes a note for a proactive round.
 
@@ -421,142 +325,13 @@ def director_model_config(proactivity: Optional[Dict[str, Any]]) -> Dict[str, An
             "director_fallback_model": pro.get("director_fallback_model") or None}
 
 
-def _wrap_private(content: str, tag: str) -> str:
-    """A whisper or private reply with `tag` around its words, inside the speaker's own
-    tags. Split at the first newline instead, `</Name>` stayed in the body and closed
-    ahead of `</tag>`, so the model read (and could echo) crossed tags."""
-    header, body, close = split_turn(content) or ("", content, "\n")
-    return f"{header}<{tag}>\n{body.strip()}\n</{tag}>{close}"
-
-
-_TURN_IDENTITY = re.compile(r'<([^>\r\n]+)> \[ID: ([^\]\r\n]+)\]')
-
-
-def turn_lookup(unified_log: List[Dict[str, Any]]) -> Callable[[str], Optional[Dict[str, Any]]]:
-    """`turn_id` -> turn, indexed on first use: most prompts hold no reply to an older turn."""
-    index = None
-
-    def find(turn_id: str) -> Optional[Dict[str, Any]]:
-        nonlocal index
-        if index is None:
-            index = {t["turn_id"]: t for t in unified_log if t.get("turn_id")}
-        return index.get(turn_id)
-    return find
-
-
-def reply_quote(text: str) -> str:
-    """The start of what a reply points at, on one line and cut at a word."""
-    text = " ".join(text.split())
-    if len(text) <= REPLY_QUOTE_CHARS:
-        return text
-    cut = text.rfind(" ", 0, REPLY_QUOTE_CHARS)
-    return text[:cut if cut > 0 else REPLY_QUOTE_CHARS] + "…"
-
-
-def has_header(content: str) -> bool:
-    """Whether a turn opens on the speaker header `with_reply` tags. The one test for both
-    sides of a number: a turn numbered without a header to show it on -- a SYSTEM note --
-    shifted every number after it, and a reply naming it pointed at nothing. Asked of
-    every turn in the log per prompt, so it copies nothing: `partition` copied each body."""
-    end = content.find("\n")
-    return end > 0 and content.endswith(":", 0, end)
-
-
-def turn_numbers(unified_log: List[Dict[str, Any]]) -> Dict[str, int]:
-    """Every public turn's `#n`, counted from the log's start -- why, in
-    `_build_history_for_participant`. Typed turns take none."""
-    numbered = (t for t in unified_log if not t.get("type") and t.get("turn_id")
-                and has_header(t.get("content") or ""))
-    return {t["turn_id"]: n for n, t in enumerate(numbered, 1)}
-
-
-def reply_tags(turns: List[Dict[str, Any]]) -> Dict[str, int]:
-    """`turn_id` -> `n` for the turns a later turn in `turns` replies to, numbered in the
-    order they appear. `turns` is what one prompt shows, oldest first.
-
-    For that prompt only, never stored: the tag is `[#n]` on the replied-to turn's header
-    and `#n` in the reply, which names the turn exactly where a name and a time to the
-    second can still match two -- and costs a few tokens where repeating the header, id
-    and date cost thirty. A turn nothing in view replies to carries no tag.
-
-    For the one-off prompts, compaction and memory capture. A session prompt numbers every
-    turn from the log's start instead (`_build_history_for_participant`), so a reply
-    rewrites nothing cached.
-    """
-    seen: Set[str] = set()
-    targets: Set[str] = set()
-    for turn in turns:
-        target = (turn.get("reply_to") or {}).get("turn_id")
-        if target in seen:
-            targets.add(target)
-        if turn.get("turn_id"):
-            seen.add(turn["turn_id"])
-    ordered = [turn["turn_id"] for turn in turns
-               if turn.get("turn_id") in targets and has_header(turn.get("content") or "")]
-    return {turn_id: n for n, turn_id in enumerate(ordered, 1)}
-
-
-def render_reply(reply: Dict[str, Any], clock, tags: Dict[str, int], find) -> str:
-    """A turn's `reply_to` as its reader sees it.
-
-    A replied-to turn in view is named by its tag, and not quoted:
-    the model is already reading it. Out of view -- folded, or older than the window --
-    it is quoted, with who said it and when on the reader's clock. A turn since deleted
-    or muted is not quoted from a snapshot, because it is read from the log each time:
-    the reply stops carrying what was withdrawn.
-    """
-    if reply.get("missing"):
-        return REPLY_UNAVAILABLE
-    files = list(reply.get("files") or ())
-    turn_id = reply.get("turn_id")
-    quote = None
-    if turn_id:
-        target = find(turn_id)
-        if target is None or target.get("is_hidden"):
-            return REPLY_UNAVAILABLE
-        content = target.get("content") or ""
-        match = _TURN_IDENTITY.match(content)
-        if turn_id in tags:
-            name = match.group(1) if match else "Unknown"
-            return (f"<reply_context to='{name} #{tags[turn_id]}'>\n"
-                    f"{chr(10).join(files) or REPLY_IN_VIEW}\n</reply_context>")
-        speaker = f"{match.group(1)} [ID: {match.group(2)}]" if match else "Unknown"
-        moment = turn_posted_at(target)
-        quote = reply_quote(PATTERN_SPEAKER_CLOSE.sub("", content.partition("\n")[2]))
-    else:
-        speaker = reply.get("speaker") or "Unknown"
-        try:
-            moment = datetime.datetime.fromisoformat(reply["at"])
-        except (KeyError, TypeError, ValueError):
-            moment = None
-        quote = reply.get("quote")
-    to = f"{speaker} [{moment.astimezone(clock).strftime(TURN_TIME_FORMAT)}]" if moment else speaker
-    lines = [f for f in files if not quote or f not in quote] + ([quote] if quote else [])
-    return f"<reply_context to='{to}'>\n{chr(10).join(lines)}\n</reply_context>"
-
-
-def with_reply(content: str, turn: Dict[str, Any], clock, tags: Dict[str, int], find) -> str:
-    """`content` as one prompt shows it: its header tagged if `tags` numbers it, and the
-    reply it makes, if any, inside its own block under the header."""
-    header, sep, rest = content.partition("\n")
-    if not sep:
-        return content
-    tag = tags.get(turn.get("turn_id"))
-    if tag and header.endswith(":"):
-        header = f"{header[:-1]} [#{tag}]:"
-    reply = turn.get("reply_to")
-    if reply:
-        header = f"{header}\n{render_reply(reply, clock, tags, find)}"
-    return f"{header}\n{rest}"
-
-
 class SessionManager:
     """Owns chat session state: history hydration/dehydration to disk, multi-profile
-    channel memory tracking, and the inactive-session eviction sweep.
+    channel memory tracking, the inactive-session eviction sweep and proactivity clocks.
+    What a reader is shown of a log is `session_history`'s.
 
-    Holds a back-reference to the parent cog for state/logic not yet migrated
-    (bot, manager_queue, in-memory caches, and profile/server-index lookups),
-    per the transitional Dependency Injection pattern in CLAUDE.md.
+    The shared state it works on (bot, manager_queue, the session caches, profile and
+    server-index lookups) is the cog's: `MimicCog` owns shared state, managers persisted.
     """
 
     def __init__(self, cog):
@@ -588,9 +363,9 @@ class SessionManager:
         if channel is not None and getattr(channel, "guild", None):
             home = str(channel.guild.id)
         else:
-            home = (session or {}).get("_home") or self._blueprint_homes().get(str(channel_id))
+            home = (session.home if session else None) or self._blueprint_homes().get(str(channel_id))
         if home and session is not None:
-            session["_home"] = home
+            session.home = home
         return home
 
     def _get_session_path(self, session_key: Any, session_type: str) -> Optional[pathlib.Path]:
@@ -633,8 +408,8 @@ class SessionManager:
     def _atomic_write(path: pathlib.Path, blob: bytes) -> None:
         _atomic_write(str(path), blob)
 
-    def _get_live_session(self, session_key: Any, session_type: str) -> Optional[Dict]:
-        """The in-memory session dict a save/flush refers to, or None if it is gone."""
+    def _get_live_session(self, session_key: Any, session_type: str) -> Optional[Union[Session, GlobalChatSession]]:
+        """The in-memory session a save/flush refers to, or None if it is gone."""
         if session_type == 'global_chat':
             return self.cog.global_chat_sessions.get(session_key)
         channel_id, _, _ = session_key
@@ -644,7 +419,7 @@ class SessionManager:
         """Record how much of unified_log the cold segment now holds.
 
         The tail flush is only correct while `cold file == unified_log[:_log_cold_len]`.
-        Every caller that saves a channel session passes session['unified_log'] itself,
+        Every caller that saves a channel session passes session.unified_log itself,
         so identity is a reliable test that the invariant holds; anything else resets the
         counter to 0, which costs one full flush rather than writing a tail that does not
         line up with its cold segment.
@@ -654,9 +429,9 @@ class SessionManager:
         session = self._get_live_session(session_key, session_type)
         if session is None:
             return
-        session['_log_cold_len'] = length if session.get('unified_log') is saved_log else 0
+        session.log_cold_len = length if session.unified_log is saved_log else 0
 
-    async def _save_session_tail_to_disk(self, session_key: Any, session_type: str, session: Dict) -> bool:
+    async def _save_session_tail_to_disk(self, session_key: Any, session_type: str, session: Session) -> bool:
         """Persist only the turns appended since the last full flush.
 
         A channel session's log is append-mostly, but every writer used to rewrite the
@@ -669,11 +444,8 @@ class SessionManager:
         cannot be trusted), meaning the caller should fall back to a full flush -- which
         re-seals everything into the cold segment and starts a fresh tail.
         """
-        unified_log = session.get('unified_log')
-        if unified_log is None:
-            return True
-
-        cold_len = session.get('_log_cold_len', 0)
+        unified_log = session.unified_log
+        cold_len = session.log_cold_len
         if not isinstance(cold_len, int) or cold_len <= 0 or cold_len > len(unified_log):
             return False
 
@@ -683,14 +455,11 @@ class SessionManager:
         if not tail:
             return True
 
+        # Resolved through `_session_server`, so an archived thread -- out of discord.py's
+        # cache -- is still written. A `get_channel` test here reported success unwritten.
         hot_path = self._get_session_hot_path(session_key, session_type)
         if hot_path is None:
             return False
-
-        channel_id, _, _ = session_key
-        channel = self.cog.bot.get_channel(channel_id)
-        if not channel or not getattr(channel, 'guild', None):
-            return True
 
         payload = {"cold_len": cold_len, "turns": tail}
         try:
@@ -699,44 +468,27 @@ class SessionManager:
             )
         except Exception as e:
             print(f"Error saving session tail for key {session_key}: {e}")
+            traceback.print_exc()
             return False
         return True
 
-    async def _save_session_to_disk(self, session_key: Any, session_type: str, session_data: Union[List[Dict], Dict]):
+    async def _save_session_to_disk(self, session_key: Any, session_type: str,
+                                   session_data: Union[List[Dict], GlobalChatSession]):
         if not session_data:
             await self._delete_session_from_disk(session_key, session_type)
             return
 
-        if session_type != 'global_chat':
-            channel_id, _, _ = session_key
-            channel = self.cog.bot.get_channel(channel_id)
-            if not channel or not getattr(channel, 'guild', None):
-                return
+        # The server it is filed under, not the cached channel: an archived thread drops
+        # out of discord.py's cache, and skipping it here let eviction drop unwritten turns.
+        if session_type != 'global_chat' and not self._session_server(session_key[0]):
+            return
 
         data_to_save = session_data
-
         if session_type == 'global_chat':
-            if isinstance(session_data, dict):
-                if 'unified_log' in session_data:
-                    if not session_data['unified_log']:
-                        await self._delete_session_from_disk(session_key, session_type)
-                        return
-                    data_to_save = session_data['unified_log']
-                else:
-                    return
-            elif hasattr(session_data, 'history'):
-                 log = []
-                 for content in session_data.history:
-                     parts_text = "".join(p if isinstance(p, str) else p.get('text', '') for p in content.get('parts', []))
-                     log.append({
-                         "turn_id": str(uuid.uuid4()), "role": content.get('role', 'user'), "content": parts_text,
-                         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
-                     })
-                 data_to_save = log
-
-        if hasattr(data_to_save, 'history') and not data_to_save.history:
-             await self._delete_session_from_disk(session_key, session_type)
-             return
+            if not session_data.unified_log:
+                await self._delete_session_from_disk(session_key, session_type)
+                return
+            data_to_save = session_data.unified_log
 
         try:
             path = self._get_session_path(session_key, session_type)
@@ -744,7 +496,7 @@ class SessionManager:
                 print(f"Session save skipped: {session_key} resolves to no profile.")
                 return
             hot_path = self._get_session_hot_path(session_key, session_type)
-            data_copy = list(data_to_save) if isinstance(data_to_save, list) else data_to_save.copy()
+            data_copy = list(data_to_save)
 
             def _thread_save():
                 self._atomic_write(path, self._encode_session_bytes(data_copy))
@@ -764,6 +516,11 @@ class SessionManager:
             self.cog.dirty_sessions.pop(session_key, None)
         except Exception as e:
             print(f"Error saving session for key {session_key}: {e}")
+            traceback.print_exc()
+            # The caller popped the flag before calling: put it back, whole-log, so the
+            # periodic flush retries and eviction keeps the log rather than dropping it.
+            # Not `mark_session_dirty`, which would restart the Director's quiet clock.
+            self.cog.dirty_sessions[session_key] = (session_type, True)
 
     def _decode_session_file(self, path: pathlib.Path) -> Any:
         """Read one session file. Runs inside asyncio.to_thread."""
@@ -802,11 +559,11 @@ class SessionManager:
             return cold, len(cold)
         return cold[:cold_len] + turns, cold_len
 
-    async def _load_session_from_disk(self, session_key: Any, session_type: str) -> Optional[Union[List[Dict], Dict]]:
+    async def _load_session_from_disk(self, session_key: Any, session_type: str) -> Optional[Union[List[Dict], GlobalChatSession]]:
         data, _ = await self._load_session_segments(session_key, session_type)
         return data
 
-    async def _load_session_segments(self, session_key: Any, session_type: str) -> Tuple[Optional[Union[List[Dict], Dict]], int]:
+    async def _load_session_segments(self, session_key: Any, session_type: str) -> Tuple[Optional[Union[List[Dict], GlobalChatSession]], int]:
         """_load_session_from_disk, plus how much of the returned log is already sealed.
 
         Only _ensure_session_hydrated needs the second value, and only when it actually
@@ -853,12 +610,12 @@ class SessionManager:
                         }
                         unified_log.append(intern_turn(log_item))
 
-                    return {'unified_log': unified_log}, 0
+                    return GlobalChatSession(unified_log=unified_log), 0
 
                 elif data and isinstance(data, list) and 'turn_id' in data[0]:
                     for item in data:
                         intern_turn(item)
-                    return {'unified_log': data}, 0
+                    return GlobalChatSession(unified_log=data), 0
 
                 return None, 0
 
@@ -878,6 +635,7 @@ class SessionManager:
             await self._delete_session_from_disk(session_key, session_type)
         except Exception as e:
             print(f"Error loading session for key {session_key}: {e}")
+            traceback.print_exc()
         return None, 0
 
     async def _delete_session_from_disk(self, session_key: Any, session_type: str):
@@ -922,7 +680,7 @@ class SessionManager:
         if not session:
             return False
 
-        for participant in session.get("profiles", []):
+        for participant in session.profiles:
             if participant.get("method") == "child_bot":
                 bot_id = participant.get("bot_id")
                 if bot_id:
@@ -935,11 +693,11 @@ class SessionManager:
                         "payload": {"action": "stop_typing", "channel_id": channel_id}
                     })
 
-        session_type = session.get("type", "multi")
+        session_type = session.config.type
         await self._delete_session_from_disk((channel_id, None, None), session_type)
 
-        if session.get('worker_task'):
-            self._safe_cancel_task(session['worker_task'])
+        if session.runtime.worker_task:
+            self._safe_cancel_task(session.runtime.worker_task)
 
         self.cog.session_last_accessed.pop(channel_id, None)
         return True
@@ -1046,12 +804,12 @@ class SessionManager:
 
         # Dehydrated between the mark and now: eviction already wrote the log out and
         # dropped it, so there is nothing left to persist.
-        if not session.get("is_hydrated") or session.get("unified_log") is None:
+        if not session.is_hydrated:
             return
 
         if not structural and await self._save_session_tail_to_disk(session_key, session_type, session):
             return
-        await self._save_session_to_disk(session_key, session_type, session["unified_log"])
+        await self._save_session_to_disk(session_key, session_type, session.unified_log)
 
     async def flush_all_dirty(self) -> None:
         """Drain the dirty set. Used by the periodic task and by shutdown."""
@@ -1060,6 +818,7 @@ class SessionManager:
                 await self.flush_session(session_key, session_type, structural=structural)
             except Exception as e:
                 print(f"Error flushing session {session_key}: {e}")
+                traceback.print_exc()
                 self.cog.dirty_sessions.pop(session_key, None)
 
     @tasks.loop(seconds=SESSION_FLUSH_INTERVAL_SECONDS)
@@ -1128,7 +887,7 @@ class SessionManager:
         """
         session = self.cog.multi_profile_channels.get(channel_id)
         if session:
-            return session.get("cast_policy") or DEFAULT_CAST_POLICY
+            return session.config.cast_policy or DEFAULT_CAST_POLICY
 
         try:
             server_index = self.cog.server_manager._get_server_index(str(guild_id))
@@ -1295,6 +1054,7 @@ class SessionManager:
                         uncached.append(channel_id)
                 except Exception as e:
                     print(f"Unexpected error reloading multi-profile sessions for server {server_id_str}, channel {ch_id_str}: {e}")
+                    traceback.print_exc()
 
         # Ahead of the save below: memory now holds every blueprint, so a save is safe.
         self.cog.sessions_loaded = True
@@ -1357,12 +1117,12 @@ class SessionManager:
                         homes.setdefault(ch_id_str, server_id_str)
         return homes
 
-    def _blueprint(self, session_data: Dict) -> Dict[str, Any]:
+    def _blueprint(self, session_data: Session) -> Dict[str, Any]:
         """What a session saves of itself: its settings and its cast. Read back by
-        `blueprint_settings`. A copy, sharing nothing with the live session: the cached
+        `SessionConfig.from_blueprint`. A copy, sharing nothing with the live session: the cached
         server index holds it, and a shared dict edited in place would match itself."""
         profiles_to_save = []
-        for p in session_data.get("profiles", []):
+        for p in session_data.profiles:
             # The stamped PID wins. Re-resolving from the name would overwrite a
             # good PID with a name-shaped one during the window where a rename
             # has landed in the index but not yet in this cast entry.
@@ -1392,28 +1152,9 @@ class SessionManager:
                     entry["skip_reaction"] = list(p["skip_reaction"])
             profiles_to_save.append(entry)
 
-        return json.loads(json.dumps({
-            "owner_id": session_data.get("owner_id"),
-            "profiles": profiles_to_save,
-            "session_prompt": session_data.get("session_prompt"),
-            "session_mode": session_data.get("session_mode", "sequential"),
-            "type": "multi",
-            "proactivity": session_data.get("proactivity", {}),
-            "compaction": session_data.get("compaction", {}),
-            "critic": session_data.get("critic", {}),
-            "cast_policy": session_data.get("cast_policy", DEFAULT_CAST_POLICY),
-            "started": bool(session_data.get("started", True)),
-            "audio_mode": session_data.get("audio_mode", "off"),
-            "max_responses": session_data.get("max_responses", 10),
-            "settle": session_data.get("settle", {}),
-            "name_wakewords": bool(session_data.get("name_wakewords", True)),
-            "server_context": bool(session_data.get("server_context", True)),
-            "animated_images": session_data.get("animated_images"),
-            "content_policy": bool(session_data.get("content_policy", True)),
-            "features": session_data.get("features", {}),
-        }))
+        return json.loads(json.dumps({**session_data.config.to_blueprint(), "profiles": profiles_to_save}))
 
-    def branch_of(self, session: Dict, through: int) -> Tuple[Dict[str, Any], List[Dict]]:
+    def branch_of(self, session: Session, through: int) -> Tuple[Dict[str, Any], List[Dict]]:
         """A branch of `session` at `unified_log[through]`: the blueprint and log it starts
         from. Taken without an await, so the round still writing the original can't move
         the cut. `open_branch` starts it.
@@ -1423,7 +1164,7 @@ class SessionManager:
         sessions memorise whatever came between it and the cut. A ❌ skip stays behind:
         its reaction is on a message the branch doesn't have, so nothing there could undo it.
         """
-        log = branch_log(session.get("unified_log") or [], through)
+        log = branch_log(session.unified_log or [], through)
         blueprint = self._blueprint(session)
         blueprint["started"] = True
         cut = log[-1]
@@ -1441,7 +1182,7 @@ class SessionManager:
 
     async def open_branch(self, channel_id: int, blueprint: Dict[str, Any], log: List[Dict]) -> None:
         """Starts `branch_of`'s session in `channel_id`, a channel the bot has cached --
-        `_save_session_to_disk` skips one it hasn't.
+        with no blueprint filed yet, `_save_session_to_disk` cannot place one it hasn't.
 
         Live, log and all, before anything is written: Discord's own Create Thread posts
         its first message straight after the thread, and a session not there yet lets it
@@ -1449,7 +1190,7 @@ class SessionManager:
         between leaves a log nothing restores, never a branch restored with no past.
         """
         session = session_from_blueprint(blueprint, blueprint["profiles"])
-        session.update(unified_log=log, is_hydrated=True)
+        session.unified_log, session.is_hydrated = log, True
         self._recompute_pending_whispers(session, force=True)
         self.cog.multi_profile_channels[channel_id] = session
         self._mark_session_accessed(channel_id)
@@ -1469,7 +1210,7 @@ class SessionManager:
                 # A shell opened by `/session config` and abandoned before anyone was
                 # seated is not a session, and writing it would put a blueprint in
                 # every server index for every channel the editor was ever opened in.
-                if not session_data.get("profiles") and not session_data.get("started"):
+                if not session_data.profiles and not session_data.config.started:
                     continue
 
                 # Not cached -- an archived thread, or a guild in an outage -- it stays
@@ -1689,10 +1430,10 @@ class SessionManager:
             await interaction_for_feedback.followup.send(embed=embed, ephemeral=True)
         return True
 
-    async def _drop_missing_seats(self, channel_id: int, session: Dict) -> bool:
+    async def _drop_missing_seats(self, channel_id: int, session: Session) -> bool:
         """Takes every seat whose profile no longer exists out of the cast, telling a child
         bot it has left. True if any went: the caller saves."""
-        seats = session.get("profiles") or []
+        seats = session.profiles or []
         kept = []
         for p in seats:
             # By PID where the seat has one: by name, a profile deleted and another
@@ -1713,7 +1454,7 @@ class SessionManager:
             return False
         # An emptied cast stays a session: /suspend ends one. This used to delete the
         # channel's whole log when its last character was deleted.
-        session["profiles"] = kept
+        session.profiles = kept
         return True
 
     async def drop_missing_seats(self, owner_ids) -> None:
@@ -1723,12 +1464,12 @@ class SessionManager:
         owners = {int(o) for o in owner_ids}
         changed = False
         for channel_id, session in list(self.cog.multi_profile_channels.items()):
-            if any(int(p["owner_id"]) in owners for p in session.get("profiles") or ()):
+            if any(int(p["owner_id"]) in owners for p in session.profiles or ()):
                 changed = await self._drop_missing_seats(channel_id, session) or changed
         if changed:
             self._save_multi_profile_sessions()
 
-    async def _ensure_session_hydrated(self, channel_id: int, session_type: str) -> Optional[Dict]:
+    async def _ensure_session_hydrated(self, channel_id: int, session_type: str) -> Optional[Session]:
         """Checks if a session is in memory and hydrated. If not, loads it from disk."""
         session = self.cog.multi_profile_channels.get(channel_id)
 
@@ -1736,7 +1477,7 @@ class SessionManager:
         if session and await self._drop_missing_seats(channel_id, session):
             self._save_multi_profile_sessions()
 
-        if session and session.get("is_hydrated"):
+        if session and session.is_hydrated:
             return session
 
         # Resolve Guild ID for pathing
@@ -1751,7 +1492,7 @@ class SessionManager:
 
         if not guild_id_str: return None
 
-        if not session or not session.get("profiles"):
+        if not session or not session.profiles:
             server_index = self.cog.server_manager._get_server_index(guild_id_str)
             active_sessions = server_index.get("active_sessions", {})
             if isinstance(active_sessions, dict):
@@ -1772,9 +1513,9 @@ class SessionManager:
                     else:
                         # Update the existing dehydrated shell with index data. `started`
                         # stays as the shell has it: only a new session reads it.
-                        settings = blueprint_settings(session_config)
-                        del settings["started"]
-                        session.update(settings, profiles=profiles)
+                        config = SessionConfig.from_blueprint(session_config)
+                        config.started = session.config.started
+                        session.config, session.profiles = config, profiles
 
         if not session: return None
 
@@ -1783,21 +1524,21 @@ class SessionManager:
         disk_log, disk_cold_len = await self._load_session_segments(dummy_session_key, session_type)
         disk_log = disk_log or []
 
-        current_mem_log = session.get("unified_log", [])
+        current_mem_log = session.unified_log
         if not disk_log and current_mem_log:
-            session["unified_log"] = current_mem_log
+            session.unified_log = current_mem_log
             await self._save_session_to_disk(dummy_session_key, session_type, current_mem_log)
             unified_log = current_mem_log
         elif current_mem_log and len(current_mem_log) >= len(disk_log):
             unified_log = current_mem_log
             # The in-memory log won, so the segment boundary just read off disk does not
             # describe it. Zero forces the next flush to be a full one, which re-seals.
-            session["_log_cold_len"] = 0
+            session.log_cold_len = 0
         else:
             unified_log = disk_log
-            session["_log_cold_len"] = disk_cold_len
+            session.log_cold_len = disk_cold_len
 
-        session["unified_log"] = unified_log
+        session.unified_log = unified_log
 
         # 3. Synchronise Memory for all current participants
         self._recompute_pending_whispers(session, force=True)
@@ -1806,13 +1547,13 @@ class SessionManager:
         # the scan reads every borrow the owner has, and ran on the loop on every message.
         # A live session needs no re-scan -- a deleted source cascades to its borrows -- and
         # the seat check above, on every call, drops a seat this clears.
-        for owner_id in {p["owner_id"] for p in session.get("profiles") or ()}:
+        for owner_id in {p["owner_id"] for p in session.profiles or ()}:
             await asyncio.to_thread(self.cog.sharing._validate_and_clean_borrowed_profiles, owner_id)
 
-        session["is_hydrated"] = True
+        session.is_hydrated = True
         return session
 
-    def _recompute_pending_whispers(self, session: Dict, force: bool = False) -> None:
+    def _recompute_pending_whispers(self, session: Session, force: bool = False) -> None:
         """Re-derives session['pending_whispers'] from unified_log, in place.
 
         This is the *only* state a session rebuild derives. Everything else in
@@ -1838,23 +1579,23 @@ class SessionManager:
         next rebuild. Hydration passes force=True -- it is establishing initial
         state, and at that point nothing has been popped.
         """
-        if not force and (session.get('is_running') or session.get('is_regenerating')):
+        if not force and (session.runtime.is_running or session.runtime.is_regenerating):
             return
 
-        unified_log = session.get("unified_log", [])
+        unified_log = session.unified_log
         pending_map = {}
 
-        for p_data in session.get("profiles", []):
+        for p_data in session.profiles:
             p_key = (p_data['owner_id'], p_data['profile_name'])
             bot_pid = self.cog.profile_manager._get_pid_from_name_any(p_data['owner_id'], p_data['profile_name'])
 
-            pending = self._get_pending_whispers_for_participant(unified_log, bot_pid)
+            pending = pending_whispers_for_participant(unified_log, bot_pid)
             if pending:
                 pending_map[p_key] = pending
 
-        session["pending_whispers"] = pending_map
+        session.pending_whispers = pending_map
 
-    async def _wait_for_session_flags(self, session: Dict, flags: Tuple[str, ...], timeout: float) -> bool:
+    async def _wait_for_session_flags(self, session: Session, flags: Tuple[str, ...], timeout: float) -> bool:
         """Spin until none of `flags` is set on the session. True if it cleared, False on timeout.
 
         Bounded on purpose. Every one of these flags is cleared in a finally, but a worker
@@ -1868,14 +1609,14 @@ class SessionManager:
         without yielding, so check-then-set is atomic only for as long as that holds.
         """
         deadline = time.monotonic() + timeout
-        while any(session.get(flag) for flag in flags):
+        while any(getattr(session.runtime, flag) for flag in flags):
             if time.monotonic() > deadline:
                 return False
             await asyncio.sleep(0.5)
         return True
 
     @contextlib.asynccontextmanager
-    async def regeneration_turn(self, session: Dict, timeout: float):
+    async def regeneration_turn(self, session: Session, timeout: float):
         """Wait for this 🔄's turn at the channel, in the order the presses arrived.
 
         Yields True once every earlier regeneration has finished and the channel is idle,
@@ -1889,12 +1630,14 @@ class SessionManager:
         holding the lock. The body inherits `_wait_for_session_flags`' contract: claim
         the channel before the first await.
         """
-        line = session.setdefault('regen_line', collections.deque())
+        if session.runtime.regen_line is None:
+            session.runtime.regen_line = collections.deque()
+        line = session.runtime.regen_line
         ticket = object()
         line.append(ticket)
         try:
             deadline = time.monotonic() + timeout
-            while line[0] is not ticket or any(session.get(flag) for flag in SESSION_BUSY_FLAGS):
+            while line[0] is not ticket or session.runtime.busy():
                 if time.monotonic() > deadline:
                     yield False
                     return
@@ -1920,7 +1663,7 @@ class SessionManager:
         # edit or delete in the channel, a reaction) never mark access: such a session
         # sat hydrated until restart. Queue any hydrated session the heap has never seen.
         for key, session in self.cog.multi_profile_channels.items():
-            if session.get("is_hydrated") and key not in self.cog.session_last_accessed:
+            if session.is_hydrated and key not in self.cog.session_last_accessed:
                 self._mark_session_accessed(key)
 
         keys_to_evict = set()
@@ -1940,8 +1683,8 @@ class SessionManager:
                     # reference to this session dict and reads its unified_log the moment it
                     # claims the channel, and dehydrating underneath it would have the
                     # profile answer with no history at all.
-                    if session and (any(session.get(flag) for flag in SESSION_BUSY_FLAGS)
-                                    or session.get('whisper_waiting')):
+                    if session and (session.runtime.busy()
+                                    or session.runtime.whisper_waiting):
                         deferred.append((ts, key))
                         continue
                     # Quiet and still in memory: the cheapest moment to fold it. Evicted
@@ -1958,42 +1701,29 @@ class SessionManager:
             # Handle multi-profile sessions (key is channel_id int)
             if isinstance(key, int):
                 session_to_evict = self.cog.multi_profile_channels.get(key)
-                if session_to_evict and session_to_evict.get("is_hydrated"):
-                    session_type = session_to_evict.get("type", "multi")
-                    unified_log = session_to_evict.get("unified_log")
-
-                    if unified_log is not None:
-                        dummy_session_key = (key, None, None)
-                        # Full flush, not a tail one: the log is about to leave memory,
-                        # so the cold segment has to be complete on its own.
-                        self.cog.dirty_sessions.pop(dummy_session_key, None)
-                        await self._save_session_to_disk(dummy_session_key, session_type, unified_log)
+                if session_to_evict and session_to_evict.is_hydrated:
+                    dummy_session_key = (key, None, None)
+                    # Full flush, not a tail one: the log is about to leave memory,
+                    # so the cold segment has to be complete on its own.
+                    self.cog.dirty_sessions.pop(dummy_session_key, None)
+                    await self._save_session_to_disk(
+                        dummy_session_key, session_to_evict.config.type, session_to_evict.unified_log)
+                    # Dirty again: the save failed (it re-marks) or a turn landed while
+                    # it ran. Dropping the log now loses those turns; look next pass.
+                    if dummy_session_key in self.cog.dirty_sessions:
+                        self._mark_session_accessed(key)
+                        continue
 
                     # Use safe cancel to prevent "Task destroyed but pending"
-                    if session_to_evict.get('worker_task'):
-                        self._safe_cancel_task(session_to_evict['worker_task'])
-                        session_to_evict['worker_task'] = None
+                    if session_to_evict.runtime.worker_task:
+                        self._safe_cancel_task(session_to_evict.runtime.worker_task)
+                        session_to_evict.runtime.worker_task = None
 
-                    # Aggressively dehydrate the session to release memory.
-                    session_to_evict['is_hydrated'] = False
-
-                    # Clear the large data structures from the in-memory dictionary.
-                    if 'unified_log' in session_to_evict:
-                        del session_to_evict['unified_log']
-                    # Meaningless without the log it indexes, and stale if the session
-                    # rehydrates from a file another process has since rewritten.
-                    session_to_evict.pop('_log_cold_len', None)
-                    # Both are re-derived on the next hydration (pending_whispers from
-                    # the log, cancellations only matter for a queued trigger), and
-                    # dropping the cancellation set is what bounds it for a session
-                    # that is abandoned before its worker next drains the queue.
-                    session_to_evict.pop('cancelled_reaction_triggers', None)
-                    session_to_evict.pop('deleted_unlogged_messages', None)
-                    session_to_evict.pop('pending_whispers', None)
+                    session_to_evict.dehydrate()
 
                     # A draft nobody was seated in goes entirely. A started empty cast is a
                     # session: popped, /suspend finds nothing and the next save erases it.
-                    if not session_to_evict.get("profiles") and not self.is_started(session_to_evict):
+                    if not session_to_evict.profiles and not self.is_started(session_to_evict):
                         self.cog.multi_profile_channels.pop(key, None)
 
             # Handle global chat sessions (key is a tuple)
@@ -2002,13 +1732,16 @@ class SessionManager:
                 if session_to_save:
                     self.cog.dirty_sessions.pop(key, None)
                     await self._save_session_to_disk(key, 'global_chat', session_to_save)
+                    if key in self.cog.dirty_sessions:
+                        self._mark_session_accessed(key)
+                        continue
 
                 self.cog.global_chat_sessions.pop(key, None)
 
             # Remove from tracking dict after processing
             self.cog.session_last_accessed.pop(key, None)
 
-    def arm_proactivity(self, channel_id: int, session: Optional[Dict] = None) -> None:
+    def arm_proactivity(self, channel_id: int, session: Optional[Session] = None) -> None:
         """Starts this channel's proactivity clock over: one roll of its chance once
         `cooldown` seconds pass with nothing logged, and another every `cooldown` after.
 
@@ -2024,7 +1757,7 @@ class SessionManager:
             handle.cancel()
         if session is None:
             session = self.cog.multi_profile_channels.get(channel_id)
-        pro = (session or {}).get("proactivity") or {}
+        pro = session.config.proactivity if session else {}
         waiting = follow_ups.enabled(session) and pro.get("follow_up_at")
         if session is None or not (pro.get("enabled") or waiting) or not self.is_started(session):
             return
@@ -2045,7 +1778,7 @@ class SessionManager:
         # A round in progress is the opposite of quiet. Queued now, it would be dropped at
         # the next handoff, or run straight after the round with no quiet at all; the
         # round's own replies re-arm the clock, so it comes a cooldown after them instead.
-        if session.get('is_running'):
+        if session.runtime.is_running:
             return
         # A live game means the channel is anything but silent, and with the cast seated
         # the round it queues would find nobody to speak -- so it would spend a director
@@ -2055,14 +1788,14 @@ class SessionManager:
             return
         # A follow-up past due skips the chance: the character meant to come back then.
         # Read off the hint, since the log may not be in memory; the worker checks the log.
-        pro = session["proactivity"]
+        pro = session.config.proactivity
         follow_up = follow_ups.enabled(session) and 0 < (pro.get("follow_up_at") or 0) <= time.time()
         if not follow_up and (not pro.get("enabled") or random.random() >= pro.get("chance", 10) / 100.0):
             return
-        session['task_queue'].put_nowait(('proactive_trigger', 'follow_up' if follow_up else None))
-        if not session.get('is_running') and (not session.get('worker_task') or session['worker_task'].done()):
+        session.runtime.task_queue.put_nowait(('proactive_trigger', 'follow_up' if follow_up else None))
+        if not session.runtime.is_running and (not session.runtime.worker_task or session.runtime.worker_task.done()):
             task = self.cog.bot.loop.create_task(self.cog.generation_service._multi_profile_worker(channel_id))
-            session['worker_task'] = task
+            session.runtime.worker_task = task
             self.cog.background_tasks.add(task)
 
     @tasks.loop(seconds=60.0)
@@ -2077,297 +1810,24 @@ class SessionManager:
     async def evict_inactive_sessions_task(self):
         await self._evict_inactive_sessions()
 
-    def _get_pending_whispers_for_participant(self, log_list: List[Dict], bot_pid: str) -> List[Dict]:
-        """Whisper turns aimed at bot_pid that it has not spoken since -- the turns, not
-        their text, so `whisper_recap` can restamp them to the reader's clock.
-
-        Scanned backwards and stopped at the participant's own last ordinary turn: that
-        turn is what clears the list, so nothing before it can contribute. The forward
-        version walked the entire log to build a list it then discarded most of, once
-        per participant -- 0.47 ms per hydration for a six-cast, 1000-turn session,
-        against a handful of turns here.
-        """
-        pending = []
-        for turn in reversed(log_list):
-            if turn.get("is_hidden", False): continue
-            turn_type = turn.get("type")
-            if not turn_type:
-                if turn.get("speaker_pid") == bot_pid:
-                    break
-            elif turn_type == "whisper":
-                if turn.get("target_pid") == bot_pid:
-                    pending.append(turn)
-        pending.reverse()
-        return pending
+    @staticmethod
+    def settle_window(session: Optional[Session]) -> Tuple[float, float, float]:
+        """(quiet gap, maximum wait, typing wait) in seconds, as the round settle reads them."""
+        return SessionManager.settle_values(session.config.settle if session else {})
 
     @staticmethod
-    def settle_window(session: Optional[Dict]) -> Tuple[float, float, float]:
-        """(quiet gap, maximum wait, typing wait) in seconds, as the round settle reads them.
+    def settle_values(settle: Dict[str, Any]) -> Tuple[float, float, float]:
+        """`settle_window` of a stored `settle`, or of one the Settle Window is checking.
 
-        `session['settle']` is sparse: a value the Settle Window never set reads the shipped
-        constant, so changing that constant still reaches every session that left it alone.
+        Sparse: a value the Settle Window never set reads the shipped constant, so changing
+        that constant still reaches every session that left it alone.
         """
-        settle = (session or {}).get("settle") or {}
         return (float(settle.get("quiet", ROUND_SETTLE_SECONDS)),
                 float(settle.get("max", ROUND_SETTLE_MAX_SECONDS)),
                 float(settle.get("typing", ROUND_SETTLE_TYPING_SECONDS)))
 
     @staticmethod
-    def compaction_enabled(session: Optional[Dict]) -> bool:
-        """Whether this session's rolling synopsis is on.
-
-        Absent means off. Sessions created since new ones started with it on are written
-        with an explicit True (`NEW_SESSION_COMPACTION`); every older one stored either an
-        explicit False or nothing at all, and both keep the setting they had. Defaulting
-        this to True would switch the synopsis on for all of them at once.
-        """
-        return bool(((session or {}).get("compaction") or {}).get("enabled", False))
-
-    @staticmethod
-    def get_latest_synopsis(session: Optional[Dict],
-                            at: Optional[datetime.datetime] = None) -> Optional[str]:
-        """The synopsis to send with this session's replies, or None.
-
-        None while the rolling synopsis is off. Turning it off brings the folded turns
-        back into history, and sending the synopsis as well would hand the model the
-        same events twice.
-
-        `at` is a regeneration's moment: a synopsis written since summarises what came
-        after the turn, so the one before it stands (`log_as_of`).
-
-        Read by _construct_system_instructions on every turn, so it walks backwards and
-        stops at the first hit rather than scanning the log.
-        """
-        if not SessionManager.compaction_enabled(session):
-            return None
-        for turn in reversed(session.get("unified_log") or []):
-            if turn.get("type") == "synopsis" and not _written_after(turn, at):
-                return (turn.get("content") or "").strip() or None
-        return None
-
-    @staticmethod
-    def log_as_of(full_log: List[Dict], end: int, at: Optional[datetime.datetime]) -> List[Dict]:
-        """`full_log[:end]` as it read at `at`, for a regeneration: a synopsis written since
-        is dropped and the turns it folded are live again (as copies).
-
-        A fold's synopsis sits just below the last turn it covers, so a folded turn
-        belongs to the first synopsis under it. Read as it is now, a fold landing after
-        the turn hid every turn above it: the regeneration got the synopsis alone, which
-        also told it what came next.
-        """
-        view, late = [], False
-        for index in range(len(full_log) - 1, -1, -1):
-            turn = full_log[index]
-            if turn.get("type") == "synopsis":
-                late = _written_after(turn, at)
-                if late:
-                    continue
-            if index < end:
-                view.append({**turn, "compacted": False} if late and turn.get("compacted") else turn)
-        view.reverse()
-        return view
-
-    @staticmethod
-    def _select_history_window(full_log: List[Dict], window: int, hide_folded: bool,
-                               step: int = 1, *, reader: str) -> List[Dict]:
-        """The trailing slice of `full_log` holding `window` turns that `reader` will
-        actually be shown -- which counts folded turns only while `hide_folded` is off,
-        and a whisper or private response only for the character it belongs to.
-
-        Counting raw turns instead would let muted and compacted turns eat the window:
-        `full_log[-40:]` on a log whose oldest 25 turns were compacted yields 40 turns
-        of which only 35 survive the emit loop -- so compacting a session, which exists
-        to give a profile *more* usable context, silently gave it less. A whisper counted
-        for everyone took two slots from every other character and showed them nothing.
-
-        Walks backwards and stops as soon as the quota is met; only `step` then reads
-        the turns above it.
-
-        `step` rounds the start down to a multiple of itself, counted in untyped turns,
-        so it holds still while the conversation grows that many turns -- see
-        `_build_history_for_participant`. Not in the log's own index: every typed turn
-        (a whisper, a synopsis) moved every character's start towards its next step, a
-        full re-bill, including the characters it shows nothing. Typed turns take no
-        `#n` for the same reason. `tests/test_round_limits.py`.
-        """
-        if window <= 0:
-            return []
-        kept = 0
-        for index in range(len(full_log) - 1, -1, -1):
-            turn = full_log[index]
-            kind = turn.get("type")
-            if (turn.get("is_hidden") or (hide_folded and turn.get("compacted"))
-                    or kind in ("synopsis", "reaction")
-                    or (kind == "whisper" and turn.get("target_pid") != reader)
-                    or (kind == "private_response" and turn.get("speaker_pid") != reader)):
-                continue
-            kept += 1
-            if kept >= window:
-                break
-        else:
-            return list(full_log)
-        # Rounded from the untyped turn at or above the oldest kept, so the start never
-        # passes a whisper that is the oldest turn this reader sees.
-        untyped = [i for i in range(index + 1) if not full_log[i].get("type")] if step > 1 else ()
-        if untyped:
-            n = len(untyped) - 1
-            index = untyped[n - n % step]
-        return full_log[index:]
-
-    @staticmethod
-    def _bound_reserved_tail(full_log: List[Dict], reserved_tail: int) -> int:
-        """`reserved_tail`, cut short once the round's user messages pass either bound.
-
-        The exemption used to be the whole round. A burst of forty messages, each able to
-        carry two text files of 40,000 characters, went out on top of STM once per
-        character in the round. Counted newest first: past ROUND_EXEMPT_USER_TURNS or
-        ROUND_EXEMPT_USER_CHARS the older messages come under STM like any other turn,
-        still in the log. The newest is always exempt, however long, since it is what the
-        round answers. Replies in the tail count towards neither bound: the next character
-        has to see what was just said.
-        """
-        reserved_tail = min(max(0, reserved_tail), len(full_log))
-        users = chars = 0
-        for kept in range(reserved_tail):
-            turn = full_log[len(full_log) - 1 - kept]
-            if not turn.get("is_user"):
-                continue
-            users += 1
-            chars += len(turn.get("content") or "")
-            if users > 1 and (users > ROUND_EXEMPT_USER_TURNS or chars > ROUND_EXEMPT_USER_CHARS):
-                return kept
-        return reserved_tail
-
-    def _build_history_for_participant(self, full_log: List[Dict], bot_pid: str, p_settings: Dict[str, Any], num_participants: int = 1, reserved_tail: int = 0, *, hide_folded: bool, stepped: bool = True) -> List[Dict]:
-        """This participant's view of the log: the last `stm_length` turns, with other
-        participants' private exchanges hidden and its own rewritten into their XML tags.
-
-        `reserved_tail` exempts that many trailing turns from the window -- the turns a
-        round has just added, which the participant is being asked to respond to. STM
-        governs how far back it remembers, not how much of the present it is allowed to
-        see, so a busy round must not push the conversation out of its own prompt. How
-        many messages that exempts is bounded by `_bound_reserved_tail`.
-
-        Callers used to express that by pre-slicing `past[-stm:] + batch` and passing the
-        result here, which then re-sliced it to `stm` and dropped the oldest `len(batch)`
-        turns of history to make room -- so a profile's memory silently shortened in
-        proportion to how many people spoke at once. Windowing lives here now; pass the
-        whole log and say how much of its tail is the current round.
-
-        `hide_folded` is `compaction_enabled(session)`, and has no default so that no
-        caller can leave it out. A folded turn is hidden only because a synopsis stands in
-        for it; with the rolling synopsis off that synopsis is not sent, so the turns come
-        back rather than being missing from both.
-
-        `stepped=False` is for a one-off prompt whose tail length is tuned (`/speak`): it
-        gains nothing from the cache and would lose what the tuning bought.
-        """
-        stm_length = int(p_settings.get("stm_length", defaultConfig.CHATBOT_MEMORY_LENGTH))
-        effective_stm = max(stm_length, num_participants) if stm_length > 0 else 0
-        # stm_length 0 means "no memory", but the current round is still in front of it.
-        window = effective_stm + self._bound_reserved_tail(full_log, reserved_tail)
-        # The start moves in steps of half the STM, not a turn at a time. Providers cache on
-        # a shared prefix, and a window that drops its oldest turn for every new one changes
-        # the transcript's first message on every call, so none of it ever cached. Held
-        # still, one prefix serves the next STM/2 turns; the price is up to STM/2 - 1 older
-        # turns in each prompt, billed at the cached rate when they hit.
-        step = max(1, effective_stm // 2) if stepped else 1
-        log_slice = self._select_history_window(full_log, window, hide_folded, step, reader=bot_pid)
-        # Every turn on this character's own clock, the one its <current_time> reads.
-        clock, _ = _resolve_zoneinfo(p_settings.get("timezone"))
-
-        participant_history = []
-        # Every public turn numbered from the log's start, and a reply names the number
-        # rather than quoting its turn again. Not `reply_tags`, which tags only a turn
-        # something replies to: that rewrote the target's header the moment someone did,
-        # inside the cached prefix, and everything after it re-billed. Not from the
-        # window's start either: each character's window starts in its own place, so one
-        # turn was #5 to one reader and #12 to the next, and every step renumbered the lot.
-        # From the log, a number moves only on the trim or a deleted round; the trim keeps
-        # it under LOG_TRIM_HIGH_WATER. A hidden or folded turn keeps its number, or a mute
-        # or a compaction would renumber the whole window and re-bill it. Typed turns take
-        # none: a synopsis is inserted mid-log, and a gap would show a whisper happened.
-        # `tags` holds only what is shown -- `render_reply` reads it as "in view".
-        shown = {t.get("turn_id") for t in log_slice if not t.get("is_hidden")
-                 and not (hide_folded and t.get("compacted"))}
-        tags = {tid: n for tid, n in turn_numbers(full_log).items() if tid in shown}
-        find = turn_lookup(full_log)
-        # A profile that does not always read the synopsis reads it here instead, where it
-        # was written, while the window still reaches it. The newest only: each carries
-        # the last forward, and the folded turns between them take no slots, so a window
-        # can reach every one. The newest overall if any is in the slice: it is a suffix.
-        inline_synopsis = None
-        if hide_folded and not always_reads_synopsis(p_settings):
-            inline_synopsis = next((t for t in reversed(log_slice) if t.get("type") == "synopsis"), None)
-        for turn in log_slice:
-            if turn.get("is_hidden") or (hide_folded and turn.get("compacted")): continue
-            content = restamp_turn(turn.get("content") or "", turn_posted_at(turn), clock)
-
-            turn_type = turn.get("type")
-            # Not conversation. By default a synopsis is standing context injected into
-            # the system instruction by _construct_system_instructions, for the same reason
-            # <archive_context> is: it summarises turns that have left the window, so
-            # placing it *in* the window means a session with more live turns than
-            # stm_length never sees it -- which is every session compaction is for. That
-            # is exactly what a profile with Always Read Synopsis off has asked for.
-            if turn_type == "synopsis":
-                synopsis = (turn.get("content") or "").strip() if turn is inline_synopsis else ""
-                if synopsis:
-                    block = f"<session_synopsis>\n{synopsis}\n</session_synopsis>"
-                    if participant_history and participant_history[-1]['role'] == 'user':
-                        participant_history[-1]['parts'].append(block)
-                    else:
-                        participant_history.append({'role': 'user', 'parts': [block]})
-                continue
-            if not turn_type:
-                role = 'model' if turn.get("speaker_pid") == bot_pid else 'user'
-                parts = [with_reply(content, turn, clock, tags, find)]
-                
-                if role == 'user':
-                    if turn.get("url_context") and resolve_url_mode(p_settings) != "off":
-                        parts.append(f"\n<document_context>\n{turn.get('url_context')}\n</document_context>")
-                    if turn.get("grounding_context") and resolve_grounding_mode(p_settings) != "off":
-                        parts.append(f"\n{turn.get('grounding_context')}")
-                
-                if participant_history and participant_history[-1]['role'] == role:
-                    participant_history[-1]['parts'].extend(parts)
-                else:
-                    content_obj = {'role': role, 'parts': parts}
-                    participant_history.append(content_obj)
-                    
-            elif turn_type == "whisper":
-                if turn.get("target_pid") == bot_pid:
-                    wrapped = _wrap_private(content, "private_whisper")
-                    if participant_history and participant_history[-1]['role'] == 'user':
-                        participant_history[-1]['parts'].append(wrapped)
-                    else:
-                        participant_history.append({'role': 'user', 'parts': [wrapped]})
-                        
-            elif turn_type == "private_response":
-                if turn.get("speaker_pid") == bot_pid:
-                    wrapped = _wrap_private(content, "private_response")
-                    if participant_history and participant_history[-1]['role'] == 'model':
-                        participant_history[-1]['parts'].append(wrapped)
-                    else:
-                        obj = {'role': 'model', 'parts': [wrapped]}
-                        participant_history.append(obj)
-
-            # Read Reactions. In the same user message as the round's first message, which
-            # follows it, so the model still reads what it answers last. Nothing at all once
-            # every target has left this reader's view: no empty block.
-            elif turn_type == "reaction":
-                lines = reaction_lines(turn, tags)
-                if lines:
-                    block = "<reactions>\n" + "\n".join(lines) + "\n</reactions>"
-                    if participant_history and participant_history[-1]['role'] == 'user':
-                        participant_history[-1]['parts'].append(block)
-                    else:
-                        participant_history.append({'role': 'user', 'parts': [block]})
-
-        return participant_history
-
-    @staticmethod
-    def is_started(session: Optional[Dict]) -> bool:
+    def is_started(session: Optional[Session]) -> bool:
         """Whether this channel's session has actually been started.
 
         Seating a profile is not the same as starting the session it sits in. The cast
@@ -2383,10 +1843,10 @@ class SessionManager:
         means.) A blueprint saved before this flag existed, and every session an older
         code path built, keeps running untouched.
         """
-        return bool(session) and bool(session.get("started", True))
+        return bool(session) and bool(session.config.started)
 
     @staticmethod
-    def next_reaction_speaker(session: Dict, reacted_to: Optional[Dict]) -> Optional[Dict]:
+    def next_reaction_speaker(session: Session, reacted_to: Optional[Dict]) -> Optional[Dict]:
         """Who a 🍿 or ▶️ hands the floor to, or None when nobody is seated. (⏯️ hands it to
         the message's own author, in the listener.)
 
@@ -2396,15 +1856,15 @@ class SessionManager:
         message does. It used to do nothing and leave the reaction on the message, and
         pulling it off to try again then withdrew a trigger nobody had queued.
         """
-        profiles = session.get('profiles') or []
+        profiles = session.profiles or []
         if not profiles:
             return None
-        last_key = session.get('last_speaker_key')
+        last_key = session.runtime.last_speaker_key
         if reacted_to is not None and (reacted_to['owner_id'], reacted_to['profile_name']) != last_key:
             # An earlier speaker's message: the floor goes to the seat after them.
             return profiles[(profiles.index(reacted_to) + 1) % len(profiles)]
 
-        if session.get("session_mode", "sequential") == 'sequential':
+        if session.config.session_mode == 'sequential':
             last_index = next((i for i, p in enumerate(profiles)
                                if (p['owner_id'], p['profile_name']) == last_key), None)
             return profiles[0] if last_index is None else profiles[(last_index + 1) % len(profiles)]
@@ -2428,14 +1888,14 @@ class SessionManager:
         return anchor is None or list(anchor) == [message_id, user_id]
 
     @staticmethod
-    def release_skips(session: Optional[Dict], message_ids: Set[int]) -> int:
+    def release_skips(session: Optional[Session], message_ids: Set[int]) -> int:
         """Unskips every participant whose ❌ was on one of these deleted messages.
 
         The reaction went with its message, so nothing left in the channel shows the
         skip or can undo it. Returns how many were released.
         """
         released = 0
-        for p in (session or {}).get("profiles") or []:
+        for p in (session.profiles if session else []):
             anchor = p.get("skip_reaction")
             if anchor and anchor[0] in message_ids:
                 p["is_skipped"] = False
@@ -2444,12 +1904,12 @@ class SessionManager:
         return released
 
     @staticmethod
-    def note_reaction_queued(session: Dict, key: Tuple[int, str]) -> None:
+    def note_reaction_queued(session: Session, key: Tuple[int, str]) -> None:
         """Record a 🍿, ▶️ or ⏯️ trigger as waiting in the queue, keyed `(message_id, emoji)`."""
-        session.setdefault('queued_reaction_triggers', set()).add(key)
+        session.runtime.queued_reaction_triggers.add(key)
 
     @staticmethod
-    def replace_queued_reaction(session: Dict, key: Tuple[int, str]) -> List[Tuple[int, str]]:
+    def replace_queued_reaction(session: Session, key: Tuple[int, str]) -> List[Tuple[int, str]]:
         """Withdraw whatever press is waiting so this one waits alone; returns those on another message or emoji.
 
         One 🍿, ▶️ or ⏯️ waits per session, and the latest wins. Each picks its speaker when
@@ -2458,13 +1918,13 @@ class SessionManager:
         round. The caller takes the returned presses' reactions off; the same key needs
         no clearing, since it is pressed again.
         """
-        waiting = list(session.get('queued_reaction_triggers') or ())
+        waiting = list(session.runtime.queued_reaction_triggers or ())
         for k in waiting:
             SessionManager.cancel_queued_reaction(session, k)
         return [k for k in waiting if k != key]
 
     @staticmethod
-    def cancel_queued_reaction(session: Dict, key: Tuple[int, str]) -> bool:
+    def cancel_queued_reaction(session: Session, key: Tuple[int, str]) -> bool:
         """Withdraw a waiting reaction trigger whose reaction was pulled back. True if one was.
 
         Only a trigger that is actually waiting can be withdrawn. Pulling back any 🍿 or
@@ -2472,15 +1932,15 @@ class SessionManager:
         drain then swallowed the *next* press of that emoji on that message -- so retrying
         a reaction that had done nothing did nothing either, and the one after that worked.
         """
-        queued = session.get('queued_reaction_triggers')
+        queued = session.runtime.queued_reaction_triggers
         if not queued or key not in queued:
             return False
         queued.discard(key)
-        session.setdefault('cancelled_reaction_triggers', set()).add(key)
+        session.cancelled_reaction_triggers.add(key)
         return True
 
     @staticmethod
-    def withdraw_cancelled_triggers(session: Dict, triggers: List[Any]) -> List[Any]:
+    def withdraw_cancelled_triggers(session: Session, triggers: List[Any]) -> List[Any]:
         """The drained batch minus the reactions withdrawn and the messages deleted while they waited.
 
         Every reaction trigger in the batch stops counting as queued here, run or not. One
@@ -2494,9 +1954,9 @@ class SessionManager:
         discord.py marks nothing on the object the queue holds, so without this the round
         logged it and answered a message nobody could see.
         """
-        queued = session.get('queued_reaction_triggers')
-        cancelled = session.get('cancelled_reaction_triggers')
-        deleted = session.pop('deleted_unlogged_messages', None)
+        queued = session.runtime.queued_reaction_triggers
+        cancelled = session.cancelled_reaction_triggers
+        deleted, session.deleted_unlogged_messages = session.deleted_unlogged_messages, set()
         surviving = []
         for trigger in triggers:
             if deleted:
@@ -2519,14 +1979,14 @@ class SessionManager:
         return surviving
 
     @staticmethod
-    def forget_queued_reactions(session: Dict) -> None:
+    def forget_queued_reactions(session: Session) -> None:
         """For a queue emptied without a round: nothing it held can be withdrawn any more."""
-        session.pop('queued_reaction_triggers', None)
-        session.pop('cancelled_reaction_triggers', None)
-        session.pop('deleted_unlogged_messages', None)
+        session.runtime.queued_reaction_triggers = set()
+        session.cancelled_reaction_triggers = set()
+        session.deleted_unlogged_messages = set()
 
     @staticmethod
-    def register_in_flight(session: Dict, state_container: Dict) -> None:
+    def register_in_flight(session: Session, state_container: Dict) -> None:
         """Publish a live operation's heartbeat state so /cancel can see its phase.
 
         The container is what knows whether generation has returned: `sending_task` is
@@ -2542,19 +2002,19 @@ class SessionManager:
             state_container["owner_task"] = asyncio.current_task()
         except RuntimeError:
             state_container["owner_task"] = None
-        session.setdefault("in_flight", []).append(state_container)
+        session.runtime.in_flight.append(state_container)
 
     @staticmethod
-    def release_in_flight(session: Dict, state_container: Dict) -> None:
-        containers = session.get("in_flight")
+    def release_in_flight(session: Session, state_container: Dict) -> None:
+        containers = session.runtime.in_flight
         if not containers:
             return
         # Identity, not equality: two participants in a round can hold containers that
         # compare equal while only one of them is finishing.
-        session["in_flight"] = [c for c in containers if c is not state_container]
+        session.runtime.in_flight = [c for c in containers if c is not state_container]
 
     @staticmethod
-    def is_delivering(session: Dict) -> bool:
+    def is_delivering(session: Session) -> bool:
         """True once a model has returned and the turn is being built and sent.
 
         Cancelling here is the one case that cannot be made safe: the response exists,
@@ -2569,7 +2029,7 @@ class SessionManager:
         container down, so opening the guard is what lets the channel recover.
         """
         now = time.monotonic()
-        for c in session.get("in_flight", ()):
+        for c in session.runtime.in_flight:
             task = c.get("sending_task")
             if not task or task.done():
                 continue
@@ -2589,16 +2049,16 @@ class SessionManager:
         """Forcefully cancels all active generation, workers, typing, and queued tasks for a channel."""
         session = self.cog.multi_profile_channels.get(channel_id)
         if session:
-            session['is_running'] = False
-            session['is_regenerating'] = False
-            session['is_purging'] = False
-            session['is_whispering'] = False
-            session['is_memorising'] = False
+            session.runtime.is_running = False
+            session.runtime.is_regenerating = False
+            session.runtime.is_purging = False
+            session.runtime.is_whispering = False
+            session.runtime.is_memorising = False
             # Not is_compacting: /compact runs in its own interaction, which this cannot
             # stop, and a round let in under it would read shifted positions.
 
             # Drain task queue completely
-            q = session.get('task_queue')
+            q = session.runtime.task_queue
             if q:
                 while not q.empty():
                     try:
@@ -2609,16 +2069,16 @@ class SessionManager:
             self.forget_queued_reactions(session)
 
             # Cancel running session worker task
-            worker_task = session.get('worker_task')
+            worker_task = session.runtime.worker_task
             if worker_task and not worker_task.done():
                 self._safe_cancel_task(worker_task)
-                session['worker_task'] = None
+                session.runtime.worker_task = None
 
             # Cancel any in-flight regeneration tasks
-            for msg_id, r_task in list(session.get('regen_tasks', {}).items()):
+            for msg_id, r_task in list(session.runtime.regen_tasks.items()):
                 if r_task and not r_task.done():
                     r_task.cancel()
-            session.get('regen_tasks', {}).clear()
+            session.runtime.regen_tasks.clear()
 
         # Stop active child bot typing tasks in this channel
         for bot_id in list(self.cog.child_bots.keys()):

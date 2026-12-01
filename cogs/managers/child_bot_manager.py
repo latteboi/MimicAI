@@ -25,6 +25,8 @@ from ..utils.attachment_limits import over_attachment_limit
 from ..utils.http_client import get_capped, get_shared_client
 from .storage_manager import IOManager
 from .session_manager import NEW_SESSION_COMPACTION
+from .session_state import Session
+from .session_history import build_history_for_participant, compaction_enabled
 from ..gui.base_components import refuse_unregistered, text_embed
 
 MAX_EMOJI_SIZE_BYTES = 256 * 1024  # Discord's limit on an uploaded emoji, app or guild.
@@ -1032,7 +1034,7 @@ class ChildBotManager:
             if speaker is None:
                 # Someone else's borrow of it, seated here, answers for anyone.
                 session = self.cog.multi_profile_channels.get(channel_id)
-                for p in (session or {}).get("profiles", []):
+                for p in (session.profiles if session else []):
                     p_index = self.cog.profile_manager._get_user_index(p['owner_id'])
                     if (p['profile_name'] in p_index.get("borrowed", [])
                             and self._is_borrow_of(p['owner_id'], p['profile_name'],
@@ -1052,21 +1054,15 @@ class ChildBotManager:
             if not session:
                 # Only a vehicle for this one answer: a draft, so the channel is not left
                 # live with nobody seated, and nothing is saved (`is_started`).
-                session = {
-                    "type": "multi", "unified_log": [], "is_hydrated": False,
-                    "last_bot_message_id": None, "owner_id": message_payload.get("author_id"), "is_running": False,
-                    "task_queue": asyncio.Queue(), "worker_task": None,
-                    "session_prompt": None, "session_mode": "sequential", "profiles": [],
-                    "started": False,
-                }
+                session = Session.of(owner_id=message_payload.get("author_id"), started=False)
                 self.cog.multi_profile_channels[channel_id] = session
 
             trigger = ('child_mention', message_payload, ephemeral_participant)
-            await session['task_queue'].put(trigger)
+            await session.runtime.task_queue.put(trigger)
 
-            if not session.get('worker_task') or session['worker_task'].done():
+            if not session.runtime.worker_task or session.runtime.worker_task.done():
                 task = self.cog.bot.loop.create_task(self.cog.generation_service._multi_profile_worker(channel_id))
-                session['worker_task'] = task
+                session.runtime.worker_task = task
                 self.cog.background_tasks.add(task)
 
     async def handle_child_bot_presence(self, event_data: Dict):
@@ -1095,6 +1091,7 @@ class ChildBotManager:
         bot_id = str(event_data.get("bot_id"))
         message_data = event_data.get("message", {})
         channel_id = message_data.get("channel_id")
+        guild_id = message_data.get("guild_id")
 
         if channel_id in self.cog.multi_profile_channels:
             return
@@ -1117,7 +1114,7 @@ class ChildBotManager:
             if not bot_config:
                 return
 
-            speaker = self._speaker_for(bot_config, message_data.get("guild_id"), message_data.get("author_id"))
+            speaker = self._speaker_for(bot_config, guild_id, message_data.get("author_id"))
             if speaker is None:
                 await send_notification_to_child(self._refusal(bot_config))
                 return
@@ -1194,11 +1191,11 @@ class ChildBotManager:
 
             # The image's own search setting, never the profile's chat grounding_mode.
             if image_rag_enabled(profile_data):
-                img_session = self.cog.multi_profile_channels.get(channel_id) or {}
+                img_session = self.cog.multi_profile_channels.get(channel_id)
                 g_bot_pid = self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name)
-                history_for_grounding = self.cog.session_manager._build_history_for_participant(
-                    img_session.get("unified_log", []), g_bot_pid, profile_data,
-                    hide_folded=self.cog.session_manager.compaction_enabled(img_session),
+                history_for_grounding = build_history_for_participant(
+                    img_session.unified_log if img_session else [], g_bot_pid, profile_data,
+                    hide_folded=compaction_enabled(img_session),
                 )
 
                 ch_obj = self.cog.bot.get_channel(channel_id)
@@ -1261,32 +1258,25 @@ class ChildBotManager:
             participant = seat()
             if not participant:
                 return self._refusal(bot_config)
-            session = {
-                "type": "multi", "profiles": [participant],
-                "unified_log": [], "is_hydrated": False, "last_bot_message_id": None,
-                "owner_id": event_data.get("user_id"), "is_running": False,
-                "task_queue": asyncio.Queue(),
-                "worker_task": None, "session_prompt": None,
-                "session_mode": "sequential", "audio_mode": "off",
-                "compaction": dict(NEW_SESSION_COMPACTION),
-            }
+            session = Session.of(profiles=[participant], owner_id=event_data.get("user_id"),
+                                 compaction=dict(NEW_SESSION_COMPACTION))
             self.cog.multi_profile_channels[channel_id] = session
             result_msg = "Created a new Chat Session with this bot."
         else:
             participant_index = -1
-            for i, p in enumerate(session['profiles']):
+            for i, p in enumerate(session.profiles):
                 if str(p.get('bot_id')) == bot_id:
                     participant_index = i
                     break
 
             if participant_index != -1:
-                session['profiles'].pop(participant_index)
+                session.profiles.pop(participant_index)
                 result_msg = "Removed from the current Chat Session."
 
-                if not session['profiles']:
+                if not session.profiles:
                     self.cog.multi_profile_channels.pop(channel_id, None)
             else:
-                if len(session['profiles']) >= 200:
+                if len(session.profiles) >= 200:
                     return "The current Chat Session contains the maximum of 200 participating profiles. Please remove a profile and try again."
 
                 participant = seat()
@@ -1294,9 +1284,9 @@ class ChildBotManager:
                     return self._refusal(bot_config)
                 # Seating the first profile in an empty channel starts it, as creating one
                 # does: an empty draft is a standalone answer's vehicle or an unused editor.
-                if not session['profiles']:
-                    session['started'] = True
-                session['profiles'].append(participant)
+                if not session.profiles:
+                    session.config.started = True
+                session.profiles.append(participant)
                 result_msg = "Added to the current Chat Session."
 
         self.cog.session_manager._save_multi_profile_sessions()
@@ -1349,12 +1339,12 @@ class ChildBotManager:
 
                 session = self.cog.multi_profile_channels.get(channel_id)
                 if session:
-                    session['last_bot_message_id'] = message_ids[-1]
+                    session.runtime.last_bot_message_id = message_ids[-1]
                     # Track where the turn sat: a confirmation for a turn that has since
                     # been sealed into the cold segment cannot be persisted by a tail
                     # write, and message_ids is what regenerate, delete and the audit
                     # view key off.
-                    unified_log = session.get("unified_log", [])
+                    unified_log = session.unified_log
                     turn_index = -1
                     for i, turn in enumerate(unified_log):
                         if turn.get("turn_id") == turn_id:
@@ -1363,10 +1353,10 @@ class ChildBotManager:
                             break
 
                     if turn_index >= 0:
-                        session_type = session.get("type", "multi")
+                        session_type = session.config.type
                         await self.cog.session_manager.flush_session(
                             (channel_id, None, None), session_type,
-                            structural=turn_index < session.get("_log_cold_len", 0))
+                            structural=turn_index < session.log_cold_len)
 
         except Exception as e:
             print(f"[ChildBotManager] Confirmation processing error ({correlation_id}): {e}")

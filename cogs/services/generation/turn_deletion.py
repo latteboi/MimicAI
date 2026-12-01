@@ -23,6 +23,7 @@ import orjson as json
 
 from ...utils.constants import SESSION_BUSY_FLAGS, TURN_DELETE_DEFER_TIMEOUT_SECONDS
 from ...utils.helpers import turn_posted_at
+from ...managers.session_state import Session
 
 #: Log entries that never appear in the channel, whatever their message_ids hold.
 _INVISIBLE_TURN_TYPES = frozenset({"whisper", "private_response", "synopsis"})
@@ -87,13 +88,13 @@ def _uncompact_uncovered(log: List[Dict]) -> None:
             entry.pop("compacted", None)
 
 
-def remove_turns_from_log(session: Dict, doomed: Iterable[Dict]) -> int:
+def remove_turns_from_log(session: Session, doomed: Iterable[Dict]) -> int:
     """Removes `doomed` from the log, by identity, with every synopsis that could repeat them.
 
     Rebinds `unified_log`, so the caller persists with `_save_session_to_disk`, never a
     tail write. Returns how many synopses were dropped.
     """
-    log = session.get("unified_log") or []
+    log = session.unified_log or []
     doomed_ids = {id(turn) for turn in doomed}
 
     first_tainted = None
@@ -110,7 +111,7 @@ def remove_turns_from_log(session: Dict, doomed: Iterable[Dict]) -> int:
     kept = [entry for entry in log if id(entry) not in doomed_ids and id(entry) not in dropped]
     if dropped:
         _uncompact_uncovered(kept)
-    session["unified_log"] = kept
+    session.unified_log = kept
     return len(dropped)
 
 
@@ -139,7 +140,7 @@ def branch_log(log: List[Dict], through: int) -> List[Dict]:
 class TurnDeletionMixin:
     """/purge, its whole_channel expansion, and the message-delete listeners' cascade."""
 
-    async def delete_turns(self, channel, session: Dict, turns: List[Dict], *,
+    async def delete_turns(self, channel, session: Session, turns: List[Dict], *,
                            already_gone: Iterable[int] = ()) -> Dict[str, int]:
         """Deletes whole turns: every message they own, their log entries, and what repeats them.
 
@@ -158,15 +159,15 @@ class TurnDeletionMixin:
         await self._persist_after_turn_removal(channel.id, session)
         return {"turns": len(turns), "messages": messages, "synopses": synopses}
 
-    async def _persist_after_turn_removal(self, channel_id: int, session: Dict) -> None:
-        session_type = session.get("type", "multi")
+    async def _persist_after_turn_removal(self, channel_id: int, session: Session) -> None:
+        session_type = session.config.type
         key = (channel_id, None, None)
-        effectively_empty = not session.get("unified_log") or all(
-            turn.get("type") in ("whisper", "private_response", "reaction") for turn in session["unified_log"])
+        effectively_empty = not session.unified_log or all(
+            turn.get("type") in ("whisper", "private_response", "reaction") for turn in session.unified_log)
         if effectively_empty:
             await self.cog.session_manager._delete_session_from_disk(key, session_type)
         else:
-            await self.cog.session_manager._save_session_to_disk(key, session_type, session["unified_log"])
+            await self.cog.session_manager._save_session_to_disk(key, session_type, session.unified_log)
         # Deleting turns can strand or reveal a pending whisper -- the one thing a rebuild
         # derived -- so that is recomputed rather than re-reading the log just written.
         self.cog.session_manager._recompute_pending_whispers(session)
@@ -251,22 +252,22 @@ class TurnDeletionMixin:
         session = self.cog.multi_profile_channels.get(channel_id)
         if not session:
             return
-        if not session.get("is_hydrated"):
+        if not session.is_hydrated:
             session = await self.cog.session_manager._ensure_session_hydrated(
-                channel_id, session.get("type", "multi"))
+                channel_id, session.config.type)
             if not session:
                 return
 
-        turns = [turn for turn in session.get("unified_log", [])
+        turns = [turn for turn in session.unified_log
                  if any(mid in deleted_ids for mid in turn.get("message_ids", []))]
         if not turns:
             # Not in the log yet, so it may be a trigger still waiting in the queue: the
             # next drain drops it (withdraw_cancelled_triggers) and clears this.
-            session.setdefault('deleted_unlogged_messages', set()).update(deleted_ids)
+            session.deleted_unlogged_messages.update(deleted_ids)
             return
 
-        if any(session.get(flag) for flag in SESSION_BUSY_FLAGS):
-            pending = session.setdefault("pending_turn_deletions", {})
+        if session.runtime.busy():
+            pending = session.runtime.pending_turn_deletions
             undeferrable = []
             for turn in turns:
                 if turn.get("turn_id"):
@@ -274,10 +275,10 @@ class TurnDeletionMixin:
                 else:
                     undeferrable.append(turn)
             if pending:
-                task = session.get("pending_turn_deletion_task")
+                task = session.runtime.pending_turn_deletion_task
                 if task is None or task.done():
                     task = asyncio.create_task(self._drain_pending_turn_deletions(channel_id, session))
-                    session["pending_turn_deletion_task"] = task
+                    session.runtime.pending_turn_deletion_task = task
                     self.cog.background_tasks.add(task)
                     task.add_done_callback(self.cog.background_tasks.discard)
             turns = undeferrable
@@ -287,30 +288,30 @@ class TurnDeletionMixin:
         channel = self.cog.bot.get_channel(channel_id)
         if channel is None:
             return
-        already_busy = session.get("is_purging")
-        session["is_purging"] = True
+        already_busy = session.runtime.is_purging
+        session.runtime.is_purging = True
         try:
             await self.delete_turns(channel, session, turns, already_gone=deleted_ids)
         finally:
             if not already_busy:
-                session["is_purging"] = False
+                session.runtime.is_purging = False
 
-    async def _drain_pending_turn_deletions(self, channel_id: int, session: Dict) -> None:
-        while session.get("pending_turn_deletions"):
+    async def _drain_pending_turn_deletions(self, channel_id: int, session: Session) -> None:
+        while session.runtime.pending_turn_deletions:
             # Bounded, and proceeds on timeout: a leaked flag must not keep a deleted
             # message's siblings in the channel for the life of the process.
             await self.cog.session_manager._wait_for_session_flags(
                 session, SESSION_BUSY_FLAGS, TURN_DELETE_DEFER_TIMEOUT_SECONDS)
-            pending = session.pop("pending_turn_deletions", None) or {}
-            turns = [turn for turn in session.get("unified_log", []) if turn.get("turn_id") in pending]
+            pending, session.runtime.pending_turn_deletions = session.runtime.pending_turn_deletions, {}
+            turns = [turn for turn in session.unified_log if turn.get("turn_id") in pending]
             channel = self.cog.bot.get_channel(channel_id)
             if not turns or channel is None:
                 continue
             gone = set().union(*pending.values())
-            session["is_purging"] = True
+            session.runtime.is_purging = True
             try:
                 await self.delete_turns(channel, session, turns, already_gone=gone)
             except Exception as e:
                 print(f"Deferred turn deletion failed in channel {channel_id}: {type(e).__name__}: {e}")
             finally:
-                session["is_purging"] = False
+                session.runtime.is_purging = False

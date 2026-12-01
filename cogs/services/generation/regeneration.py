@@ -14,11 +14,14 @@ from ...utils.helpers import (_format_history_entry, image_command_prefix,
                              is_citation_subtext, kickstart_note,
                              resolve_critic_settings, server_context_guild, turn_posted_at,
                              whisper_recap)
-from ...managers.session_manager import drop_reactions_to, round_reserve
+from ...managers.session_manager import drop_reactions_to
+from ...managers.session_history import (build_history_for_participant, compaction_enabled,
+                                         log_as_of, pending_whispers_for_participant, round_reserve)
 from ...utils.attachment_limits import over_attachment_limit
 from .reply import reply_gen_config, reply_meta
 from .triggers import animated_parts, referenced_message, reply_record
 from .tool_loop import functions_for, ltm_auto_threshold
+from ...managers.session_state import Session
 
 
 def _is_image(attachment) -> bool:
@@ -157,12 +160,12 @@ class RegenerationMixin:
             print(f"Failed to recover media for regeneration: {e}")
         return recovered_media_parts
 
-    async def _execute_regeneration(self, payload: discord.RawReactionActionEvent, session: Dict, turn_id: str, participant: Dict):
+    async def _execute_regeneration(self, payload: discord.RawReactionActionEvent, session: Session, turn_id: str, participant: Dict):
         channel = self.cog.bot.get_channel(payload.channel_id)
         if not channel: return
 
-        session['is_regenerating'] = True
-        session_type = session.get("type", "multi")
+        session.runtime.is_regenerating = True
+        session_type = session.config.type
         owner_id, profile_name = participant['owner_id'], participant['profile_name']
         bot_id = participant.get('bot_id')
         # Set once the new text is on the message. Everything after that point --
@@ -187,7 +190,7 @@ class RegenerationMixin:
         # showing the emoji for good and is_regenerating set, which parks the channel's
         # worker until somebody runs /cancel.
         try:
-            log = session.get("unified_log", [])
+            log = session.unified_log
             turn_index = next((i for i, t in enumerate(log) if t.get("turn_id") == turn_id), None)
             if turn_index is None:
                 return
@@ -241,7 +244,7 @@ class RegenerationMixin:
                 channel, target_turn, payload.message_id)
 
             # The history as it stood when the turn was first written, folds since undone.
-            earlier = self.cog.session_manager.log_as_of(log, turn_index, turn_posted_at(target_turn))
+            earlier = log_as_of(log, turn_index, turn_posted_at(target_turn))
             # The turn's own round is what it answered, and all the live round exempted
             # from STM. Its user message, not merely the last one above: a whisper is
             # is_user too, and a message several 🍿 rounds back was answered long ago.
@@ -249,12 +252,12 @@ class RegenerationMixin:
             round_turns = [t for t in earlier[len(earlier) - reserve:] if not t.get("type")]
             last_user_turn = next((t for t in reversed(round_turns) if t.get("is_user") is True), None)
 
-            history = self.cog.session_manager._build_history_for_participant(
-                earlier, bot_pid, p_settings, len(session.get("profiles") or []) or 1,
+            history = build_history_for_participant(
+                earlier, bot_pid, p_settings, len(session.profiles or []) or 1,
                 reserved_tail=reserve,
-                hide_folded=self.cog.session_manager.compaction_enabled(session),
+                hide_folded=compaction_enabled(session),
             )
-            pending_whispers = self.cog.session_manager._get_pending_whispers_for_participant(earlier, bot_pid)
+            pending_whispers = pending_whispers_for_participant(earlier, bot_pid)
 
             # Pseudo-turn injection to ensure history ends with a 'user' role. The same
             # note a live round would get for the same silence -- `kickstart_note` owns
@@ -268,7 +271,7 @@ class RegenerationMixin:
                 history.append({'role': 'user', 'parts': [self.cog.global_prompts.get("KICKSTART_START", DEFAULT_KICKSTART_START)]})
 
             media = await self._recover_regeneration_media(channel, original_attachments, last_user_turn)
-            media = await animated_parts(media, session.get("animated_images"))  # as the round sent them
+            media = await animated_parts(media, session.config.animated_images)  # as the round sent them
             recap = whisper_recap(pending_whispers, p_settings.get("timezone"), self.cog.global_prompts)
 
             # What the live round searched on: its own turns, or the last turn when it
@@ -301,7 +304,7 @@ class RegenerationMixin:
             answered = (target_turn.get("meta") or {}).get("follow_up_answered")
             follow_up_block = None
             if follow_ups.enabled(session):
-                log = session.get("unified_log", [])
+                log = session.unified_log
                 setter = next((t for t in log if answered and t.get("turn_id") == answered), None)
                 record = (setter or {}).get("meta", {}).get("follow_up")
                 follow_up_block = follow_ups.prompt_block(
@@ -391,10 +394,10 @@ class RegenerationMixin:
                 p_settings.get("timezone", "UTC"),
                 entity_id=self.cog.profile_manager._get_profile_id(owner_id, profile_name))
 
-            final_target_turn = next((t for t in session.get("unified_log", []) if t.get("turn_id") == turn_id), None)
+            final_target_turn = next((t for t in session.unified_log if t.get("turn_id") == turn_id), None)
             if not final_target_turn:
                 final_target_turn = target_turn
-                session.setdefault("unified_log", []).append(final_target_turn)
+                session.unified_log.append(final_target_turn)
 
             final_target_turn["content"] = new_history_line
             # Before message_ids is replaced: pending reactions are keyed by the old ones.
@@ -412,7 +415,7 @@ class RegenerationMixin:
                 final_target_turn["meta"]["follow_up_answered"] = answered
             # Timed from the turn's own moment, as its prompt was.
             if reply.follow_up and not reply.blocked and follow_ups.enabled(session):
-                record = follow_ups.resolve(reply.follow_up, session.get("unified_log", []),
+                record = follow_ups.resolve(reply.follow_up, session.unified_log,
                                             original_timestamp.timestamp())
                 if record:
                     final_target_turn["meta"]["follow_up"] = record
@@ -448,11 +451,11 @@ class RegenerationMixin:
             # recent reply. An edit to a sealed turn needs the full rewrite. This used to
             # rewrite the whole log twice per regeneration: once before generating, when
             # nothing had changed yet, which also sealed the tail and so forced the second.
-            log = session.get("unified_log") or []
+            log = session.unified_log or []
             index = next((i for i, t in enumerate(log) if t is final_target_turn), 0)
             await self.cog.session_manager.flush_session(
                 (channel.id, None, None), session_type,
-                structural=index < session.get("_log_cold_len", 0))
+                structural=index < session.log_cold_len)
 
             # No rebuild: a regenerated turn only changes its own content, which no
             # derived session state reads. See _recompute_pending_whispers.
@@ -474,4 +477,4 @@ class RegenerationMixin:
             # the "still sending" placeholder and releases the in-flight entry, and
             # leaves msg_a_id alone because this container is not placeholder_owned.
             await self._abandon_state_container(channel, state_container, session=session, bot_id=bot_id)
-            session['is_regenerating'] = False
+            session.runtime.is_regenerating = False

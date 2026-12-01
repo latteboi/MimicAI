@@ -177,7 +177,7 @@ class ImageRoundMixin:
                         image_gen_error_msg = "no image data returned"
                     image_part = None
 
-            self.cog._log_api_call(user_id=session.get('owner_id', 0), guild_id=channel.guild.id, context="image_generation_multi", model_used=image_model, status=status)
+            self.cog._log_api_call(user_id=session.config.owner_id or 0, guild_id=channel.guild.id, context="image_generation_multi", model_used=image_model, status=status)
 
         except Exception as e:
             # The channel is told it (`fail_reason`), so the journal is not.

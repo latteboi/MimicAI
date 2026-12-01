@@ -13,6 +13,7 @@ from ..managers.session_manager import director_enabled, director_model_config
 from ..services.generation.compaction import compaction_model_config
 from ..utils.constants import NO_FALLBACK, THINKING_SLOT_KEYS
 from ..utils.helpers import resolve_openrouter_endpoint
+from ..managers.session_state import Session
 from .base_components import BlockedGuard, add_button
 from .gui_mod import ModHostView, ModThinkingView
 from .gui_profiles import ModelPickerMixin, SingleProfileThinkingView, _keep_wizard_alive
@@ -168,10 +169,10 @@ class _SessionPairView(_SlotPairView):
     _WORDING = ""
 
     def __init__(self, cog, parent: 'SessionConfigView'):
-        super().__init__(cog, parent, parent.session.get("owner_id") or parent.original_interaction.user.id)
+        super().__init__(cog, parent, parent.session.config.owner_id or parent.original_interaction.user.id)
 
     @property
-    def session(self) -> dict:
+    def session(self) -> Session:
         """The channel's live session, not the one this opened on -- see `update_display`."""
         return (self.cog.multi_profile_channels.get(self.original_interaction.channel_id)
                 or self.parent.session)
@@ -187,11 +188,11 @@ class _SessionPairView(_SlotPairView):
     # --- What ModThinkingView asks of its parent ------------------------------
 
     def _store(self) -> dict:
-        """The session dict the pair's choices live in, created to be written to."""
-        return self.session.setdefault(self._SESSION_KEY, {})
+        """The session setting the pair's choices live in (`SessionConfig`), written in place."""
+        return getattr(self.session.config, self._SESSION_KEY)
 
     def _settings(self) -> dict:
-        return self.session.get(self._SESSION_KEY) or {}
+        return getattr(self.session.config, self._SESSION_KEY)
 
     def _put_settings(self, changes: Dict):
         """Sparse, as /mod's: None or an empty mapping is no key, and no change writes nothing."""
@@ -302,14 +303,14 @@ class DirectorModelView(_SessionPairView):
         """The session's proactivity settings, with the switch written down first: a session
         from before this screen holds it in the model field, and a model chosen here must
         not turn a Director that was off on."""
-        pro = self.session.setdefault("proactivity", {})
+        pro = self.session.config.proactivity
         pro.setdefault("director_enabled", director_enabled(pro))
         return pro
 
     _store = _pro
 
     def _chosen(self, key: str) -> Optional[str]:
-        return director_model_config(self.session.get("proactivity"))[key]
+        return director_model_config(self.session.config.proactivity)[key]
 
     def _write(self, key: str, value: Optional[str]):
         pro = self._pro()
@@ -320,7 +321,7 @@ class DirectorModelView(_SessionPairView):
         self.cog.session_manager._save_multi_profile_sessions()
 
     def _status_fields(self, e: discord.Embed):
-        enabled = director_enabled(self.session.get("proactivity"))
+        enabled = director_enabled(self.session.config.proactivity)
         e.add_field(name="Director", value="**`ON`**" if enabled else "`OFF`", inline=True)
 
 
@@ -376,7 +377,7 @@ class CompactionModelView(_SessionPairView):
         else:
             cfg[self._STORED[key]] = value
         # A new model, so a summariser that failed before is tried at the next round end.
-        self.session.pop("_compaction_retry_at", None)
+        self.session.runtime.compaction_retry_at = 0.0
         self.cog.session_manager._save_multi_profile_sessions()
 
 

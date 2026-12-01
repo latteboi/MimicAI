@@ -8,8 +8,9 @@ from ...utils.constants import (LTM_DUPLICATE_SIMILARITY, LTM_EXCERPT_TURNS,
                                 LTM_FLAG_MIN_REPLIES, MIN_HISTORY_FOR_LTM_CREATION)
 from ...utils.helpers import _resolve_zoneinfo, ltm_flag_enabled, restamp_turn, turn_posted_at
 from ...managers.memory_manager import encode_embedding_b64
-from ...managers.session_manager import reply_tags, turn_lookup, with_reply
+from ...managers.session_history import get_latest_synopsis, reply_tags, turn_lookup, with_reply
 from .compaction import Progress, _no_progress
+from ...managers.session_state import Session
 
 
 def ltm_backlog(log: List[Dict[str, Any]], pid: str, read_through: Optional[str] = None,
@@ -85,7 +86,7 @@ class LtmCaptureMixin:
     ran it -- a fire-and-forget task can't do that.
     """
 
-    def _ltm_due(self, session: Dict[str, Any], seat: Dict[str, Any],
+    def _ltm_due(self, session: Session, seat: Dict[str, Any],
                  p_settings: Dict[str, Any]) -> bool:
         """Whether this seat has replied `ltm_creation_interval` times since its last
         memory, or since a failed one's retry point. A deleted turn uncounts itself.
@@ -101,7 +102,7 @@ class LtmCaptureMixin:
         if seat.get("_ltm_running"):
             return False
         pid = self.cog.profile_manager._get_pid_from_name_any(seat["owner_id"], seat["profile_name"])
-        turns, own = ltm_backlog(session.get("unified_log", []), pid, seat.get("ltm_read_through"),
+        turns, own = ltm_backlog(session.unified_log, pid, seat.get("ltm_read_through"),
                                  seat.get("ltm_read_through_id"))
         need = int(p_settings.get("ltm_creation_interval", 10))
         if seat.get("_ltm_flag") and ltm_flag_enabled(p_settings):
@@ -111,7 +112,7 @@ class LtmCaptureMixin:
         return own >= need or (own > 0 and len(turns) >= LTM_EXCERPT_TURNS)
 
     async def memorise_seats(
-        self, session: Dict[str, Any], seats: List[Dict[str, Any]], guild_id: Optional[int],
+        self, session: Session, seats: List[Dict[str, Any]], guild_id: Optional[int],
         author: str, user_id: int, channel: Optional[discord.abc.Messageable] = None,
         source: str = "auto", progress: Progress = _no_progress,
     ) -> Tuple[List[str], List[str], List[str]]:
@@ -147,26 +148,26 @@ class LtmCaptureMixin:
             (made if created else none).append(name if created else f"{name} ({detail})")
         return made, skipped, none
 
-    def _mark_turn_edited(self, session: Dict[str, Any], turn: Dict[str, Any]) -> None:
+    def _mark_turn_edited(self, session: Session, turn: Dict[str, Any]) -> None:
         """Queues an in-place edit of a logged turn for the next flush. A tail write never
         touches sealed turns, so the boundary is pulled back to this one, as an insert does."""
         channel_id = next((cid for cid, s in self.cog.multi_profile_channels.items() if s is session), None)
-        index = next((i for i, t in enumerate(session.get("unified_log", [])) if t is turn), None)
+        index = next((i for i, t in enumerate(session.unified_log) if t is turn), None)
         if channel_id is None or index is None:
             return   # torn down meanwhile: its log is gone with it
-        if index < session.get("_log_cold_len", 0):
-            session["_log_cold_len"] = index
+        if index < session.log_cold_len:
+            session.log_cold_len = index
         self.cog.session_manager.mark_session_dirty(
-            (channel_id, None, None), session.get("type", "multi"))
+            (channel_id, None, None), session.config.type)
 
     async def _summarize_and_store_ltm(
-        self, session: Dict[str, Any], seat: Dict[str, Any], p_settings: Dict[str, Any],
+        self, session: Session, seat: Dict[str, Any], p_settings: Dict[str, Any],
         guild_id: Optional[int], r_author: str, triggering_user_id: int,
         warning_channel: Optional[discord.abc.Messageable] = None, source: str = "auto",
     ) -> Tuple[bool, str]:
         owner_id, profile_name = seat["owner_id"], seat["profile_name"]
         pid = self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name)
-        log = session.get("unified_log", [])
+        log = session.unified_log
         # Spent whatever the verdict, like the bookmark. A flag raised while this runs
         # is the next memory's, so it is cleared here, before the awaits.
         seat.pop("_ltm_flag", None)
@@ -204,7 +205,7 @@ class LtmCaptureMixin:
         memories = await mm._generate_ltm_data_from_history(
             excerpt, r_author, guild_id, character_name,
             profile_owner_id=owner_id, profile_name=profile_name, warning_channel=warning_channel,
-            background=self.cog.session_manager.get_latest_synopsis(session),
+            background=get_latest_synopsis(session),
         )
         stored = 0
         if memories:
@@ -218,7 +219,7 @@ class LtmCaptureMixin:
                     owner_id, profile_name,
                     [(m, encode_embedding_b64(e)) for m, e in zip(memories, embeddings)],
                     guild_id, r_author, duplicate_similarity=LTM_DUPLICATE_SIMILARITY, source=source,
-                    session_owner_id=session.get("owner_id"), who=sorted(who))
+                    session_owner_id=session.config.owner_id, who=sorted(who))
         if memories is None:
             # The bookmark stays, so the same turns are read again -- once another
             # interval's worth of replies has built up, not on every round while the

@@ -22,8 +22,9 @@ from .base_components import (BlockedGuard, PageJumpModal, SELECT_ALL, SELECT_PA
 from ..services.generation.compaction import compaction_model_config, resolve_compaction_settings
 from ..utils.user_defaults import chain_lines
 from ..managers.session_manager import (director_enabled, director_model_config, feature_access,
-                                        reaction_lines, rotated_cast, turn_lookup, turn_numbers,
-                                        with_reply)
+                                        rotated_cast)
+from ..managers.session_history import (build_history_for_participant, compaction_enabled,
+                                        reaction_lines, turn_lookup, turn_numbers, with_reply)
 
 
 from ..services.generation.global_chat import build_global_chat_embed
@@ -31,6 +32,7 @@ from ..utils.token_advice import FOOTER as TOKEN_ADVICE_FOOTER, LARGE, cast_cost
 from ..services.generation.tool_loop import functions_for
 from .base_components import dismissible, text_embed
 from .gui_settings import _fit_list
+from ..managers.session_state import GlobalChatSession, Session
 
 if TYPE_CHECKING:
     # This only runs during "hinting" and prevents the circular crash
@@ -58,20 +60,18 @@ class GlobalChatInputModal(ui.Modal, title="Draft Your Reply"):
             await interaction.response.send_message(embed=text_embed("Session expired."), ephemeral=True)
             return
 
-        queue = session_data.setdefault("pending_queue", {})
-        queue[interaction.user.id] = {
+        session_data.pending_queue[interaction.user.id] = {
             "user_id": interaction.user.id,
             "display_name": interaction.user.display_name,
             "content": self.input_field.value.strip(),
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
         }
         
-        active_typers = session_data.setdefault("active_typers", set())
-        active_typers.discard(interaction.user.id)
+        session_data.active_typers.discard(interaction.user.id)
         
         # If everyone finished typing, remove the lock immediately
-        if not active_typers:
-            session_data["lock_deadline"] = 0
+        if not session_data.active_typers:
+            session_data.lock_deadline = 0
         
         self.parent_view._build_view()
         try:
@@ -95,8 +95,8 @@ class GlobalChatQueueView(BlockedGuard, ui.View):
         self.user_id = user_id
 
     def get_embed(self):
-        session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key, {})
-        queue = session_data.get("pending_queue", {})
+        session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key) or GlobalChatSession()
+        queue = session_data.pending_queue
         
         embed = discord.Embed(title="Queued Messages", color=discord.Color.gold())
         
@@ -117,34 +117,34 @@ class GlobalChatQueueView(BlockedGuard, ui.View):
     @ui.button(label="Edit Reply", style=discord.ButtonStyle.primary)
     async def edit_btn(self, interaction: discord.Interaction, button: ui.Button):
         session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key)
-        if not session_data or self.user_id not in session_data.get("pending_queue", {}):
+        if not session_data or self.user_id not in session_data.pending_queue:
             await interaction.response.send_message(embed=text_embed("This turn has already been played or removed."), ephemeral=True)
             return
         
         # Re-add to active typers if they edit, but do NOT extend the absolute 30s deadline
         now = time.time()
-        deadline = session_data.get("lock_deadline", 0)
+        deadline = session_data.lock_deadline
         if deadline != 0 and now < deadline:
-            session_data.setdefault("active_typers", set()).add(self.user_id)
+            session_data.active_typers.add(self.user_id)
             self.parent_view._build_view()
             try:
                 await self.parent_view.original_interaction.edit_original_response(view=self.parent_view)
             except Exception: pass
         
-        existing_text = session_data["pending_queue"][self.user_id]["content"]
+        existing_text = session_data.pending_queue[self.user_id]["content"]
         modal = GlobalChatInputModal(self.cog, self.parent_view, existing_text, is_edit=True)
         await interaction.response.send_modal(modal)
 
     @ui.button(label="Delete Reply", style=discord.ButtonStyle.danger)
     async def del_btn(self, interaction: discord.Interaction, button: ui.Button):
         session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key)
-        if session_data and self.user_id in session_data.get("pending_queue", {}):
-            del session_data["pending_queue"][self.user_id]
+        if session_data and self.user_id in session_data.pending_queue:
+            del session_data.pending_queue[self.user_id]
             
             # Also ensure they are removed from typers if they somehow deleted while marked active
-            session_data.setdefault("active_typers", set()).discard(self.user_id)
-            if not session_data["active_typers"]:
-                session_data["lock_deadline"] = 0
+            session_data.active_typers.discard(self.user_id)
+            if not session_data.active_typers:
+                session_data.lock_deadline = 0
                 
             self.parent_view._build_view()
             try:
@@ -179,7 +179,7 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
         await self._load_current_session()
         self._build_view()
 
-    async def _load_current_session(self) -> Dict:
+    async def _load_current_session(self) -> GlobalChatSession:
         self._follow_rename()
         # From disk, never an empty shell: the card outlives its cache entry, and an empty
         # log put back here is what the next Play would find and save over the history.
@@ -187,7 +187,7 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
         if not session_data:
             session_data = await self.cog.session_manager._load_session_from_disk(self.session_key, 'global_chat')
             if not session_data:
-                session_data = {'unified_log': []}
+                session_data = GlobalChatSession()
             self.cog.global_chat_sessions[self.session_key] = session_data
         return session_data
             
@@ -196,14 +196,13 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
         if self.round_task:
             add_button(self, "Cancel", self.cancel_callback, style=discord.ButtonStyle.danger, row=0)
             return
-        session_data = self.cog.global_chat_sessions.get(self.session_key, {})
-        queue = session_data.get("pending_queue", {})
-        active_typers = session_data.get("active_typers", set())
-        deadline = session_data.get("lock_deadline", 0)
+        session_data = self.cog.global_chat_sessions.get(self.session_key) or GlobalChatSession()
+        queue = session_data.pending_queue
+        active_typers = session_data.active_typers
         now = time.time()
 
-        is_typing_locked = len(active_typers) > 0 and now < deadline
-        is_session_locked = session_data.get("is_locked", True)
+        is_typing_locked = len(active_typers) > 0 and now < session_data.lock_deadline
+        is_session_locked = session_data.is_locked
 
         add_button(self, "Reply", self.reply_callback, style=discord.ButtonStyle.primary, row=0,
                    emoji="✍️")
@@ -233,15 +232,15 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
     def get_embed(self):
         return build_global_chat_embed(
             self.cog, self.user_id, self.profile_name,
-            self.cog.global_chat_sessions.get(self.session_key, {}))
+            self.cog.global_chat_sessions.get(self.session_key))
 
     async def _wait_and_unlock(self, session_key, deadline, time_left):
         await asyncio.sleep(time_left + 0.5)
         session_data = self.cog.global_chat_sessions.get(session_key)
-        if session_data and session_data.get("lock_deadline") == deadline:
+        if session_data and session_data.lock_deadline == deadline:
             if time.time() >= deadline:
-                session_data.setdefault("active_typers", set()).clear()
-                session_data["lock_deadline"] = 0
+                session_data.active_typers.clear()
+                session_data.lock_deadline = 0
                 self._build_view()
                 try:
                     await self.original_interaction.edit_original_response(view=self)
@@ -254,39 +253,36 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
             return
         
         session_data = await self._load_current_session()
-        session_data["is_locked"] = not session_data.get("is_locked", True)
+        session_data.is_locked = not session_data.is_locked
         self._build_view()
         await interaction.response.edit_message(view=self)
 
     async def reply_callback(self, interaction: discord.Interaction):
         session_data = await self._load_current_session()
         
-        if session_data.get("is_locked", True) and interaction.user.id != self.user_id:
+        if session_data.is_locked and interaction.user.id != self.user_id:
             await interaction.response.send_message(embed=text_embed("This session is currently locked by the host."), ephemeral=True)
             return
             
         now = time.time()
         
-        deadline = session_data.get("lock_deadline", 0)
-        extensions = session_data.setdefault("timer_extensions", set())
+        deadline = session_data.lock_deadline
+        extensions = session_data.timer_extensions
         
         if deadline == 0 or now > deadline:
             # First interaction or timer died: Start fresh 10s timer and record this user
-            session_data["lock_deadline"] = now + 10
-            deadline = session_data["lock_deadline"]
+            session_data.lock_deadline = deadline = now + 10
             extensions.add(interaction.user.id)
         else:
             # Timer is currently active. Extend ONLY if this user hasn't extended yet this round
             if interaction.user.id not in extensions:
-                session_data["lock_deadline"] = now + 10
-                deadline = session_data["lock_deadline"]
+                session_data.lock_deadline = deadline = now + 10
                 extensions.add(interaction.user.id)
 
         time_left = max(0, deadline - now)
-        session_data.setdefault("active_typers", set()).add(interaction.user.id)
+        session_data.active_typers.add(interaction.user.id)
         
-        queue = session_data.setdefault("pending_queue", {})
-        existing_text = queue.get(interaction.user.id, {}).get("content", "")
+        existing_text = session_data.pending_queue.get(interaction.user.id, {}).get("content", "")
 
         modal = GlobalChatInputModal(self.cog, self, existing_text)
         await interaction.response.send_modal(modal)
@@ -304,18 +300,18 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
         session_data = self.cog.global_chat_sessions.get(self.session_key)
         if not session_data: return
         
-        if session_data.get("is_locked", True) and interaction.user.id != self.user_id:
+        if session_data.is_locked and interaction.user.id != self.user_id:
             await interaction.response.send_message(embed=text_embed("This session is currently locked by the host."), ephemeral=True)
             return
         
-        queue = session_data.get("pending_queue", {})
+        queue = session_data.pending_queue
         if not queue: return
 
         queued_turns = sorted(list(queue.values()), key=lambda x: x["timestamp"])
-        session_data["pending_queue"] = {} 
-        session_data["timer_extensions"] = set()
-        session_data["active_typers"] = set()
-        session_data["lock_deadline"] = 0
+        session_data.pending_queue = {}
+        session_data.timer_extensions = set()
+        session_data.active_typers = set()
+        session_data.lock_deadline = 0
 
         self.round_task, self.round_landed = asyncio.current_task(), False
         self._build_view()
@@ -334,9 +330,8 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
         if not self.round_landed:
             # Cancelled, refused or failed: nobody's message is lost. Back in the queue,
             # behind anything its writer has queued since.
-            queue = session_data.setdefault("pending_queue", {})
             for turn in queued_turns:
-                queue.setdefault(turn["user_id"], turn)
+                session_data.pending_queue.setdefault(turn["user_id"], turn)
         self._build_view()
         await interaction.edit_original_response(embed=self.get_embed(), view=self)
 
@@ -345,8 +340,8 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
         self.round_task, self.round_landed = None, True
 
     async def cancel_callback(self, interaction: discord.Interaction):
-        session_data = self.cog.global_chat_sessions.get(self.session_key) or {}
-        if session_data.get("is_locked", True) and interaction.user.id != self.user_id:
+        session_data = self.cog.global_chat_sessions.get(self.session_key) or GlobalChatSession()
+        if session_data.is_locked and interaction.user.id != self.user_id:
             await interaction.response.send_message(embed=text_embed("This session is currently locked by the host."), ephemeral=True)
             return
         # Taken and cancelled with no await between: `_round_landed` cannot slip in.
@@ -504,9 +499,9 @@ class GlobalChatHistoryView(BlockedGuard, ui.View):
         # before the single reply, and the old 1:1 pairing walked straight past all but
         # the last of them, so everybody else's messages vanished from the browser.
         self.rounds = []
-        if session_data and 'unified_log' in session_data:
+        if session_data:
             pending = []
-            for turn in session_data['unified_log']:
+            for turn in session_data.unified_log:
                 if turn.get('role') == 'user':
                     pending.append(turn)
                 elif turn.get('role') == 'model' and pending:
@@ -559,7 +554,7 @@ class GlobalChatHistoryView(BlockedGuard, ui.View):
         add_button(self, "Delete", self.delete_callback, style=discord.ButtonStyle.danger, row=2)
 
     def get_embed(self) -> discord.Embed:
-        session_data = self.cog.global_chat_sessions.get(self.session_key, {}) if self.session_key else {}
+        session_data = self.cog.global_chat_sessions.get(self.session_key) if self.session_key else None
 
         if not self.rounds:
             return build_global_chat_embed(
@@ -610,10 +605,10 @@ class GlobalChatHistoryView(BlockedGuard, ui.View):
              await interaction.followup.send(embed=text_embed("Session expired/unloaded."), ephemeral=True)
              return
 
-        original_len = len(session_data['unified_log'])
-        session_data['unified_log'] = [t for t in session_data['unified_log'] if t.get('turn_id') not in ids_to_delete]
+        original_len = len(session_data.unified_log)
+        session_data.unified_log = [t for t in session_data.unified_log if t.get('turn_id') not in ids_to_delete]
         
-        if len(session_data['unified_log']) < original_len:
+        if len(session_data.unified_log) < original_len:
             await self.cog.session_manager._save_session_to_disk(self.session_key, 'global_chat', session_data)
 
             await self._load_current_session()
@@ -795,8 +790,8 @@ class WhisperHistoryView(BlockedGuard, ui.View):
         # The seat is found by the PID the whisper was logged against, which is how
         # _run_whisper_turn computed `target_pid` from that same seat.
         pm = self.cog.profile_manager
-        session = self.cog.multi_profile_channels.get(self.channel_id) or {}
-        target = next((p for p in session.get("profiles", [])
+        session = self.cog.multi_profile_channels.get(self.channel_id)
+        target = next((p for p in (session.profiles if session else [])
                        if pm._get_pid_from_name_any(p["owner_id"], p["profile_name"]) == whisper_turn.get("target_pid")),
                       None)
         if not target:
@@ -1039,30 +1034,30 @@ class WhisperActionView(BlockedGuard, ui.View):
             await interaction.response.edit_message(content=None, view=None, embed=dismissible(text_embed("Session not found or has ended.")))
             return
 
-        if not session.get("is_hydrated"):
-            session = await self.cog.session_manager._ensure_session_hydrated(self.channel_id, session.get("type", "multi"))
+        if not session.is_hydrated:
+            session = await self.cog.session_manager._ensure_session_hydrated(self.channel_id, session.config.type)
 
         if not session:
             await interaction.response.edit_message(content=None, view=None, embed=dismissible(text_embed("Failed to load session memory.")))
             return
 
         turn_ids_to_delete = {self.whisper_turn_id, self.response_turn_id}
-        original_log_len = len(session.get("unified_log", []))
+        original_log_len = len(session.unified_log)
         
         target_pid = None
-        for turn in session.get("unified_log", []):
+        for turn in session.unified_log:
             if turn.get("turn_id") in turn_ids_to_delete:
                 target_pid = turn.get("target_pid") or turn.get("speaker_pid")
                 break
 
-        session["unified_log"] = [
-            turn for turn in session.get("unified_log", [])
+        session.unified_log = [
+            turn for turn in session.unified_log
             if turn.get("turn_id") not in turn_ids_to_delete
         ]
 
-        if len(session["unified_log"]) < original_log_len and target_pid:
-            session_type = session.get("type", "multi")
-            await self.cog.session_manager._save_session_to_disk((self.channel_id, None, None), session_type, session["unified_log"])
+        if len(session.unified_log) < original_log_len and target_pid:
+            session_type = session.config.type
+            await self.cog.session_manager._save_session_to_disk((self.channel_id, None, None), session_type, session.unified_log)
             # Deleting the whisper turns themselves -- recompute rather than clearing
             # is_hydrated, which stranded the in-memory log past eviction.
             self.cog.session_manager._recompute_pending_whispers(session)
@@ -1081,10 +1076,10 @@ class SessionPromptModal(ui.Modal, title="Set Master Prompt"):
     def __init__(self, view: 'SessionConfigView'):
         super().__init__()
         self.view = view
-        if view.session.get("session_prompt"):
-            self.prompt_input.default = view.session.get("session_prompt")
+        if view.session.config.session_prompt:
+            self.prompt_input.default = view.session.config.session_prompt
     async def on_submit(self, interaction: discord.Interaction):
-        self.view.session["session_prompt"] = self.prompt_input.value or None
+        self.view.session.config.session_prompt = self.prompt_input.value or None
         self.view.cog.session_manager._save_multi_profile_sessions()
         await interaction.response.defer()
         await self.view.update_display()
@@ -1144,12 +1139,12 @@ class ProactivitySettingsModal(ui.Modal, title="Chance & Cooldown"):
     def __init__(self, view: 'SessionConfigView'):
         super().__init__()
         self.view = view
-        pro = view.session.get("proactivity", {})
+        pro = view.session.config.proactivity
         self.chance_input.default = str(pro.get("chance", 10))
         self.cooldown_input.default = str(pro.get("cooldown", 300))
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            pro = self.view.session.setdefault("proactivity", {})
+            pro = self.view.session.config.proactivity
             pro["chance"] = max(0, min(100, int(self.chance_input.value)))
             pro["cooldown"] = max(60, int(self.cooldown_input.value))
         except ValueError:
@@ -1167,12 +1162,12 @@ class DirectorInstructionsModal(ui.Modal, title="AI Director Instructions"):
     def __init__(self, view: 'SessionConfigView'):
         super().__init__()
         self.view = view
-        self.instructions_input.default = (view.session.get("proactivity", {}).get("director_instructions")
+        self.instructions_input.default = (view.session.config.proactivity.get("director_instructions")
                                            or DEFAULT_DIRECTOR_INSTRUCTIONS)
     async def on_submit(self, interaction: discord.Interaction):
         # Blank, or the shipped wording left as it was, is "the default": resolved
         # when it runs, so a better wording reaches this session too.
-        pro = self.view.session.setdefault("proactivity", {})
+        pro = self.view.session.config.proactivity
         ins_val = self.instructions_input.value.strip()
         if ins_val and ins_val != DEFAULT_DIRECTOR_INSTRUCTIONS:
             pro["director_instructions"] = ins_val
@@ -1196,13 +1191,13 @@ class CriticSettingsModal(ui.Modal, title="Lookback & Persistence"):
         self.view = view
         self.fields = ((self.lookback_input, "lookback", CRITIC_LOOKBACK_MIN, CRITIC_LOOKBACK_MAX),
                        (self.persistence_input, "persistence", CRITIC_PERSISTENCE_MIN, CRITIC_PERSISTENCE_MAX))
-        stored = view.session.get("critic") or {}
+        stored = view.session.config.critic or {}
         for field, key, _low, _high in self.fields:
             if key in stored:
                 field.default = str(stored[key])
 
     async def on_submit(self, interaction: discord.Interaction):
-        critic = self.view.session.setdefault("critic", {})
+        critic = self.view.session.config.critic
         for field, key, low, high in self.fields:
             value = field.value.strip()
             if not value:
@@ -1225,12 +1220,12 @@ class CriticInstructionsModal(ui.Modal, title="Critic Instructions"):
         super().__init__()
         self.view = view
         self.default = view.cog.profile_manager._default_critic_instructions()
-        self.instructions_input.default = (view.session.get("critic") or {}).get("instructions") or self.default
+        self.instructions_input.default = (view.session.config.critic or {}).get("instructions") or self.default
 
     async def on_submit(self, interaction: discord.Interaction):
         # Blank, or the default left as it was, is "the default": resolved when it runs, so
         # /mod's wording and a better shipped one reach this session too.
-        critic = self.view.session.setdefault("critic", {})
+        critic = self.view.session.config.critic
         value = self.instructions_input.value.strip()
         if value and value != self.default.strip():
             critic["instructions"] = value
@@ -1253,7 +1248,7 @@ class CompactionSettingsModal(ui.Modal, title="Compaction"):
         self.threshold_input.default = str(cfg["threshold"])
         self.chunk_input.default = str(cfg["chunk"])
         # Blank until a length is chosen, so an unset one keeps following the default.
-        if "max_words" in (view.session.get("compaction") or {}):
+        if "max_words" in (view.session.config.compaction or {}):
             self.length_input.default = str(cfg["max_words"])
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -1265,7 +1260,7 @@ class CompactionSettingsModal(ui.Modal, title="Compaction"):
             await interaction.response.send_message(embed=text_embed("❌ Turn counts and the length must be whole numbers."), ephemeral=True)
             return
 
-        cfg = self.view.session.setdefault("compaction", {})
+        cfg = self.view.session.config.compaction
         cfg["threshold"] = threshold
         cfg["chunk"] = chunk
         if length is None:
@@ -1281,7 +1276,7 @@ class CompactionSettingsModal(ui.Modal, title="Compaction"):
         if "max_words" in cfg:
             cfg["max_words"] = applied["max_words"]
         # New settings, so a summariser that failed before gets tried at the next round end.
-        self.view.session.pop("_compaction_retry_at", None)
+        self.view.session.runtime.compaction_retry_at = 0.0
 
         self.view.cog.session_manager._save_multi_profile_sessions()
         await interaction.response.defer()
@@ -1310,18 +1305,18 @@ class ResponseLimitModal(ui.Modal, title="Set Response Limit"):
     def __init__(self, view):
         super().__init__()
         self.view = view
-        if view.session.get("max_responses"):
-            self.limit_input.default = str(view.session.get("max_responses"))
+        if view.session.config.max_responses:
+            self.limit_input.default = str(view.session.config.max_responses)
     async def on_submit(self, interaction: discord.Interaction):
         val_str = self.limit_input.value.strip()
         if not val_str:
-            self.view.session["max_responses"] = 10
+            self.view.session.config.max_responses = 10
         else:
             try:
                 val = int(val_str)
                 if not (1 <= val <= 10):
                     raise ValueError()
-                self.view.session["max_responses"] = val
+                self.view.session.config.max_responses = val
             except ValueError:
                 self.view.notice = f"`{val_str}` is not a number from 1 to 10."
                 await interaction.response.defer()
@@ -1351,7 +1346,7 @@ class SettleWindowModal(ui.Modal, title="Settle Window"):
     def __init__(self, view: 'SessionConfigView'):
         super().__init__()
         self.view = view
-        stored = view.session.get("settle") or {}
+        stored = view.session.config.settle or {}
         for field, (key, _, _) in zip(self._inputs(), self.FIELDS):
             if key in stored:
                 field.default = f"{stored[key]:g}"
@@ -1375,19 +1370,19 @@ class SettleWindowModal(ui.Modal, title="Settle Window"):
             else:
                 settle[key] = value
         if not problems:
-            quiet, burst_cap, _ = self.view.cog.session_manager.settle_window({"settle": settle})
+            quiet, burst_cap, _ = self.view.cog.session_manager.settle_values(settle)
             if burst_cap < quiet:
                 problems.append(f"Maximum wait ({burst_cap:g} s) can't be shorter than the "
                                 f"quiet gap ({quiet:g} s).")
         if problems:
             self.view.notice = " ".join(problems)
         else:
-            self.view.session["settle"] = settle
+            self.view.session.config.settle = settle
             self.view.cog.session_manager._save_multi_profile_sessions()
         await interaction.response.defer()
         await self.view.update_display()
 
-def turn_order(session: Dict) -> List[Tuple[Optional[int], str]]:
+def turn_order(session: Session) -> List[Tuple[Optional[int], str]]:
     """Who speaks in what order, as (seat index, line); a heading's index is None.
 
     A running round shows its own order as the names, replies and handoffs move it
@@ -1395,7 +1390,7 @@ def turn_order(session: Dict) -> List[Tuple[Optional[int], str]]:
     from the seat after the last speaker (`rotated_cast`), or the cast as seated in
     Random mode. The seat index, plus one, is what `/session swap slot:` takes.
     """
-    profiles = session.get('profiles') or []
+    profiles = session.profiles or []
     seat_of = {(p['owner_id'], p['profile_name']): n for n, p in enumerate(profiles)}
 
     def line(p, lead):
@@ -1405,8 +1400,8 @@ def turn_order(session: Dict) -> List[Tuple[Optional[int], str]]:
         slot = f"slot {n + 1}" if n is not None else "guest" if p.get('ephemeral') else "removed"
         return n, f"{lead} `{p['profile_name']}` · {how} · {state} · {slot}"
 
-    order, at = session.get('round_order') or ((), 0)
-    if session.get('is_running') and order:
+    order, at = session.runtime.round_order or ((), 0)
+    if session.runtime.is_running and order:
         # A seat removed since the round began is skipped when its turn comes (the worker's
         # `_may_still_speak`), so it is not listed as waiting -- only as having spoken.
         shown = [(i, p) for i, p in enumerate(order)
@@ -1421,7 +1416,7 @@ def turn_order(session: Dict) -> List[Tuple[Optional[int], str]]:
             entries += [line(p, "·") for p in rest]
         return entries
 
-    if session.get('session_mode', 'sequential') == 'random':
+    if session.config.session_mode == 'random':
         return [(None, "**Next round** — random order; a seat named goes first")] + [
             line(p, "·") for p in profiles]
     entries, n = [(None, "**Next round** — each at its chance; a seat named goes first")], 0
@@ -1473,7 +1468,7 @@ class _TurnOrderView(BlockedGuard, ui.View):
         start = self.current_page * self.items_per_page
         page = entries[start:start + self.items_per_page]
         why = silent_seats(
-            self.cog, self.cog.bot.get_channel(self.channel_id), self.session.get('profiles') or [],
+            self.cog, self.cog.bot.get_channel(self.channel_id), self.session.profiles or [],
             [n for n, _ in page if n is not None])
         self.page = [(n, f"{text} · ⛔ {why[n]}" if n in why else text) for n, text in page]
         self.render()
@@ -1489,7 +1484,7 @@ class _TurnOrderView(BlockedGuard, ui.View):
         raise NotImplementedError
 
     def order_text(self) -> str:
-        if not self.session.get('profiles'):
+        if not self.session.profiles:
             return "*No participants*"
         return "\n".join(text for _, text in self.page)
 
@@ -1502,10 +1497,10 @@ class SessionSwapListView(_TurnOrderView):
         super().__init__(cog, interaction, session, timeout=180)
 
     def render(self):
-        owner_user = self.cog.bot.get_user(self.session.get('owner_id'))
+        owner_user = self.cog.bot.get_user(self.session.config.owner_id)
         admin_name = owner_user.name if owner_user else "Unknown Admin"
         self.embed = discord.Embed(
-            title=f"Current Participants ({len(self.session.get('profiles') or [])})",
+            title=f"Current Participants ({len(self.session.profiles or [])})",
             description=f"**Session Admin:** {admin_name}\n\n{self.order_text()}",
             color=discord.Color.purple()
         )
@@ -1513,25 +1508,25 @@ class SessionSwapListView(_TurnOrderView):
 
 
 class SessionView(_TurnOrderView):
-    def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, session: Dict):
+    def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, session: Session):
         self.channel_name = interaction.channel.name
         super().__init__(cog, interaction, session, timeout=600)
 
     def render(self):
         session = self.session
-        owner_id = session.get("owner_id")
+        owner_id = session.config.owner_id
         owner = self.cog.bot.get_user(owner_id)
-        started = session.get("started", True)
+        started = session.config.started
         embed = discord.Embed(title=f"Session Info: #{self.channel_name}",
                               description=self.order_text(), color=discord.Color.gold())
         embed.add_field(name="Status", value="`Live`" if started else "`Draft`", inline=True)
         embed.add_field(name="Session Type", value="Chat Session", inline=True)
         embed.add_field(name="Session Admin", value=owner.name if owner else f"ID: {owner_id}", inline=True)
-        embed.add_field(name="Participants", value=str(len(session.get("profiles") or [])), inline=True)
-        if session.get("session_prompt"):
-            prompt_val = session["session_prompt"]
+        embed.add_field(name="Participants", value=str(len(session.profiles or [])), inline=True)
+        if session.config.session_prompt:
+            prompt_val = session.config.session_prompt
             embed.add_field(name="Master Prompt", value=prompt_val[:200] + "..." if len(prompt_val) > 200 else prompt_val, inline=False)
-        pro = session.get("proactivity", {})
+        pro = session.config.proactivity
         if pro.get("enabled"):
             embed.add_field(name="Proactivity", value=f"**ON** | Chance: {pro.get('chance')}% | Cooldown: {pro.get('cooldown')}s", inline=False)
         embed.set_footer(text=("Draft — start it from /session config. · " if not started else "")
@@ -1542,7 +1537,7 @@ class SessionView(_TurnOrderView):
         # select with two options of one value.
         options = []
         for n in dict.fromkeys(n for n, _ in self.page if n is not None):
-            p = session['profiles'][n]
+            p = session.profiles[n]
             # Resolved as the save stamps it: a seat seated before stamping has none yet.
             pid = p.get("pid") or self.cog.profile_manager._get_pid_from_name_any(
                 p["owner_id"], p["profile_name"])
@@ -1556,7 +1551,7 @@ class SessionView(_TurnOrderView):
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         idx = int(self.select.values[0])
-        participant = self.session["profiles"][idx]
+        participant = self.session.profiles[idx]
         
         embed = await self.cog.profile_dashboard._build_profile_embed(
             participant['owner_id'], participant['profile_name'], self.channel_id,
@@ -1564,7 +1559,7 @@ class SessionView(_TurnOrderView):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
 class SessionConfigView(BlockedGuard, ui.View):
-    def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, session: dict):
+    def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, session: Session):
         super().__init__(timeout=600)
         self.cog = cog
         self.original_interaction = interaction
@@ -1634,7 +1629,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         """
         viewer_id = int(self.original_interaction.user.id)
         if any(p.get('method') == 'child_bot' and int(p.get('owner_id', 0)) == viewer_id
-               for p in self.session.get('profiles', [])):
+               for p in self.session.profiles):
             return True
         clients = self.cog.child_bot_manager.clients
         guild_id = self.original_interaction.guild_id
@@ -1677,7 +1672,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         viewer_id = int(self.original_interaction.user.id)
         system_owner = int(defaultConfig.DISCORD_OWNER_ID)
         items = []
-        for p in self.session.get('profiles', []):
+        for p in self.session.profiles:
             owner_id = int(p.get('owner_id', 0))
             if owner_id == viewer_id or owner_id == system_owner:
                 continue
@@ -1774,7 +1769,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         """
         if self._seated_cache is None:
             self._seated_cache = {self._participant_key(p): p
-                                  for p in self.session.get('profiles', [])}
+                                  for p in self.session.profiles}
         return self._seated_cache
 
     def _seated(self, participant) -> Optional[Dict]:
@@ -1855,7 +1850,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         index = self._seated_index()
         channel = self._live_channel()
         for item in items:
-            if len(self.session['profiles']) >= 200:
+            if len(self.session.profiles) >= 200:
                 break
             participant = self._build_participant(item)
             if not participant:
@@ -1876,7 +1871,7 @@ class SessionConfigView(BlockedGuard, ui.View):
             if refusal:
                 blocked.append((participant['profile_name'], refusal))
                 continue
-            self.session['profiles'].append(participant)
+            self.session.profiles.append(participant)
             index[key] = participant
         return blocked
 
@@ -1905,8 +1900,8 @@ class SessionConfigView(BlockedGuard, ui.View):
             drop.add(self._participant_key(participant))
         if not drop:
             return
-        self.session['profiles'] = [
-            p for p in self.session['profiles']
+        self.session.profiles = [
+            p for p in self.session.profiles
             if self._participant_key(p) not in drop]
         self._seated_cache = None
 
@@ -1936,7 +1931,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         # Only a live session needs telling. Seating a cast into a draft announces
         # nothing -- Start / Update Session does that for the whole cast at once.
         if self.cog.session_manager.is_started(self.session):
-            for p_data in self.session.get('profiles', []):
+            for p_data in self.session.profiles:
                 if p_data.get('method') == 'child_bot':
                     await self.cog.manager_queue.put({
                         "action": "send_to_child", "bot_id": p_data['bot_id'],
@@ -2241,7 +2236,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         # the one control on the Cast tab that reaches past their own characters and
         # empties everybody's. There is nothing to learn from seeing it, and the
         # dropdown still clears what is theirs.
-        if self.session.get('profiles') and self._viewer_is_admin():
+        if self.session.profiles and self._viewer_is_admin():
             async def clear_cast_cb(i: discord.Interaction):
                 # Not drawn for a member, but this view lives ten minutes and a role
                 # can go inside one -- so, like the tab bar, it is re-tested here.
@@ -2251,8 +2246,8 @@ class SessionConfigView(BlockedGuard, ui.View):
                         "still unseat your own characters from the dropdown."),
                         ephemeral=True)
                     return
-                removed = list(self.session.get('profiles', []))
-                self.session['profiles'] = []
+                removed = list(self.session.profiles)
+                self.session.profiles = []
                 self.cog.session_manager._save_multi_profile_sessions()
 
                 # Child bots hold their own per-channel session state, so dropping
@@ -2279,10 +2274,10 @@ class SessionConfigView(BlockedGuard, ui.View):
                 self.current_page = 0
                 await i.response.defer()
                 await self.update_display()
-            add_button(self, f"Clear Cast ({len(self.session['profiles'])})", clear_cast_cb,
+            add_button(self, f"Clear Cast ({len(self.session.profiles)})", clear_cast_cb,
                        style=discord.ButtonStyle.secondary, row=2)
 
-        profiles = self.session.get('profiles', [])
+        profiles = self.session.profiles
         start_p = self.current_page * 20 if len(profiles) > 20 else 0
         shown = range(start_p, min(start_p + 20, len(profiles)))
         why = silent_seats(self.cog, self._live_channel(), profiles, shown)
@@ -2304,11 +2299,11 @@ class SessionConfigView(BlockedGuard, ui.View):
     def _render_config(self, embed: discord.Embed):
         """Session-wide behaviour: execution mode, master prompt, features, response limit, settle window, cast access."""
         embed.description = "Configure session-wide behavior."
-        mp = self.session.get("session_prompt")
-        response_limit = self.session.get("max_responses", 10)
-        policy = self.session.get("cast_policy", DEFAULT_CAST_POLICY)
+        mp = self.session.config.session_prompt
+        response_limit = self.session.config.max_responses
+        policy = self.session.config.cast_policy
 
-        embed.add_field(name="Execution Mode", value=f"`{self.session.get('session_mode', 'sequential').title()}`", inline=True)
+        embed.add_field(name="Execution Mode", value=f"`{self.session.config.session_mode.title()}`", inline=True)
         embed.add_field(name="Master Prompt", value=f"`{'Set' if mp else 'Not Set'}`", inline=True)
         embed.add_field(name="Cast Access", value=f"`{CAST_POLICY_LABELS.get(policy, policy)}`", inline=True)
 
@@ -2346,7 +2341,7 @@ class SessionConfigView(BlockedGuard, ui.View):
                     embed=text_embed("Only a server administrator can change who may edit this session."),
                     ephemeral=True)
                 return
-            self.session["cast_policy"] = i.data['values'][0]
+            self.session.config.cast_policy = i.data['values'][0]
             await self._save_and_repaint(i)
         policy_sel.callback = policy_cb
         self.add_item(policy_sel)
@@ -2354,9 +2349,9 @@ class SessionConfigView(BlockedGuard, ui.View):
         # Bot owner only, and hidden rather than greyed: it is not a server's setting.
         # Off drops <content_policy> from this session's replies; <hard_limits> stays.
         if int(self.original_interaction.user.id) == int(defaultConfig.DISCORD_OWNER_ID):
-            policy_on = self.session.get("content_policy", True)
+            policy_on = self.session.config.content_policy
             self._add_toggle(f"Content Policy: {'ON' if policy_on else 'OFF'}", policy_on,
-                             lambda v: self.session.__setitem__("content_policy", v),
+                             lambda v: setattr(self.session.config, "content_policy", v),
                              row=2, on_off_style=True)
 
     def _token_advice(self):
@@ -2364,22 +2359,22 @@ class SessionConfigView(BlockedGuard, ui.View):
         read with its own profile's config."""
         pm = self.cog.profile_manager
         seats = []
-        for seat in self.session.get("profiles", []):
+        for seat in self.session.profiles:
             borrowed = seat["profile_name"] in pm._get_user_index(seat["owner_id"]).get("borrowed", [])
             seats.append((seat, pm._get_profile_config(seat["owner_id"], seat["profile_name"], borrowed) or {}))
         guild = getattr(self.original_interaction.channel, "guild", None)
         return session_advice(self.session, seats,
                               settle=self.cog.session_manager.settle_window(self.session),
                               compaction=resolve_compaction_settings(self.session),
-                              director=director_enabled(self.session.get("proactivity")),
+                              director=director_enabled(self.session.config.proactivity),
                               custom_emojis=bool(getattr(guild, "emojis", None)))
 
     async def _open_token_advice(self, i: discord.Interaction):
         await i.response.defer()
         # Measured off the log, so it is loaded first, as Start / Update does.
-        if not self.session.get("is_hydrated"):
+        if not self.session.is_hydrated:
             hydrated = await self.cog.session_manager._ensure_session_hydrated(
-                self.original_interaction.channel_id, self.session.get("type", "multi"))
+                self.original_interaction.channel_id, self.session.config.type)
             if hydrated:
                 self.session = hydrated
         self.advice_open = True
@@ -2403,7 +2398,7 @@ class SessionConfigView(BlockedGuard, ui.View):
             embed.add_field(name="Its settings", value="Nothing here costs more than one reply to each "
                             "message would.", inline=False)
 
-        costs = cast_costs(self.session.get("unified_log") or [], self.session.get("profiles", []))
+        costs = cast_costs(self.session.unified_log or [], self.session.profiles)
         lines = []
         for name, cost in costs[:10]:
             if cost is None:
@@ -2510,20 +2505,20 @@ class SessionConfigView(BlockedGuard, ui.View):
     def _config_summary(self, key: str) -> str:
         """A setting's current value, in a few words, for the dropdown and the tab."""
         if key == "execution":
-            return self.session.get("session_mode", "sequential").title()
+            return self.session.config.session_mode.title()
         if key == "prompt":
-            return "Set" if self.session.get("session_prompt") else "Not set"
+            return "Set" if self.session.config.session_prompt else "Not set"
         if key == "features":
             access = [feature_access(self.session, k) for k in SESSION_FEATURES]
-            tts = "TTS on" if self.session.get("audio_mode", "off") == "on" else "TTS off"
+            tts = "TTS on" if self.session.config.audio_mode == "on" else "TTS off"
             return " · ".join([f"{access.count(a)} {FEATURE_ACCESS_LABELS[a].lower()}"
                                for a in FEATURE_ACCESS_LABELS if a in access] + [tts])
         if key == "limit":
-            return f"{self.session.get('max_responses', 10)} per round"
+            return f"{self.session.config.max_responses} per round"
         if key == "server":
-            return "On" if self.session.get("server_context", True) else "Off"
+            return "On" if self.session.config.server_context else "Off"
         if key == "animated":
-            return ANIMATED_IMAGE_MODES[self.session.get("animated_images") or "frames"]
+            return ANIMATED_IMAGE_MODES[self.session.config.animated_images or "frames"]
         if key == "critic":
             return resolve_critic_settings(self.session)["mode"].title()
         quiet, burst_cap, typing_cap = self.cog.session_manager.settle_window(self.session)
@@ -2560,42 +2555,42 @@ class SessionConfigView(BlockedGuard, ui.View):
         session = self.session
 
         if key == "execution":
-            mode = session.get("session_mode", "sequential")
+            mode = session.config.session_mode
             for value in ("sequential", "random"):
                 self._screen_button(
-                    value.title(), lambda v=value: session.__setitem__("session_mode", v),
+                    value.title(), lambda v=value: setattr(session.config, "session_mode", v),
                     style=discord.ButtonStyle.primary if value == mode else discord.ButtonStyle.secondary,
                     disabled=value == mode)
         elif key == "prompt":
-            mp = session.get("session_prompt")
+            mp = session.config.session_prompt
             embed.add_field(name="Current", value=f"```{mp[:1000]}```" if mp else "`Not set`",
                             inline=False)
             self._add_modal_button("Edit", SessionPromptModal)
-            self._screen_button("Clear", lambda: session.__setitem__("session_prompt", None),
+            self._screen_button("Clear", lambda: setattr(session.config, "session_prompt", None),
                                 style=discord.ButtonStyle.danger, disabled=not mp)
         elif key == "features":
             self._render_features_screen(embed)
         elif key == "limit":
-            embed.add_field(name="Current", value=f"`{session.get('max_responses', 10)}` per round",
+            embed.add_field(name="Current", value=f"`{session.config.max_responses}` per round",
                             inline=False)
             self._add_modal_button("Edit", ResponseLimitModal)
         elif key == "server":
-            on = bool(session.get("server_context", True))
+            on = bool(session.config.server_context)
             self._screen_button(
                 f"Server Context: {'On' if on else 'Off'}",
-                lambda: session.__setitem__("server_context", not on),
+                lambda: setattr(session.config, "server_context", not on),
                 style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
         elif key == "animated":
             # Sparse: the default is stored as nothing, so "unset" survives a new default.
-            mode = session.get("animated_images") or "frames"
+            mode = session.config.animated_images or "frames"
             for value, name in ANIMATED_IMAGE_MODES.items():
                 self._screen_button(
-                    name, lambda v=value: session.pop("animated_images", None) if v == "frames"
-                    else session.__setitem__("animated_images", v),
+                    name, lambda v=value: setattr(session.config, "animated_images",
+                                                  None if v == "frames" else v),
                     style=discord.ButtonStyle.primary if value == mode else discord.ButtonStyle.secondary,
                     disabled=value == mode)
         elif key == "settle":
-            stored = session.get("settle") or {}
+            stored = session.config.settle or {}
             values = self.cog.session_manager.settle_window(session)
             for (field, name), value in zip((("quiet", "Quiet gap"), ("max", "Maximum wait"),
                                              ("typing", "Typing wait")), values):
@@ -2603,7 +2598,7 @@ class SessionConfigView(BlockedGuard, ui.View):
                 embed.add_field(name=name, value=f"`{shown}`" + ("" if field in stored else " (default)"),
                                 inline=True)
             self._add_modal_button("Edit Values…", SettleWindowModal)
-            self._screen_button("Reset to Defaults", lambda: session.pop("settle", None),
+            self._screen_button("Reset to Defaults", lambda: setattr(session.config, "settle", {}),
                                 disabled=not stored)
         elif key == "critic":
             self._render_critic_screen(embed)
@@ -2626,13 +2621,13 @@ class SessionConfigView(BlockedGuard, ui.View):
         def state(key: str) -> str:
             return FEATURE_ACCESS_LABELS[feature_access(session, key)]
 
-        tts_on = session.get("audio_mode", "off") == "on"
+        tts_on = session.config.audio_mode == "on"
         embed.add_field(name="Now", inline=False, value="\n".join(
             [f"{emoji} **{label}**: {state(key)}" for key, (label, emoji, _) in SESSION_FEATURES.items()]
             + [f"🔊 **Text-to-Speech**: {'On' if tts_on else 'Off'}"]))
 
         def apply(value):
-            features = session.setdefault("features", {})
+            features = session.config.features
             reading = feature_access(session, "read_reactions")
             for key in picks:
                 if value == FEATURE_DEFAULT_ACCESS.get(key, "admins"):
@@ -2642,7 +2637,7 @@ class SessionConfigView(BlockedGuard, ui.View):
             # A reaction held under the old setting never commits under one that would not
             # have caught it.
             if feature_access(session, "read_reactions") != reading:
-                session.pop("pending_reactions", None)
+                session.runtime.pending_reactions = {}
         # One shared setting is shown as current; a mixed selection has none.
         shared = {feature_access(session, key) for key in picks}
         current = next(iter(shared)) if len(shared) == 1 else None
@@ -2667,7 +2662,7 @@ class SessionConfigView(BlockedGuard, ui.View):
 
         self._screen_button(
             f"Text-to-Speech: {'On' if tts_on else 'Off'}",
-            lambda: session.__setitem__("audio_mode", "off" if tts_on else "on"), row=2, emoji="🔊",
+            lambda: setattr(session.config, "audio_mode", "off" if tts_on else "on"), row=2, emoji="🔊",
             style=discord.ButtonStyle.success if tts_on else discord.ButtonStyle.secondary)
 
     def _render_critic_screen(self, embed: discord.Embed):
@@ -2678,12 +2673,12 @@ class SessionConfigView(BlockedGuard, ui.View):
         full = critic["mode"] == "full"
 
         def store() -> dict:
-            return session.setdefault("critic", {})
+            return session.config.critic
 
         def identity(seat) -> str:
             return self.cog.session_manager.participant_identity(seat)[1]
 
-        cast = session.get("profiles", [])
+        cast = session.profiles
         left_out = [p["profile_name"] for p in cast if identity(p) in critic["skip"]]
         embed.add_field(name="Mode", value=f"**`{critic['mode'].upper()}`**" if critic["enabled"] else "`OFF`")
         embed.add_field(name="Scope", value="`Session` · the whole cast's replies" if critic["scope"] == "session"
@@ -2696,7 +2691,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         embed.add_field(name="Full mode", value="\n".join([
             f"Instructions: {'custom' if store().get('instructions') else 'default'}.",
             *chain_lines("Models", *self.cog.api_service.model_chain(
-                session.get("critic") or {}, "critic_model", session.get("owner_id"),
+                session.config.critic or {}, "critic_model", session.config.owner_id,
                 guild_id=self.original_interaction.guild_id)),
             *([] if full else ["-# Used in Full only."])]), inline=False)
 
@@ -2757,12 +2752,12 @@ class SessionConfigView(BlockedGuard, ui.View):
 
     def _render_reactivity(self, embed: discord.Embed):
         """Per-participant response chance and wakewords."""
-        names_on = self.session.get('name_wakewords', True)
+        names_on = self.session.config.name_wakewords
         embed.description = (
             "How likely each character is to answer, and which words call it.\n"
             + ("-# A character's **name** is a wakeword too: whoever says it, that character answers next."
                if names_on else "-# Names are **not** wakewords: only the words set below call a character."))
-        profiles = self.session.get('profiles', [])
+        profiles = self.session.profiles
         total_items = len(profiles)
         num_pages = max(1, (total_items - 1) // 20 + 1)
         
@@ -2849,7 +2844,7 @@ class SessionConfigView(BlockedGuard, ui.View):
 
         async def names_callback(i: discord.Interaction):
             if self._viewer_is_admin():
-                self.session['name_wakewords'] = not names_on
+                self.session.config.name_wakewords = not names_on
                 self.cog.session_manager._save_multi_profile_sessions()
             await i.response.defer()
             await self.update_display()
@@ -2860,7 +2855,7 @@ class SessionConfigView(BlockedGuard, ui.View):
     def _render_proactivity(self, embed: discord.Embed):
         """Characters speaking unprompted: the quiet-channel round, the Director's note for it,
         and follow-ups. One field and one button row each, its switch first."""
-        pro = self.session.get("proactivity", {})
+        pro = self.session.config.proactivity
         enabled, dir_on, follow_ups_on = pro.get("enabled", False), director_enabled(pro), bool(pro.get("follow_ups"))
         channel_id = self.original_interaction.channel_id
 
@@ -2876,7 +2871,7 @@ class SessionConfigView(BlockedGuard, ui.View):
             f"{on(dir_on)} · Gives each proactive round a scene event to react to. "
             f"Instructions: {'custom' if pro.get('director_instructions') else 'default'}.",
             *chain_lines("Models", *self.cog.api_service.model_chain(
-                director_model_config(pro), "director_model", self.session.get("owner_id"),
+                director_model_config(pro), "director_model", self.session.config.owner_id,
                 guild_id=self.original_interaction.guild_id)),
             *([] if enabled else ["-# Idle while Proactivity is off."])]), inline=False)
         embed.add_field(name="Follow-ups", value=(
@@ -2885,14 +2880,14 @@ class SessionConfigView(BlockedGuard, ui.View):
             "-# About 160 tokens of rules on every reply, in the cached part of the prompt."), inline=False)
 
         def set_proactivity(flag: bool):
-            self.session.setdefault("proactivity", {})["enabled"] = flag
+            self.session.config.proactivity["enabled"] = flag
             self.cog.session_manager.arm_proactivity(channel_id, self.session)
         self._add_toggle(f"Proactivity: {'ON' if enabled else 'OFF'}", enabled, set_proactivity, row=0, on_off_style=True)
         self._add_modal_button("Chance & Cooldown\u2026", ProactivitySettingsModal, row=0,
                                style=discord.ButtonStyle.secondary)
 
         def set_director(flag: bool):
-            self.session.setdefault("proactivity", {})["director_enabled"] = flag
+            self.session.config.proactivity["director_enabled"] = flag
         self._add_toggle(f"Director: {'ON' if dir_on else 'OFF'}", dir_on, set_director, row=1, on_off_style=True)
         self._add_modal_button("Director Instructions\u2026", DirectorInstructionsModal, row=1,
                                style=discord.ButtonStyle.secondary)
@@ -2905,7 +2900,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         add_button(self, "Director Model\u2026", open_director_models, row=1)
 
         def set_follow_ups(flag: bool):
-            self.session.setdefault("proactivity", {})["follow_ups"] = flag
+            self.session.config.proactivity["follow_ups"] = flag
             # A follow-up already waiting keeps the clock with Proactivity off.
             self.cog.session_manager.arm_proactivity(channel_id, self.session)
         self._add_toggle(f"Follow-ups: {'ON' if follow_ups_on else 'OFF'}", follow_ups_on, set_follow_ups,
@@ -2927,10 +2922,10 @@ class SessionConfigView(BlockedGuard, ui.View):
         embed.add_field(name="Fold Size", value=f"`{cfg['chunk']}` turns", inline=True)
         embed.add_field(name="Length", value=f"About `{cfg['max_words']}` words", inline=True)
         embed.add_field(name="Models", value="\n".join(chain_lines("Summariser", *self.cog.api_service.model_chain(
-            compaction_model_config(self.session), "compaction_model", self.session.get("owner_id"),
+            compaction_model_config(self.session), "compaction_model", self.session.config.owner_id,
             guild_id=self.original_interaction.guild_id))), inline=False)
 
-        log = self.session.get("unified_log") or []
+        log = self.session.unified_log or []
         visible = sum(
             1 for t in log
             if not t.get("type") and not t.get("compacted") and not t.get("is_hidden")
@@ -2955,7 +2950,7 @@ class SessionConfigView(BlockedGuard, ui.View):
 
         self._add_toggle(
             "Toggle Compaction", enabled,
-            lambda on: self.session.setdefault("compaction", {}).__setitem__("enabled", on),
+            lambda on: self.session.config.compaction.__setitem__("enabled", on),
             on_off_style=True)
         self._add_modal_button("Edit Settings", CompactionSettingsModal)
 
@@ -2984,7 +2979,7 @@ class SessionConfigView(BlockedGuard, ui.View):
                    style=discord.ButtonStyle.secondary, disabled=not synopses)
 
     def _latest_synopsis(self) -> str:
-        return next((t.get("content", "") for t in reversed(self.session.get("unified_log") or [])
+        return next((t.get("content", "") for t in reversed(self.session.unified_log or [])
                      if t.get("type") == "synopsis"), "")
 
     async def _run_manual_compaction(self, i: discord.Interaction, **kwargs):
@@ -3045,7 +3040,7 @@ class SessionConfigView(BlockedGuard, ui.View):
                 return
             await i.response.defer()
 
-            self.session["started"] = True
+            self.session.config.started = True
             self.cog.session_manager._save_multi_profile_sessions()
 
             # A profile edited since it was judged -- an import, a restore, a bulk apply --
@@ -3053,19 +3048,19 @@ class SessionConfigView(BlockedGuard, ui.View):
             # hashes the whole persona. Fire-and-forget, since a stale verdict only errs
             # towards the previous, stricter answer while the recheck lands.
             for owner_id, name in {(p["owner_id"], p["profile_name"])
-                                   for p in self.session.get("profiles", [])}:
+                                   for p in self.session.profiles}:
                 asyncio.create_task(self.cog.content_rating.resolve_stale_rating(owner_id, name))
 
-            if not self.session.get("is_hydrated"):
+            if not self.session.is_hydrated:
                 hydrated = await self.cog.session_manager._ensure_session_hydrated(
-                    self.original_interaction.channel_id, self.session.get("type", "multi"))
+                    self.original_interaction.channel_id, self.session.config.type)
                 if hydrated:
-                    hydrated["started"] = True
+                    hydrated.config.started = True
                     self.session = hydrated
 
             channel_id = self.original_interaction.channel_id
             self.cog.session_manager.arm_proactivity(channel_id, self.session)
-            for p in self.session.get("profiles", []):
+            for p in self.session.profiles:
                 if p.get("method") != "child_bot" or not p.get("bot_id"):
                     continue
                 await self.cog.manager_queue.put({
@@ -3074,7 +3069,7 @@ class SessionConfigView(BlockedGuard, ui.View):
 
             await self.update_display()
 
-            count = len(self.session.get("profiles", []))
+            count = len(self.session.profiles)
             if not count:
                 note = "Session is live, but the cast is empty — nobody will answer."
             else:
@@ -3082,7 +3077,7 @@ class SessionConfigView(BlockedGuard, ui.View):
             # The moment an admin is here and able to fix it; nothing else tells them.
             from .gui_start import _child_bot_gaps, _missing_permissions, _permission_warning
             mine = _missing_permissions(i)
-            children = _child_bot_gaps(self.cog, i.guild, channel_id, self.session.get("profiles", []))
+            children = _child_bot_gaps(self.cog, i.guild, channel_id, self.session.profiles)
             if mine or children:
                 note += "\n\n" + _permission_warning(mine, children)
             await i.followup.send(embed=text_embed(("▶️ " if not was_started else "🔄 ") + note), ephemeral=True)
@@ -3447,7 +3442,7 @@ class GenerationTraceView(BlockedGuard, ui.View):
 
 
 class SessionAuditView(BlockedGuard, ui.View):
-    def __init__(self, cog, interaction: discord.Interaction, session: dict, channel_id: int):
+    def __init__(self, cog, interaction: discord.Interaction, session: Session, channel_id: int):
         super().__init__(timeout=600)
         self.cog = cog
         self.original_interaction = interaction
@@ -3461,14 +3456,14 @@ class SessionAuditView(BlockedGuard, ui.View):
         self.current_page = 0
         self.num_pages = 1
         
-        self.all_turns = self.session.get("unified_log", []) or []
+        self.all_turns = self.session.unified_log or []
         if self.all_turns:
             self.selected_turn_id = self.all_turns[-1].get("turn_id")
             self.batch_start_id = self.all_turns[0].get("turn_id")
             self.batch_end_id = self.all_turns[-1].get("turn_id")
             self.current_page = max(0, (len(self.all_turns) - 1) // 20)
             
-        profiles = self.session.get("profiles", [])
+        profiles = self.session.profiles
         if profiles:
             self.simulate_profile_key = f"{profiles[0]['owner_id']}:{profiles[0]['profile_name']}"
 
@@ -3560,14 +3555,14 @@ class SessionAuditView(BlockedGuard, ui.View):
 
         # Contextual Dropdowns
         if self.mode == "inspector":
-            self.all_turns = self.session.get("unified_log", []) or []
+            self.all_turns = self.session.unified_log or []
             self._add_paged_select(
                 self.all_turns, "Select a turn to inspect...", "selected_turn_id",
                 self._turn_option, nav_suffix=" of turns", always_show_jump=True)
 
         elif self.mode == "simulator":
             self._add_paged_select(
-                self.session.get("profiles", []) or [],
+                self.session.profiles or [],
                 "Select a profile to simulate next turn...", "simulate_profile_key",
                 lambda p, _idx, current: discord.SelectOption(
                     label=p['profile_name'][:100],
@@ -3576,7 +3571,7 @@ class SessionAuditView(BlockedGuard, ui.View):
                 nav_suffix=" of profiles")
 
         elif self.mode == "batch":
-            self.all_turns = self.session.get("unified_log", []) or []
+            self.all_turns = self.session.unified_log or []
             # Two selects over one shared page cursor: turning the page on either moves
             # both, which is why they are built from the same item list and page state.
             self._add_paged_select(self.all_turns, "Select Start Turn...", "batch_start_id",
@@ -3656,7 +3651,7 @@ class SessionAuditView(BlockedGuard, ui.View):
         content = turn.get("content") or ""
         lines = [f"├── Kind: `{self._SYSTEM_KIND_LABELS[kind]}`",
                  f"├── Timestamp: {turn_timestamp(turn)}"]
-        synopsis_on = self.cog.session_manager.compaction_enabled(self.session)
+        synopsis_on = compaction_enabled(self.session)
 
         if kind == "synopsis":
             latest = next((t for t in reversed(log) if t.get("type") == "synopsis"), None)
@@ -3693,7 +3688,7 @@ class SessionAuditView(BlockedGuard, ui.View):
         """The session's follow-ups: how many were set and raised, and each still waiting --
         due ones waiting for their person to speak. Shown once the switch or the log has any."""
         seats = [(p, p.get("pid") or self.cog.profile_manager._get_pid_from_name_any(p['owner_id'], p['profile_name']))
-                 for p in self.session.get("profiles") or []]
+                 for p in self.session.profiles or []]
         made, raised, waiting = follow_ups.summary(log, seats, time.time())
         if not (made or follow_ups.enabled(self.session)):
             return
@@ -3711,7 +3706,7 @@ class SessionAuditView(BlockedGuard, ui.View):
     def _build_embed(self) -> discord.Embed:
         try:
             embed = discord.Embed(title=f"Chat Session Diagnostic: #{self.original_interaction.channel.name}", color=discord.Color.brand_green())
-            log = self.session.get("unified_log", [])
+            log = self.session.unified_log
 
             if self.mode == "overview":
                 total_in = 0
@@ -3738,7 +3733,7 @@ class SessionAuditView(BlockedGuard, ui.View):
                 embed.description = "Session Overview"
                 cost_line = (f"Estimated Session API Cost: `~${total_cost:.4f} USD`" if estimated
                              else f"Session API Cost (billed): `${total_cost:.4f} USD`")
-                embed.add_field(name="1. Overall Session Telemetry", value=f"├── Active Participants: `{len(self.session.get('profiles', []))}` Profiles\n├── Total Session Turns: `{len(log)}`\n├── Total Input Tokens Processed: `{total_in:,}`{f' (Cached: `{total_cached:,}`)' if total_cached else ''}\n├── Total Output Tokens Generated: `{total_out:,}`\n└── {cost_line}", inline=False)
+                embed.add_field(name="1. Overall Session Telemetry", value=f"├── Active Participants: `{len(self.session.profiles)}` Profiles\n├── Total Session Turns: `{len(log)}`\n├── Total Input Tokens Processed: `{total_in:,}`{f' (Cached: `{total_cached:,}`)' if total_cached else ''}\n├── Total Output Tokens Generated: `{total_out:,}`\n└── {cost_line}", inline=False)
                 
                 avg_lat = sum(durations) / len(durations) if durations else 0.0
                 embed.add_field(name="2. System Health Checks", value=f"└── Model Latency Average: `{avg_lat:.2f}s`", inline=False)
@@ -3798,9 +3793,9 @@ class SessionAuditView(BlockedGuard, ui.View):
                         # entries counted folded, muted and synopsis turns and other
                         # participants' whispers, none of which the prompt carries.
                         bot_pid = self.cog.profile_manager._get_pid_from_name_any(o_id, p_name)
-                        history = self.cog.session_manager._build_history_for_participant(
-                            log, bot_pid, p_cfg, len(self.session.get("profiles", [])) or 1,
-                            hide_folded=self.cog.session_manager.compaction_enabled(self.session))
+                        history = build_history_for_participant(
+                            log, bot_pid, p_cfg, len(self.session.profiles) or 1,
+                            hide_folded=compaction_enabled(self.session))
                         hist_str = "\n".join(part for content in history
                                              for part in content.get("parts", []) if isinstance(part, str))
                         hist_toks = _estimate_text_tokens(hist_str)

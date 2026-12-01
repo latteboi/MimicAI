@@ -215,7 +215,7 @@ class EventListeners:
                 or not self.session_manager.is_started(session)):
             return
         now = time.monotonic()
-        typing = session.setdefault('typing', {})
+        typing = session.runtime.typing
         for uid in [u for u, (_, last) in typing.items() if now - last > 2 * TYPING_INDICATOR_SECONDS]:
             del typing[uid]
         typing.setdefault(user.id, [now, now])[1] = now
@@ -263,7 +263,8 @@ class EventListeners:
 
         # Sending ends a typing indicator, and Discord says nothing when it does. A round
         # settling on this person's typing learns they stopped from this alone.
-        typing = (self.multi_profile_channels.get(message.channel.id) or {}).get('typing')
+        typed_in = self.multi_profile_channels.get(message.channel.id)
+        typing = typed_in.runtime.typing if typed_in else None
         if typing:
             typing.pop(message.author.id, None)
 
@@ -301,17 +302,17 @@ class EventListeners:
 
             session = self.multi_profile_channels.get(message.channel.id)
             if session and self.session_manager.is_started(session):
-                session_type = session.get("type", "multi")
-                if not session.get("is_hydrated"):
+                session_type = session.config.type
+                if not session.is_hydrated:
                     session = await self.session_manager._ensure_session_hydrated(message.channel.id, session_type)
                 
                 if session:
-                    turn_object = next((turn for turn in session.get("unified_log", []) if message.reference.message_id in turn.get("message_ids", [])), None)
+                    turn_object = next((turn for turn in session.unified_log if message.reference.message_id in turn.get("message_ids", [])), None)
                     
                     if turn_object and turn_object.get("is_user") is False:
                         bot_pid = turn_object.get("speaker_pid")
 
-                        replied_to_participant = next((p for p in session.get('profiles', []) if self.session_manager.participant_identity(p)[1] == bot_pid), None)
+                        replied_to_participant = next((p for p in session.profiles if self.session_manager.participant_identity(p)[1] == bot_pid), None)
                         speaker = None if replied_to_participant else self.session_manager.turn_speaker(turn_object)
 
                         if speaker:
@@ -331,11 +332,11 @@ class EventListeners:
 
                         if replied_to_participant:
                             reply_trigger = ('reply', message, replied_to_participant)
-                            await session['task_queue'].put(reply_trigger)
+                            await session.runtime.task_queue.put(reply_trigger)
                             
-                            if not session.get('worker_task') or session['worker_task'].done():
+                            if not session.runtime.worker_task or session.runtime.worker_task.done():
                                 task = self.bot.loop.create_task(self.generation_service._multi_profile_worker(message.channel.id))
-                                session['worker_task'] = task
+                                session.runtime.worker_task = task
                                 self.background_tasks.add(task)
                             return
 
@@ -407,19 +408,16 @@ class EventListeners:
         # is pressed the session exists only as a draft, and ordinary chat passes
         # through it untouched.
         if session and self.session_manager.is_started(session):
-            if 'task_queue' not in session or session['task_queue'] is None:
-                session['task_queue'] = asyncio.Queue()
-
             # An @ of a seated child bot asks it to answer first, as replying to it does --
             # and is the same trigger, so it rolls its chance like a reply and, landing
             # mid-round, takes the next turn like one (`_user_called_seat`). Not
             # 'child_mention', which seats its bot first whatever its chance rolled.
-            seat = mentioned_seat(session.get('profiles', []), message.raw_mentions)
-            await session['task_queue'].put(('reply', message, seat) if seat else message)
+            seat = mentioned_seat(session.profiles, message.raw_mentions)
+            await session.runtime.task_queue.put(('reply', message, seat) if seat else message)
 
-            if not session.get('worker_task') or session['worker_task'].done():
+            if not session.runtime.worker_task or session.runtime.worker_task.done():
                 task = self.bot.loop.create_task(self.generation_service._multi_profile_worker(message.channel.id))
-                session['worker_task'] = task
+                session.runtime.worker_task = task
                 self.background_tasks.add(task)
             return
 
@@ -525,7 +523,7 @@ class EventListeners:
                 or not self.session_manager.is_started(session)
                 or not feature_allowed(session, "read_reactions", self._reaction_user_is_admin(payload))):
             return
-        pending = session.setdefault("pending_reactions", {})
+        pending = session.runtime.pending_reactions
         if len(pending) >= REACTION_PENDING_MAX:
             del pending[next(iter(pending))]  # oldest first
         pending[(payload.message_id, payload.user_id, reaction_label(payload.emoji))] = member.display_name
@@ -538,7 +536,7 @@ class EventListeners:
         session = self.multi_profile_channels.get(payload.channel_id)
         if not session:
             return
-        pending = session.get("pending_reactions") or {}
+        pending = session.runtime.pending_reactions or {}
         held = [k for k in pending if k[0] == payload.message_id
                 and user_id in (None, k[1]) and emoji in (None, k[2])]
         for k in held:
@@ -546,8 +544,8 @@ class EventListeners:
         # One person's reaction is pending or committed, never both; a clear may hit both.
         if (held and user_id is not None) or feature_access(session, "read_reactions") == "off":
             return
-        session_type = session.get("type", "multi")
-        if not session.get("is_hydrated"):
+        session_type = session.config.type
+        if not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(payload.channel_id, session_type)
         if session and retract_reaction(session, payload.message_id, user_id, emoji):
             await self.session_manager.flush_session((payload.channel_id, None, None), session_type, structural=True)
@@ -597,8 +595,8 @@ class EventListeners:
         session = self.multi_profile_channels.get(channel_id)
         if not session: return
         
-        session_type = session.get("type", "multi")
-        if not session.get("is_hydrated"):
+        session_type = session.config.type
+        if not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(channel_id, session_type)
         if not session: return
 
@@ -606,7 +604,7 @@ class EventListeners:
 
         turn_index = -1
         turn_object = None
-        for i, turn in enumerate(session.get("unified_log", [])):
+        for i, turn in enumerate(session.unified_log):
             if payload.message_id in turn.get("message_ids", []):
                 turn_index = i
                 turn_object = turn
@@ -636,7 +634,7 @@ class EventListeners:
                     except Exception: pass
                 asyncio.create_task(_ack_mute())
 
-                await self.session_manager._save_session_to_disk((channel_id, None, None), session_type, session["unified_log"])
+                await self.session_manager._save_session_to_disk((channel_id, None, None), session_type, session.unified_log)
                 # Hidden turns are skipped by the whisper derivation, so muting a turn
                 # can resurrect or drop a pending whisper.
                 self.session_manager._recompute_pending_whispers(session)
@@ -648,14 +646,14 @@ class EventListeners:
             speaker_pid = turn_object.get("speaker_pid")
             
             reacted_to_participant = None
-            for participant in session['profiles']:
+            for participant in session.profiles:
                 if self.profile_manager._get_pid_from_name_any(participant['owner_id'], participant['profile_name']) == speaker_pid:
                     reacted_to_participant = participant
                     break
             
             if reacted_to_participant:
                 if is_regen:
-                    is_busy = any(session.get(flag) for flag in SESSION_BUSY_FLAGS)
+                    is_busy = session.runtime.busy()
                     
                     async def _ack_regen_reaction(busy: bool):
                         try:
@@ -688,7 +686,7 @@ class EventListeners:
                                 if was_busy:
                                     asyncio.create_task(_ack_regen_reaction(False))
 
-                                still_exists = any(t.get("turn_id") == turn_id_to_find for t in session.get("unified_log", []))
+                                still_exists = any(t.get("turn_id") == turn_id_to_find for t in session.unified_log)
                                 if still_exists:
                                     await self.generation_service._execute_regeneration(payload, session, turn_id_to_find, reacted_to_participant)
                         finally:
@@ -697,10 +695,10 @@ class EventListeners:
                             # wait and then run the regeneration, so for its entire
                             # lifetime nothing held a reference to it -- /cancel had
                             # nothing to cancel, which is why regeneration ignored it.
-                            session.get('regen_tasks', {}).pop(payload.message_id, None)
+                            session.runtime.regen_tasks.pop(payload.message_id, None)
 
                     task = asyncio.create_task(queue_regeneration())
-                    session.setdefault('regen_tasks', {})[payload.message_id] = task
+                    session.runtime.regen_tasks[payload.message_id] = task
                     return
                 
                 if is_skip:
@@ -750,7 +748,7 @@ class EventListeners:
             if next_participant:
                 # The round turns the cast to it as it starts (`_turn_cast_to`), as for every
                 # seat a round is started for.
-                is_busy = any(session.get(flag) for flag in SESSION_BUSY_FLAGS)
+                is_busy = session.runtime.busy()
 
                 async def _ack_nav_reaction(busy: bool):
                     try:
@@ -768,9 +766,6 @@ class EventListeners:
                 trigger_type = 'reaction_single' if (is_next or is_again) else 'reaction'
                 reaction_trigger = (trigger_type, payload, next_participant)
 
-                if 'task_queue' not in session or session['task_queue'] is None:
-                    session['task_queue'] = asyncio.Queue()
-
                 async def _clear_replaced(message_id, emoji):
                     try:
                         msg = await self.bot.get_channel(payload.channel_id).fetch_message(message_id)
@@ -783,10 +778,10 @@ class EventListeners:
                     asyncio.create_task(_clear_replaced(message_id, emoji))
                 # Recorded before the put, so pulling the reaction back off can find it.
                 self.session_manager.note_reaction_queued(session, (payload.message_id, emoji_str))
-                await session['task_queue'].put(reaction_trigger)
-                if not session.get('worker_task') or session['worker_task'].done():
+                await session.runtime.task_queue.put(reaction_trigger)
+                if not session.runtime.worker_task or session.runtime.worker_task.done():
                     task = self.bot.loop.create_task(self.generation_service._multi_profile_worker(payload.channel_id))
-                    session['worker_task'] = task
+                    session.runtime.worker_task = task
                     self.background_tasks.add(task)
                 return
 
@@ -856,13 +851,13 @@ class EventListeners:
         if feature and not feature_allowed(session, feature, is_admin):
             return
         
-        session_type = session.get("type", "multi")
-        if not session.get("is_hydrated"):
+        session_type = session.config.type
+        if not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(channel_id, session_type)
         if not session: return
 
         turn_object = None
-        for turn in session.get("unified_log",[]):
+        for turn in session.unified_log:
             if payload.message_id in turn.get("message_ids",[]):
                 turn_object = turn
                 break
@@ -870,7 +865,7 @@ class EventListeners:
         if turn_object:
             if is_regen or is_continue or is_next:
                 if is_regen:
-                    regen_task = session.get('regen_tasks', {}).pop(payload.message_id, None)
+                    regen_task = session.runtime.regen_tasks.pop(payload.message_id, None)
                     withdrew = bool(regen_task and not regen_task.done())
                     if withdrew:
                         regen_task.cancel()
@@ -894,7 +889,7 @@ class EventListeners:
                 if not may_mute(turn_object, payload.user_id, is_admin):
                     return
                 turn_object["is_hidden"] = False
-                await self.session_manager._save_session_to_disk((channel_id, None, None), session_type, session["unified_log"])
+                await self.session_manager._save_session_to_disk((channel_id, None, None), session_type, session.unified_log)
                 # Same derivation as the mute path above, in reverse.
                 self.session_manager._recompute_pending_whispers(session)
                 try:
@@ -906,7 +901,7 @@ class EventListeners:
             
             elif is_skip and turn_object.get("is_user") is False:
                 speaker_pid = turn_object.get("speaker_pid")
-                participant = next((p for p in session['profiles'] if self.profile_manager._get_pid_from_name_any(p['owner_id'], p['profile_name']) == speaker_pid), None)
+                participant = next((p for p in session.profiles if self.profile_manager._get_pid_from_name_any(p['owner_id'], p['profile_name']) == speaker_pid), None)
                 if participant and self.session_manager.is_skip_reaction(
                         participant, payload.message_id, payload.user_id):
                     participant["is_skipped"] = False
@@ -981,8 +976,8 @@ class EventListeners:
         since that would defeat the point of /train working independent of any session.
         """
         session = self.multi_profile_channels.get(payload.channel_id)
-        if session and session.get("is_hydrated"):
-            for turn in session.get("unified_log", []):
+        if session and session.is_hydrated:
+            for turn in session.unified_log:
                 if payload.message_id in turn.get("message_ids", []):
                     return turn.get("content", ""), turn.get("is_user")
 
@@ -1080,15 +1075,15 @@ class EventListeners:
 
                     if session_data:
                         turn_id_to_delete = None
-                        for turn in session_data.get("unified_log", []):
+                        for turn in session_data.unified_log:
                             if deleted_message_id in turn.get("message_ids", []):
                                 turn_id_to_delete = turn.get("turn_id")
                                 break
                         
                         if turn_id_to_delete:
-                            session_data['unified_log'] = [t for t in session_data['unified_log'] if t.get('turn_id') != turn_id_to_delete]
+                            session_data.unified_log = [t for t in session_data.unified_log if t.get('turn_id') != turn_id_to_delete]
 
-                            if not session_data['unified_log']:
+                            if not session_data.unified_log:
                                 self.global_chat_sessions.pop(session_key, None)
                                 self.session_last_accessed.pop(session_key, None)
                                 await self.session_manager._delete_session_from_disk(session_key, 'global_chat')
@@ -1162,13 +1157,13 @@ class EventListeners:
         if payload.cached_message is not None and payload.cached_message.edited_at == msg.edited_at:
             return
 
-        session_type = session.get("type", "multi")
-        if not session.get("is_hydrated"):
+        session_type = session.config.type
+        if not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(channel_id, session_type)
         if not session: return
 
         turn_object = None
-        for turn in session.get("unified_log", []):
+        for turn in session.unified_log:
             if message_id in turn.get("message_ids", []):
                 turn_object = turn
                 break
@@ -1203,7 +1198,7 @@ class EventListeners:
                 said(msg), msg.attachments, edited=True)).content
             reply_added = False
             if "reply_to" not in turn_object:
-                reply_to, _ = reply_record(session.get("unified_log", []), await referenced_message(msg))
+                reply_to, _ = reply_record(session.unified_log, await referenced_message(msg))
                 if reply_to:
                     turn_object["reply_to"] = reply_to
                     reply_added = True
@@ -1225,7 +1220,7 @@ class EventListeners:
             
             # Flush changes to disk
             dummy_session_key = (channel_id, None, None)
-            await self.session_manager._save_session_to_disk(dummy_session_key, session_type, session["unified_log"])
+            await self.session_manager._save_session_to_disk(dummy_session_key, session_type, session.unified_log)
             
             # No rebuild here. "Re-hydrate so all participant histories get the updated
             # log context" predates Migration 1 -- there are no per-participant history
@@ -1247,9 +1242,9 @@ class EventListeners:
         if not session:
             return
         with self._branch_opening(thread.id):
-            if not session.get("is_hydrated"):
-                session = await self.session_manager._ensure_session_hydrated(thread.parent_id, session.get("type", "multi"))
-            log = (session or {}).get("unified_log") or []
+            if not session.is_hydrated:
+                session = await self.session_manager._ensure_session_hydrated(thread.parent_id, session.config.type)
+            log = session.unified_log if session else []
             through = next((i for i, t in enumerate(log) if thread.id in (t.get("message_ids") or ())), None)
             if through is None:
                 return
@@ -1380,21 +1375,17 @@ class EventListeners:
         
         # [FIX] Explicitly cancel all active session worker tasks to prevent "Task pending" warnings
         for session_data in self.multi_profile_channels.values():
-            if session_data.get('worker_task'):
-                self.session_manager._safe_cancel_task(session_data['worker_task'])
-                session_data['worker_task'] = None
+            if session_data.runtime.worker_task:
+                self.session_manager._safe_cancel_task(session_data.runtime.worker_task)
+                session_data.runtime.worker_task = None
         
         self.dirty_sessions.clear()
         for session_key, session_data in self.global_chat_sessions.items():
             await self.session_manager._save_session_to_disk(session_key, 'global_chat', session_data)
-        for ch_id, session_data in self.multi_profile_channels.items():
-            if session_data.get("is_hydrated"): # Only save sessions that are loaded in memory
-                session_type = session_data.get("type", "multi")
-                unified_log = session_data.get("unified_log")
-                if unified_log is not None:
-                    # For multi-profile, the session_key is just the channel_id for path generation
-                    dummy_session_key = (ch_id, None, None)
-                    await self.session_manager._save_session_to_disk(dummy_session_key, session_type, unified_log)
+        for ch_id, session in self.multi_profile_channels.items():
+            if session.is_hydrated:  # Only save sessions that are loaded in memory
+                await self.session_manager._save_session_to_disk(
+                    (ch_id, None, None), session.config.type, session.unified_log)
 
     async def master_autocomplete(self, interaction: discord.Interaction, current: str) -> List[app_commands.Choice[str]]:
         # Autocomplete never reaches interaction_check, and building the choices reads
@@ -1464,7 +1455,7 @@ class EventListeners:
             session_data = server_index.get("active_sessions", {}).get("regular", {}).get(channel_str)
             if not session_data: return []
 
-            for p in session_data.get("profiles", []):
+            for p in session_data.profiles:
                 o_id = p.get("owner_id")
                 p_name = p.get("profile_name")
 

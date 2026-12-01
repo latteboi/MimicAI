@@ -1,6 +1,5 @@
 from .utils.constants import (
     ALLOWED_MODELS, CHANNEL_MODEL_CACHE_MAX_SIZE, COG_LOCK_FILE_PATH, DATA_DIR,
-    DEFAULT_CAST_POLICY,
     DEFAULT_SYSTEM_INSTRUCTION,
     FALLBACK_MODEL_NAME, LOCK_REFRESH_INTERVAL_SECONDS, LOCK_STALE_THRESHOLD_SECONDS,
     MAX_MULTI_PROFILES, MOD_DATA_DIR, PLACEHOLDER_EMOJI, PRIMARY_MODEL_NAME, PUBLIC_PROFILES_DIR,
@@ -61,7 +60,8 @@ from .managers.persona_content import PersonaContent
 from .services.transfer_service import TransferService
 from .gui.profile_dashboard import ProfileDashboard
 from .managers.session_manager import (NEW_SESSION_COMPACTION, SessionManager, feature_allowed,
-                                       feature_refusal, session_from_blueprint)
+                                       feature_refusal)
+from .managers.session_state import GlobalChatSession, Session, session_from_blueprint
 from .managers.memory_manager import MemoryManager
 from .managers.server_manager import ServerManager
 from .managers.child_bot_manager import ChildBotManager
@@ -79,6 +79,7 @@ import discord
 from discord import app_commands, ui
 
 import asyncio
+import dataclasses
 import contextlib
 import io
 import os
@@ -267,7 +268,7 @@ class MimicCog(EventListeners, commands.Cog):
         
         self.server_manager._load_channel_webhooks()
 
-        self.multi_profile_channels: Dict[int, Dict[str, Any]] = {}
+        self.multi_profile_channels: Dict[int, Session] = {}
         self.sessions_loaded = False
 
         # Top-level command name -> application command id, for rendering a clickable
@@ -1124,7 +1125,7 @@ class MimicCog(EventListeners, commands.Cog):
             return GEMINI_FREE_TIER_BLOCKED
         return NO_SERVER_KEY_GATE.format(server=guild.name)
 
-    def _ensure_session_shell(self, interaction: discord.Interaction) -> Dict[str, Any]:
+    def _ensure_session_shell(self, interaction: discord.Interaction) -> Session:
         """The channel's live session, waking a suspended one from its blueprint.
 
         Extracted from `session_config_slash` so `/start` can open the same editor
@@ -1146,17 +1147,9 @@ class MimicCog(EventListeners, commands.Cog):
                                              [dict(p) for p in session_config.get("profiles", [])])
         else:
             # Blank session
-            session = {
-                "type": "multi", "profiles": [],
-                "unified_log": [], "is_hydrated": False,
-                "owner_id": interaction.user.id,
-                "is_running": False, "task_queue": asyncio.Queue(), "worker_task": None,
-                "session_prompt": None, "session_mode": "sequential",
-                "cast_policy": DEFAULT_CAST_POLICY,
-                "compaction": dict(NEW_SESSION_COMPACTION),
-                # Opening the editor seats nobody and starts nothing.
-                "started": False,
-            }
+            # Opening the editor seats nobody and starts nothing.
+            session = Session.of(owner_id=interaction.user.id,
+                                 compaction=dict(NEW_SESSION_COMPACTION), started=False)
 
         self.multi_profile_channels[ch_id] = session
         return session
@@ -1194,7 +1187,7 @@ class MimicCog(EventListeners, commands.Cog):
         return text_embed(text).set_author(name=name[:256], icon_url=avatar)
 
     async def _remove_session_participant(self, interaction: discord.Interaction,
-                                          session: Dict[str, Any], index: int) -> None:
+                                          session: Session, index: int) -> None:
         """Drops one seated participant and tells its child bot to stand down.
 
         Both removal routes land here -- `/session swap slot:<n>` with no profile, and
@@ -1209,7 +1202,7 @@ class MimicCog(EventListeners, commands.Cog):
         nobody speaks until someone is seated again. Refusing it here only meant the
         one way out was `/suspend`, which throws all of that away.
         """
-        removed_participant = session["profiles"].pop(index)
+        removed_participant = session.profiles.pop(index)
 
         if removed_participant.get('method') == 'child_bot':
             bot_id = removed_participant.get('bot_id')
@@ -1248,7 +1241,7 @@ class MimicCog(EventListeners, commands.Cog):
         if not profile_name and not slot:
             # The live session, not its saved blueprint: slot numbers index this cast, and
             # the turn order is only known here.
-            if not session or not session.get("profiles"):
+            if not session or not session.profiles:
                 await interaction.followup.send(embed=text_embed("There is no active session in this channel."), ephemeral=True)
                 return
             
@@ -1262,14 +1255,14 @@ class MimicCog(EventListeners, commands.Cog):
             return
 
         # If session exists, check ownership
-        if session and session.get("owner_id") != interaction.user.id:
+        if session and session.config.owner_id != interaction.user.id:
             await interaction.followup.send(embed=text_embed("You are not the owner of this session and cannot modify its participants."), ephemeral=True)
             return
 
         # Logic for removing a participant by seat number (Session must exist here)
         if not profile_name and slot:
-            if slot > len(session["profiles"]):
-                await interaction.followup.send(embed=text_embed(f"Invalid slot. There are only {len(session['profiles'])} participants."), ephemeral=True)
+            if slot > len(session.profiles):
+                await interaction.followup.send(embed=text_embed(f"Invalid slot. There are only {len(session.profiles)} participants."), ephemeral=True)
                 return
             await self._remove_session_participant(interaction, session, slot - 1)
             return
@@ -1347,7 +1340,7 @@ class MimicCog(EventListeners, commands.Cog):
             # the cast, and `/session swap` would seat a second copy of it.
             new_identity = self.session_manager.participant_identity(new_participant)
             existing_index = next(
-                (n for n, p in enumerate(session["profiles"] if session else [])
+                (n for n, p in enumerate(session.profiles if session else [])
                  if self.session_manager.participant_identity(p) == new_identity),
                 None)
 
@@ -1360,7 +1353,7 @@ class MimicCog(EventListeners, commands.Cog):
                     return
                 if use_child_bot is not None:
                     seated_as = ("its child bot"
-                                 if session["profiles"][existing_index].get("method") == "child_bot"
+                                 if session.profiles[existing_index].get("method") == "child_bot"
                                  else "a webhook")
                     await interaction.followup.send(
                         embed=text_embed(f"`{profile_name}` is already a participant, speaking through {seated_as}. "
@@ -1393,19 +1386,10 @@ class MimicCog(EventListeners, commands.Cog):
             if not session:
                 if await refuse_uninformed(self, interaction):
                     return
-                session = {
-                    "type": "multi", "profiles": [new_participant],
-                    "unified_log": [], "is_hydrated": False,
-                    "owner_id": interaction.user.id, "is_running": False,
-                    "task_queue": asyncio.Queue(),
-                    "worker_task": None, "session_prompt": None,
-                    "session_mode": "sequential",
-                    "compaction": dict(NEW_SESSION_COMPACTION),
-                    "cast_policy": DEFAULT_CAST_POLICY,
-                    "started": True,
-                }
+                session = Session.of(profiles=[new_participant], owner_id=interaction.user.id,
+                                     compaction=dict(NEW_SESSION_COMPACTION), started=True)
                 self.multi_profile_channels[interaction.channel_id] = session
-                session["is_hydrated"] = True
+                session.is_hydrated = True
                 
                 if method == "child_bot":
                     await self.manager_queue.put({
@@ -1427,30 +1411,30 @@ class MimicCog(EventListeners, commands.Cog):
             old_participant_to_remove = None
 
             if not slot:
-                if len(session["profiles"]) == 1:
-                    old_participant = session["profiles"][0]
-                    session["profiles"][0] = new_participant
+                if len(session.profiles) == 1:
+                    old_participant = session.profiles[0]
+                    session.profiles[0] = new_participant
                     old_participant_to_remove = old_participant
                     action_description = f"Swapped session profile to `{profile_name}`."
-                elif len(session["profiles"]) >= MAX_MULTI_PROFILES:
+                elif len(session.profiles) >= MAX_MULTI_PROFILES:
                     await interaction.followup.send(embed=text_embed(f"Session is full ({MAX_MULTI_PROFILES} participants). Please specify a slot to replace."), ephemeral=True)
                     return
                 else:
-                    session["profiles"].append(new_participant)
+                    session.profiles.append(new_participant)
                     action_description = f"Added `{profile_name}` to the session."
             else:
-                target_index = min(slot - 1, len(session["profiles"]))
-                is_insertion = (target_index == len(session["profiles"]))
+                target_index = min(slot - 1, len(session.profiles))
+                is_insertion = (target_index == len(session.profiles))
 
                 if is_insertion:
-                    if len(session["profiles"]) >= MAX_MULTI_PROFILES:
+                    if len(session.profiles) >= MAX_MULTI_PROFILES:
                         await interaction.followup.send(embed=text_embed(f"Session is full ({MAX_MULTI_PROFILES} participants). Cannot add another."), ephemeral=True)
                         return
-                    session["profiles"].insert(target_index, new_participant)
+                    session.profiles.insert(target_index, new_participant)
                     action_description = f"Added `{profile_name}` to session slot {target_index + 1}."
                 else:
-                    old_participant = session["profiles"][target_index]
-                    session["profiles"][target_index] = new_participant
+                    old_participant = session.profiles[target_index]
+                    session.profiles[target_index] = new_participant
                     old_participant_to_remove = old_participant
                     action_description = f"Replaced slot {target_index + 1} with `{profile_name}`."
 
@@ -1486,8 +1470,8 @@ class MimicCog(EventListeners, commands.Cog):
         if not self.has_lock: return
         
         session = self.multi_profile_channels.get(interaction.channel_id)
-        if session and not session.get("is_hydrated"):
-            session = await self.session_manager._ensure_session_hydrated(interaction.channel_id, session.get("type", "multi"))
+        if session and not session.is_hydrated:
+            session = await self.session_manager._ensure_session_hydrated(interaction.channel_id, session.config.type)
 
         if not session:
             session = await self.session_manager._ensure_session_hydrated(interaction.channel_id, "multi")
@@ -1622,14 +1606,14 @@ class MimicCog(EventListeners, commands.Cog):
             embed=text_embed("Game ended." if game else "Table cleared."), ephemeral=True)
 
     @staticmethod
-    def _cast_seat(session: Dict, value: str) -> Optional[Dict]:
+    def _cast_seat(session: Session, value: str) -> Optional[Dict]:
         """The seat an autocomplete value (`owner_id:name`), or a bare typed name, names in this cast."""
         try:
             owner_str, name = value.split(":", 1)
             owner_id = int(owner_str)
         except ValueError:
             owner_id, name = None, value
-        return next((p for p in session.get("profiles", [])
+        return next((p for p in session.profiles
                      if p.get("profile_name") == name and (owner_id is None or p.get("owner_id") == owner_id)),
                     None)
 
@@ -1664,7 +1648,7 @@ class MimicCog(EventListeners, commands.Cog):
                 ephemeral=True)
             return
 
-        if not session.get("profiles"):
+        if not session.profiles:
             await interaction.followup.send(embed=text_embed("There is nobody in the cast to trigger."), ephemeral=True)
             return
 
@@ -1694,16 +1678,16 @@ class MimicCog(EventListeners, commands.Cog):
                 return
         # A round in progress takes whatever is queued mid-round as messages, and a cue is
         # not one: it would be spent with nobody answering it.
-        if (seat or note) and session.get("is_running"):
+        if (seat or note) and session.runtime.is_running:
             await interaction.followup.send(
                 embed=text_embed("A round is in progress. Try again once it finishes."), ephemeral=True)
             return
 
         # No arguments: a null trigger, the round continuing as if by itself.
-        await session['task_queue'].put(('cue', note, seat) if (seat or note) else None)
-        if not session.get('worker_task') or session['worker_task'].done():
+        await session.runtime.task_queue.put(('cue', note, seat) if (seat or note) else None)
+        if not session.runtime.worker_task or session.runtime.worker_task.done():
             task = self.bot.loop.create_task(self.generation_service._multi_profile_worker(interaction.channel_id))
-            session['worker_task'] = task
+            session.runtime.worker_task = task
             self.background_tasks.add(task)
 
         await interaction.followup.send(embed=text_embed("Round triggered."), ephemeral=True)
@@ -1737,7 +1721,7 @@ class MimicCog(EventListeners, commands.Cog):
             await send_status(i, status)
             await run(i)
 
-        if not (self.session_manager.is_started(session) or session.get("profiles")):
+        if not (self.session_manager.is_started(session) or session.profiles):
             await send_status(interaction, status)
             await run(interaction)
             return
@@ -1754,7 +1738,7 @@ class MimicCog(EventListeners, commands.Cog):
             await settle_status(interaction, "There is no session in this channel.")
             return
 
-        for participant in session.get("profiles", []):
+        for participant in session.profiles:
             if participant.get("method") == "child_bot":
                 bot_id = participant.get("bot_id")
                 if bot_id:
@@ -1763,28 +1747,28 @@ class MimicCog(EventListeners, commands.Cog):
                         "payload": {"action": "stop_typing", "channel_id": ch_id}
                     })
 
-        session['is_hydrated'] = True
-        session['unified_log'] = []
+        session.is_hydrated = True
+        session.unified_log = []
         # Derived from the log, and popped into the next reply: left, a whisper from
         # before the refresh reaches the first turn after it.
-        session['pending_whispers'] = {}
+        session.pending_whispers = {}
         # The queue is emptied below without a round, so no reaction it held is waiting.
         self.session_manager.forget_queued_reactions(session)
 
-        if session.get('worker_task'):
-            self.session_manager._safe_cancel_task(session['worker_task'])
-            session['worker_task'] = None
+        if session.runtime.worker_task:
+            self.session_manager._safe_cancel_task(session.runtime.worker_task)
+            session.runtime.worker_task = None
             
-        while not session['task_queue'].empty():
+        while not session.runtime.task_queue.empty():
             try:
-                session['task_queue'].get_nowait()
-                session['task_queue'].task_done()
+                session.runtime.task_queue.get_nowait()
+                session.runtime.task_queue.task_done()
             except asyncio.QueueEmpty:
                 break
 
         # Last, once nothing is left to write: the delete is the teardown's only await,
         # and a round that delivered during it would flush its log back over the delete.
-        await self.session_manager._delete_session_from_disk((ch_id, None, None), session.get("type", "multi"))
+        await self.session_manager._delete_session_from_disk((ch_id, None, None), session.config.type)
 
         note = await self._memorise_held(interaction, held, "Cleared")
         await settle_status(interaction, embed=text_embed(
@@ -1792,7 +1776,7 @@ class MimicCog(EventListeners, commands.Cog):
             "synopsis and whispers. The cast, session settings and long-term memories are kept, "
             "and no messages in the channel are deleted." + note, title="Conversation cleared"))
 
-    async def _session_to_memorise(self, interaction: discord.Interaction) -> Optional[Dict]:
+    async def _session_to_memorise(self, interaction: discord.Interaction) -> Optional[Session]:
         """This channel's session, hydrated, for `_memorise_held` once a teardown has
         emptied it: the turns since a seat's last memory are held nowhere else.
 
@@ -1803,17 +1787,17 @@ class MimicCog(EventListeners, commands.Cog):
         if self._session_key_block(interaction.guild, interaction.user.id):
             return None
         session = self.multi_profile_channels.get(ch_id)
-        if session and not session.get("is_hydrated"):
+        if session and not session.is_hydrated:
             try:
-                session = await self.session_manager._ensure_session_hydrated(ch_id, session.get("type", "multi"))
+                session = await self.session_manager._ensure_session_hydrated(ch_id, session.config.type)
             except Exception as e:
                 print(f"Hydrating {ch_id} before tearing it down failed: {e}")
                 return None
-        # A copy: /refresh empties the live dict's log in place. The seats are shared, so
+        # A copy: /refresh empties the live session's log. The seats are shared, so
         # their memory bookmarks still land on the session that keeps them.
-        return dict(session) if session else None
+        return dataclasses.replace(session) if session else None
 
-    async def _memorise_held(self, interaction: discord.Interaction, held: Optional[Dict], done: str) -> str:
+    async def _memorise_held(self, interaction: discord.Interaction, held: Optional[Session], done: str) -> str:
         """Run after the teardown, never before: the flush is a model call per seat, and
         a session left live meanwhile took every message, command and cast change sent
         in that window -- and a cast configured then was suspended along with it.
@@ -1827,7 +1811,7 @@ class MimicCog(EventListeners, commands.Cog):
         await update_status(interaction, f"{done}. Saving the cast's memories...")
         try:
             saved, _, _ = await self.generation_service.memorise_seats(
-                held, list(held.get("profiles", [])), interaction.guild.id,
+                held, list(held.profiles), interaction.guild.id,
                 interaction.user.display_name, interaction.user.id, interaction.channel)
         except Exception as e:
             print(f"Memory flush after tearing down {interaction.channel_id} failed: {e}")
@@ -1863,10 +1847,10 @@ class MimicCog(EventListeners, commands.Cog):
 
         live_regens = {
             message_id: task
-            for message_id, task in (session or {}).get('regen_tasks', {}).items()
+            for message_id, task in (session.runtime.regen_tasks if session else {}).items()
             if task and not task.done()
         }
-        busy = bool(session) and (session.get('is_running') or session.get('is_regenerating')
+        busy = bool(session) and (session.runtime.is_running or session.runtime.is_regenerating
                                   or live_regens)
 
         if not busy:
@@ -1886,11 +1870,11 @@ class MimicCog(EventListeners, commands.Cog):
 
         cancelled = []
 
-        if session.get('worker_task') and not session['worker_task'].done():
-            self.session_manager._safe_cancel_task(session['worker_task'])
-            session['worker_task'] = None
+        if session.runtime.worker_task and not session.runtime.worker_task.done():
+            self.session_manager._safe_cancel_task(session.runtime.worker_task)
+            session.runtime.worker_task = None
             cancelled.append("generation")
-        session['is_running'] = False
+        session.runtime.is_running = False
 
         for task in live_regens.values():
             self.session_manager._safe_cancel_task(task)
@@ -1900,7 +1884,7 @@ class MimicCog(EventListeners, commands.Cog):
             # Only safe to clear when nothing is actually running under it. Clearing it
             # unconditionally -- which this used to do -- released the gate every other
             # path waits on while a regeneration was still rewriting the log under it.
-            session['is_regenerating'] = False
+            session.runtime.is_regenerating = False
 
         # Drained, not just stopped. The worker batches the whole queue at the start of
         # a round, so triggers that arrived while the cancelled round was running would
@@ -1908,7 +1892,7 @@ class MimicCog(EventListeners, commands.Cog):
         # cancel, and watch the reply they cancelled arrive a message later. This is what
         # cancel_channel_operations has always done; /cancel used to stop half way.
         dropped = 0
-        q = session.get('task_queue')
+        q = session.runtime.task_queue
         if q:
             while not q.empty():
                 try:
@@ -1919,7 +1903,7 @@ class MimicCog(EventListeners, commands.Cog):
                     break
         self.session_manager.forget_queued_reactions(session)
 
-        for p in session.get('profiles', []):
+        for p in session.profiles:
             if p.get('method') == 'child_bot' and p.get('bot_id'):
                 await self.manager_queue.put({
                     "action": "send_to_child", "bot_id": p['bot_id'],
@@ -2027,9 +2011,9 @@ class MimicCog(EventListeners, commands.Cog):
             return
 
         session = self.multi_profile_channels.get(interaction.channel_id)
-        if session and not session.get("is_hydrated"):
+        if session and not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(
-                interaction.channel_id, session.get("type", "multi"))
+                interaction.channel_id, session.config.type)
         if not session and not whole_channel:
             await interaction.followup.send(
                 embed=text_embed("There is no session in this channel. Set `whole_channel` to delete its messages anyway."),
@@ -2049,13 +2033,13 @@ class MimicCog(EventListeners, commands.Cog):
             theirs = lambda t: bool(t.get("is_user")) and t.get("speaker_pid") == str(user.id)
         # Two rewrites of one log must not overlap, and whichever finished first would
         # release the flag out from under the other.
-        if session and session.get('is_purging'):
+        if session and session.runtime.is_purging:
             await interaction.followup.send(
                 embed=text_embed("A purge is already running in this channel. Try again in a moment."), ephemeral=True)
             return
 
         if session:
-            session['is_purging'] = True
+            session.runtime.is_purging = True
         try:
             # Everything but is_purging, which this has just claimed for itself.
             if session and not await self.session_manager._wait_for_session_flags(
@@ -2067,7 +2051,7 @@ class MimicCog(EventListeners, commands.Cog):
                 return
 
             if not whole_channel:
-                doomed = [turn for turn in session.get("unified_log", []) if is_visible_turn(turn) and (
+                doomed = [turn for turn in session.unified_log if is_visible_turn(turn) and (
                     theirs is None or (theirs(turn) and not turn.get("compacted")))][-amount:]
                 if not doomed:
                     await interaction.followup.send(embed=text_embed(
@@ -2106,7 +2090,7 @@ class MimicCog(EventListeners, commands.Cog):
                     # A window rarely ends on a turn boundary. A turn it clipped goes
                     # whole, so nothing is left that no turn points at. See TurnDeletionMixin.
                     gone = {m.id for m in purged}
-                    clipped = [turn for turn in session.get("unified_log", [])
+                    clipped = [turn for turn in session.unified_log
                                if any(mid in gone for mid in turn.get("message_ids", []))]
                     report = await self.generation_service.delete_turns(
                         interaction.channel, session, clipped, already_gone=gone)
@@ -2121,7 +2105,7 @@ class MimicCog(EventListeners, commands.Cog):
             traceback.print_exc()
         finally:
             if session:
-                session['is_purging'] = False
+                session.runtime.is_purging = False
 
     async def _purge_dm(self, interaction: discord.Interaction, amount: int):
         """The bot's own latest `amount` messages in this DM, newest first. A DM has no bulk
@@ -2168,8 +2152,8 @@ class MimicCog(EventListeners, commands.Cog):
                 await settle_status(interaction, "That character is not in this session's cast.")
                 return
 
-        session_type = session.get("type", "multi")
-        if not session.get("is_hydrated"):
+        session_type = session.config.type
+        if not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(interaction.channel_id, session_type)
             if not session:
                 await settle_status(interaction, "Could not hydrate the session.")
@@ -2181,11 +2165,11 @@ class MimicCog(EventListeners, commands.Cog):
             await settle_status(interaction,
                 f"The session is still busy after {int(PURGE_BUSY_WAIT_TIMEOUT_SECONDS)}s. Try again in a moment.")
             return
-        session['is_memorising'] = True
+        session.runtime.is_memorising = True
 
         try:
             guild_id = interaction.guild.id
-            targets = [target_participant] if target_participant else list(session.get("profiles", []))
+            targets = [target_participant] if target_participant else list(session.profiles)
 
             summarised, skipped, failed = await self.generation_service.memorise_seats(
                 session, targets, guild_id, interaction.user.display_name, interaction.user.id,
@@ -2205,7 +2189,7 @@ class MimicCog(EventListeners, commands.Cog):
             await settle_status(interaction, "\n".join(lines))
         finally:
             if session:
-                session['is_memorising'] = False
+                session.runtime.is_memorising = False
 
     @app_commands.command(name="compact", description="Folds this session's conversation into its synopsis, or unfolds it again (Admin Only).")
     @cooldown_unless_refused(2, 60.0, _no_session_key)
@@ -2285,8 +2269,8 @@ class MimicCog(EventListeners, commands.Cog):
     async def _log_for_channel(self, channel_id: int):
         """The channel's session log: the live one when hydrated, else the one on disk."""
         session = self.multi_profile_channels.get(channel_id)
-        if session and session.get("is_hydrated"):
-            return session.get("unified_log")
+        if session and session.is_hydrated:
+            return session.unified_log
         for s_type in ["multi", "freewill"]:
             disk_log = await self.session_manager._load_session_from_disk((channel_id, None, None), s_type)
             if disk_log:
@@ -2373,9 +2357,9 @@ class MimicCog(EventListeners, commands.Cog):
             return
 
         session = self.multi_profile_channels.get(channel.id)
-        if session and not session.get("is_hydrated"):
-            session = await self.session_manager._ensure_session_hydrated(channel.id, session.get("type", "multi"))
-        log = (session or {}).get("unified_log") or []
+        if session and not session.is_hydrated:
+            session = await self.session_manager._ensure_session_hydrated(channel.id, session.config.type)
+        log = session.unified_log if session else []
         through = next((i for i, t in enumerate(log) if message.id in (t.get("message_ids") or ())), None)
         if through is None:
             await interaction.followup.send(embed=text_embed("Only a message in this channel's session can be branched from."), ephemeral=True)
@@ -2449,8 +2433,8 @@ class MimicCog(EventListeners, commands.Cog):
             await interaction.response.send_message(embed=text_embed("Editing profile messages is for server admins."), ephemeral=True)
             return
         session = self.multi_profile_channels.get(message.channel.id)
-        if session and not session.get("is_hydrated"):
-            session = await self.session_manager._ensure_session_hydrated(message.channel.id, session.get("type", "multi"))
+        if session and not session.is_hydrated:
+            session = await self.session_manager._ensure_session_hydrated(message.channel.id, session.config.type)
         target, refusal = self.generation_service._profile_edit_target(session, message)
         if target is None:
             await interaction.response.send_message(embed=text_embed(refusal), ephemeral=True)
@@ -2490,9 +2474,9 @@ class MimicCog(EventListeners, commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         session = self.multi_profile_channels.get(message.channel.id)
-        if session and not session.get("is_hydrated"):
-            session = await self.session_manager._ensure_session_hydrated(message.channel.id, session.get("type", "multi"))
-        turn = next((t for t in (session or {}).get("unified_log") or ()
+        if session and not session.is_hydrated:
+            session = await self.session_manager._ensure_session_hydrated(message.channel.id, session.config.type)
+        turn = next((t for t in (session.unified_log if session else ())
                      if message.id in (t.get("message_ids") or ())), None)
         if not turn or turn.get("is_user") is not False:
             await interaction.followup.send(embed=text_embed("Only a profile's reply in this channel's session can be deleted."), ephemeral=True)
@@ -2620,7 +2604,7 @@ class MimicCog(EventListeners, commands.Cog):
         if not session_data:
             session_data = await self.session_manager._load_session_from_disk(model_cache_key, 'global_chat')
             if not session_data:
-                session_data = {'unified_log': []}
+                session_data = GlobalChatSession()
             self.global_chat_sessions[model_cache_key] = session_data
 
         view = GlobalChatPlayView(self, interaction, user_id, profile_name_lower)
@@ -2884,31 +2868,27 @@ class MimicCog(EventListeners, commands.Cog):
         }
         
         if not session:
-            session = {
-                "type": "multi", "profiles": [participant],
-                "unified_log": [], "is_hydrated": False, "owner_id": interaction.user.id, "is_running": False,
-                "task_queue": asyncio.Queue(), "worker_task": None, "session_mode": "sequential",
-                "compaction": dict(NEW_SESSION_COMPACTION),
-            }
+            session = Session.of(profiles=[participant], owner_id=interaction.user.id,
+                                 compaction=dict(NEW_SESSION_COMPACTION))
             self.multi_profile_channels[interaction.channel_id] = session
             result_msg = "MimicGuide joined and created a new Chat Session."
         else:
             participant_index = -1
-            for i, p in enumerate(session['profiles']):
+            for i, p in enumerate(session.profiles):
                 if p.get('owner_id') == owner_id and p.get('profile_name') == "mimicguide":
                     participant_index = i
                     break
             
             if participant_index != -1:
-                session['profiles'].pop(participant_index)
+                session.profiles.pop(participant_index)
                 result_msg = "MimicGuide departed the Chat Session."
-                if not session['profiles']:
+                if not session.profiles:
                     self.multi_profile_channels.pop(interaction.channel_id, None)
             else:
-                if len(session['profiles']) >= 200:
+                if len(session.profiles) >= 200:
                     await interaction.response.send_message(embed=text_embed("The session is full (200 max)."), ephemeral=True)
                     return
-                session['profiles'].append(participant)
+                session.profiles.append(participant)
                 result_msg = "MimicGuide joined the Chat Session."
         
         self.session_manager._save_multi_profile_sessions()
@@ -3122,7 +3102,7 @@ class MimicCog(EventListeners, commands.Cog):
             p_owner_id = interaction.user.id
             p_name = profile_name
 
-        participant = next((p for p in session.get("profiles", []) if p.get("profile_name") == p_name and p.get("owner_id") == p_owner_id), None)
+        participant = next((p for p in session.profiles if p.get("profile_name") == p_name and p.get("owner_id") == p_owner_id), None)
         if not participant:
             # Mirrors the permission filter master_autocomplete applies, so the prompt
             # never offers a participant the invoker would then be refused.
@@ -3208,7 +3188,7 @@ class MimicCog(EventListeners, commands.Cog):
     )
     async def whisper_slash(self, interaction: discord.Interaction, profile: Optional[str] = None, message: Optional[str] = None):
         session = self.multi_profile_channels.get(interaction.channel_id)
-        if not session or session.get("type") != "multi":
+        if not session or session.config.type != "multi":
             await interaction.response.send_message(embed=text_embed("This command can only be used in an active multi-profile session."), ephemeral=True)
             return
 
@@ -3226,7 +3206,7 @@ class MimicCog(EventListeners, commands.Cog):
                 p_owner_id = None
                 p_name = profile
 
-            target_participant = next((p for p in session.get("profiles", []) if p.get("profile_name") == p_name and (p_owner_id is None or p.get("owner_id") == p_owner_id)), None)
+            target_participant = next((p for p in session.profiles if p.get("profile_name") == p_name and (p_owner_id is None or p.get("owner_id") == p_owner_id)), None)
 
             if not target_participant:
                 async def on_pick(pick_interaction: discord.Interaction, picked: str):
@@ -3275,16 +3255,16 @@ class MimicCog(EventListeners, commands.Cog):
             await interaction.followup.send(embed=text_embed("Session not found."), ephemeral=True)
             return
 
-        if not session.get("is_hydrated"):
-            session = await self.session_manager._ensure_session_hydrated(interaction.channel_id, session.get("type", "multi"))
+        if not session.is_hydrated:
+            session = await self.session_manager._ensure_session_hydrated(interaction.channel_id, session.config.type)
 
         user_id = interaction.user.id
         
         # [FIXED] Changed whisperer_id to speaker_pid to match the new unified_log format
-        whisper_turns = {turn['turn_id']: turn for turn in session.get("unified_log", []) if turn.get("type") == "whisper" and turn.get("speaker_pid") == str(user_id)}
+        whisper_turns = {turn['turn_id']: turn for turn in session.unified_log if turn.get("type") == "whisper" and turn.get("speaker_pid") == str(user_id)}
         
         paired_whispers = []
-        log = session.get("unified_log", [])
+        log = session.unified_log
         for i, turn in enumerate(log):
             if turn.get("turn_id") in whisper_turns:
                 # Search forward from the whisper to find the first corresponding private response
