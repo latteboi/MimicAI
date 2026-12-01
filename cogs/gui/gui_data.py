@@ -4,7 +4,6 @@ import asyncio
 import discord
 from discord import ui
 import datetime
-import traceback
 from typing import TYPE_CHECKING, List, Dict, Tuple, Optional
 from ..utils.helpers import _resolve_zoneinfo, suppress_link_previews
 from ..utils import lorebook
@@ -19,7 +18,7 @@ if TYPE_CHECKING:
     from .gui_slot_models import TrainingAnalysisView
 
 from .base_components import (PAGE_NAV_VALUES, BaseBulkProfileView, BlockedGuard, PageJumpModal, add_button,
-                              add_select, build_confirm_view, paged_nav_options)
+                              add_select, build_confirm_view, paged_nav_options, report_form_error)
 from .gui_data_policy import DataPolicyView, add_data_policy_fields
 from ..utils import data_policy
 from ..utils.data_policy import may_set_data_policy
@@ -67,8 +66,7 @@ class EditLtmModal(ui.Modal, title="Edit Long-Term Memory"):
             await i.followup.send(embed=text_embed(f"Failed to find and update LTM entry `{self.ltm_id}`."), ephemeral=True)
     
     async def on_error(self, i: discord.Interaction, e: Exception):
-        print(f"EditLtmModal error: {e}"); traceback.print_exc()
-        await i.followup.send(embed=text_embed("An error occurred with the LTM edit form."), ephemeral=True)
+        await report_form_error(i, 'EditLtmModal', e, 'An error occurred with the LTM edit form.')
 
 class AddLtmModal(ui.Modal, title="Add Long-Term Memory"):
     summary_field = ui.TextInput(label="Memory Summary", style=discord.TextStyle.paragraph, required=True, max_length=2000)
@@ -136,8 +134,7 @@ class AddLtmModal(ui.Modal, title="Add Long-Term Memory"):
                               f"({current_count + 1}/{limit})."), ephemeral=True)
 
     async def on_error(self, i: discord.Interaction, e: Exception):
-        print(f"AddLtmModal error: {e}"); traceback.print_exc()
-        await i.followup.send(embed=text_embed("An error occurred with the LTM add form."), ephemeral=True)
+        await report_form_error(i, 'AddLtmModal', e, 'An error occurred with the LTM add form.')
 
 class AddTrainingExampleModal(ui.Modal, title="Add Profile Training Example"): 
     user_input_field=ui.TextInput(label="User Input Example",style=discord.TextStyle.paragraph,required=True,max_length=EXAMPLE_SAID_MAX_CHARS)
@@ -153,7 +150,8 @@ class AddTrainingExampleModal(ui.Modal, title="Add Profile Training Example"):
         # add_new_training_example checks the limit itself, before the embedding call.
         s,m=await self.cog.memory_manager.add_new_training_example(self.profile_owner_id, self.profile_name, self.user_input_field.value, self.chatbot_response_field.value, self.guild_id)
         await i.followup.send(embed=text_embed(m),ephemeral=True)
-    async def on_error(self,i:discord.Interaction,e:Exception):print(f"AddTrainExModal err:{e}");traceback.print_exc();await i.followup.send(embed=text_embed('Oops!'),ephemeral=True)
+    async def on_error(self, i: discord.Interaction, e: Exception):
+        await report_form_error(i, 'AddTrainExModal', e, 'Oops!')
 
 class EditTrainingExampleModal(ui.Modal, title="Edit Profile Training Example"):
     user_input_field = ui.TextInput(label="User Input Example", style=discord.TextStyle.paragraph, required=True, max_length=EXAMPLE_SAID_MAX_CHARS)
@@ -175,9 +173,7 @@ class EditTrainingExampleModal(ui.Modal, title="Edit Profile Training Example"):
         await i.followup.send(embed=text_embed(m),ephemeral=True)
 
     async def on_error(self, i: discord.Interaction, e: Exception):
-        print(f"EditTrainingExampleModal error: {e}")
-        traceback.print_exc()
-        await i.followup.send(embed=text_embed("An error occurred with the edit form."), ephemeral=True)
+        await report_form_error(i, 'EditTrainingExampleModal', e, 'An error occurred with the edit form.')
 
 class LoreEntryModal(ui.Modal):
     """Adds a lore entry, or with `entry` rewrites it. Blank keywords: always in mind."""
@@ -208,8 +204,7 @@ class LoreEntryModal(ui.Modal):
         await maybe_prompt_rating_after_edit(self.cog, i, self.profile_owner_id, self.profile_name)
 
     async def on_error(self, i: discord.Interaction, e: Exception):
-        print(f"LoreEntryModal error: {e}"); traceback.print_exc()
-        await i.followup.send(embed=text_embed("An error occurred with the lore entry form."), ephemeral=True)
+        await report_form_error(i, 'LoreEntryModal', e, 'An error occurred with the lore entry form.')
 
 class FixedExampleModal(ui.Modal):
     """Adds a fixed example, or with `entry` rewrites it. What was said may be left blank."""
@@ -239,8 +234,7 @@ class FixedExampleModal(ui.Modal):
         await maybe_prompt_rating_after_edit(self.cog, i, self.profile_owner_id, self.profile_name)
 
     async def on_error(self, i: discord.Interaction, e: Exception):
-        print(f"FixedExampleModal error: {e}"); traceback.print_exc()
-        await i.followup.send(embed=text_embed("An error occurred with the fixed example form."), ephemeral=True)
+        await report_form_error(i, 'FixedExampleModal', e, 'An error occurred with the fixed example form.')
 
 class SearchDataModal(ui.Modal, title="Search"):
     search_input = ui.TextInput(label="Search term (leave blank to clear)", required=False, max_length=100)

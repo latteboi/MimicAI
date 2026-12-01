@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 from .base_components import (
     BlockedGuard,
     BaseBulkProfileView, ConfigModal, ActionTextInputModal, TimeoutCleanupMixin,
-    ReportErrorMixin, add_button, add_select, redraw_select, build_pagination_controls,
+    ReportErrorMixin, add_button, add_select, redraw_select, build_pagination_controls, report_form_error,
     build_confirm_view, invalidate_model_cache, PageJumpModal, paged_nav_options,
     refuse_unregistered, add_topgg_links, PanelView, closed_panel, fit_texts, INTO_V2,
 )
@@ -2288,7 +2288,8 @@ class EditUserProfilePersonaModal(ui.Modal):
         if success:
             await maybe_prompt_rating_after_edit(
                 self.cog_instance, i, self.user_id, self.profile_name)
-    async def on_error(self, i:discord.Interaction, e:Exception): print(f"EditUserProfilePersonaModal err: {e}"); traceback.print_exc(); await i.followup.send(embed=text_embed('Form error.'),ephemeral=True)
+    async def on_error(self, i: discord.Interaction, e: Exception):
+        await report_form_error(i, 'EditUserProfilePersonaModal', e, 'Form error.')
 
 class EditUserProfileAIInstructionsModal(ui.Modal):
     def __init__(self, cog_instance, profile_name: str, current_instr:str, user_id: int, callback=None,
@@ -2344,7 +2345,8 @@ class EditUserProfileAIInstructionsModal(ui.Modal):
         if success:
             await maybe_prompt_rating_after_edit(
                 self.cog, i, self.user_id, self.profile_name)
-    async def on_error(self, i:discord.Interaction,e:Exception): print(f"EditUserProfileAIInstrModal err: {e}"); traceback.print_exc(); await i.followup.send(embed=text_embed('Form error.'),ephemeral=True)
+    async def on_error(self, i: discord.Interaction, e: Exception):
+        await report_form_error(i, 'EditUserProfileAIInstrModal', e, 'Form error.')
 
 def ProfileParamsModal(cog, profile_name: str, current_params: Dict[str, Any], is_borrowed: bool, values_only: bool = False, callback=None, target_user_id: Optional[int] = None):
     fields = [

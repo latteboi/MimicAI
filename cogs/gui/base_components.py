@@ -195,6 +195,21 @@ async def _reply(interaction: discord.Interaction, **kwargs):
     else:
         await interaction.response.send_message(**kwargs, ephemeral=True)
 
+async def report_form_error(interaction: discord.Interaction, form: str, error: Exception,
+                            message: str = "Form error.") -> None:
+    """A modal's `on_error`: log it, then tell the user while the interaction still allows.
+
+    A submit that arrives after Discord's 3 s window fails its first `defer` (10062), and a
+    `followup` on an interaction never answered is 10015: raised here, it escaped as "Task
+    exception was never retrieved". An expired interaction leaves nowhere to say it.
+    """
+    print(f"{form} error: {error}")
+    traceback.print_exception(error)
+    try:
+        await _reply(interaction, embed=text_embed(message))
+    except discord.HTTPException:
+        pass
+
 async def send_status(interaction: discord.Interaction, text: str) -> None:
     """Our own "is thinking...": an ephemeral embed saying what a slow command is doing.
 
