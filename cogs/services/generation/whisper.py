@@ -127,9 +127,11 @@ class WhisperMixin:
          primary_model, fallback_model_name) = await asyncio.to_thread(
             self._construct_system_instructions, owner_id, profile_name, interaction.channel_id,
             is_multi_profile=True, functions=functions)
-        # `_whisper_history` always ends on the user turn carrying the whisper.
+        # `_whisper_history` always ends on the user turn carrying the whisper, as its last
+        # part. It stays last: read before the turn context, it was one more thing in a turn
+        # of public lines, and the character answered those too.
         if turn_context:
-            history[-1]['parts'].append(turn_context)
+            history[-1]['parts'].insert(-1, turn_context)
 
         # Every name the history wraps a turn in: the whisperer, and each seated profile under
         # both the name its private turns are logged as and the one it is shown as.

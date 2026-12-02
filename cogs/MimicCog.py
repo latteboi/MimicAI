@@ -1497,7 +1497,10 @@ class MimicCog(EventListeners, commands.Cog):
                 str(interaction.guild_id) if interaction.guild_id else "dm")
             active_sessions = server_index.get("active_sessions", {})
             if isinstance(active_sessions, dict):
-                session = active_sessions.get("regular", {}).get(str(interaction.channel_id))
+                blueprint = active_sessions.get("regular", {}).get(str(interaction.channel_id))
+                if blueprint:
+                    # SessionView reads a Session, not the blueprint dict.
+                    session = session_from_blueprint(blueprint, [dict(p) for p in blueprint.get("profiles", [])])
 
         if not session:
             await interaction.response.send_message(embed=text_embed("No active session in this channel."), ephemeral=True)

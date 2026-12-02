@@ -1991,7 +1991,8 @@ class GuidanceView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         title, does, text = self.pages[self.current_page]
         if len(text) > 3800:  # only a long /mod override; an embed holds 4,096
             text = text[:3799] + "…"
-        return text_embed(f"{does}\n```\n{text}\n```", title=title)
+        # ??? has neither, and its page says no more than its name.
+        return text_embed(f"{does}\n```\n{text}\n```" if does else "???", title=title)
 
 
 class TokenAdviceView(PanelView):
@@ -2313,7 +2314,8 @@ class EditUserProfileAIInstructionsModal(ui.Modal):
         self.ticks = ui.CheckboxGroup(required=False, min_values=0, max_values=len(INSTRUCTION_TICKS), options=[
             discord.CheckboxGroupOption(
                 label=label, value=key, default=bool(ticked.get(key)),
-                description=f"{does} ~{_estimate_text_tokens(self.cog.global_prompts.get(mod_key, text)):,} tokens."[:100])
+                description=f"{does} ~{_estimate_text_tokens(self.cog.global_prompts.get(mod_key, text)):,} tokens."[:100]
+                if does else None)
             for key, label, mod_key, text, does in INSTRUCTION_TICKS])
         self.add_item(ui.Label(text="MimicAI's own guidance", component=self.ticks,
                                description="Kept up to date for you, never copied into the profile."))

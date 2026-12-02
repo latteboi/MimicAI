@@ -14,6 +14,7 @@ from ...utils.constants import (
     DEFAULT_BOND_DEFINITION, DEFAULT_BOND_INSTRUCTION, BOND_ROSTER_SIZE,
     DEFAULT_ENHANCE_AWARENESS,
     DEFAULT_ROLEPLAY_FORMATTING, DEFAULT_INTERNAL_MONOLOGUE,
+    MYSTERY_QUIRK_WRAPPER, MONTHLY_QUIRKS,
 )
 from ...managers.session_history import _TURN_IDENTITY, get_latest_synopsis
 from ...utils import fixed_examples, lorebook
@@ -472,6 +473,12 @@ class PromptBuilderMixin:
         profile_id_val = self.cog.profile_manager._get_profile_id(profile_owner_id, profile_name_to_use)
         rules = rule_block.format(profile_id_placeholder=profile_id_val).strip()
         trailing_parts = []
+
+        # ???: below every format rule so it wins, above the safety blocks so they still do.
+        # `moment`, so a regenerated turn keeps the month it was said in.
+        if prompts.get("mystery_quirk_enabled"):
+            month = moment.astimezone(datetime.timezone.utc).month
+            trailing_parts.append(MYSTERY_QUIRK_WRAPPER.format(quirk=MONTHLY_QUIRKS[month]))
 
         # Every channel and every profile: nothing is cleared for more (DEFAULT_CONTENT_POLICY).
         # Appended last for recency, and the only content control with any effect on

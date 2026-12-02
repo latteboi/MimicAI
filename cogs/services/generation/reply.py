@@ -44,6 +44,18 @@ _ADVANCED_SAMPLING_KEYS = ("frequency_penalty", "presence_penalty", "repetition_
 _PRIVATE_WRAPPERS = re.compile(r'</?(?:private_response|whisper_context|private_whisper)>', re.IGNORECASE)
 
 
+def unwrap_private(text: str) -> str:
+    """A whispered reply, out of the tags it echoes. Inside a closed `<private_response>`
+    is the reply; outside it, the character carrying on in public -- its next public
+    message, which the whisperer would read as part of the answer. `find`, not a regex:
+    a lazy match rescans from every open tag that never closes."""
+    start = text.find("<private_response>")
+    end = text.find("</private_response>", start) if start != -1 else -1
+    if end != -1:
+        text = text[start + len("<private_response>"):end]
+    return _PRIVATE_WRAPPERS.sub('', text)
+
+
 @dataclass
 class ReplyAttempt:
     """What one run of primary-then-fallback produced.
@@ -385,7 +397,7 @@ class ReplyMixin:
                     (state_container or {}).get('fallback_racing'))))
             text = getattr(run.response, 'text', "").strip()
             if private:
-                text = _PRIVATE_WRAPPERS.sub('', text)
+                text = unwrap_private(text)
             if not _strip_neuro_update_and_scrub(text, participant_names):
                 raise _empty_response_error(run.response)
 
@@ -654,14 +666,16 @@ class ReplyMixin:
                 candidate = candidates[0] if candidates else None
                 # The filtered text attribute, which leaves the thoughts out.
                 raw_text = getattr(response, 'text', "")
-                if attempt.private:
-                    raw_text = _PRIVATE_WRAPPERS.sub('', raw_text)
                 if hasattr(candidate, 'grounding_metadata'):
                     raw_text = _add_inline_citations(raw_text, candidate.grounding_metadata)
                 raw_text, reply.neuro_state = self._extract_and_apply_neuro_state(
                     raw_text.strip(), owner_id, profile_name)
                 raw_text, reply.ltm_flag = take_memory_flag(raw_text)
                 raw_text, reply.follow_up = follow_ups.take(raw_text)
+                # After the tags are read: a <neuro_update> outside the private block is
+                # still the character's, and the cut would take it with the public text.
+                if attempt.private:
+                    raw_text = unwrap_private(raw_text)
                 text = tighten_line_spacing(
                     _scrub_response_text(raw_text, participant_names=participant_names),
                     self.cog.profile_manager.author_config(owner_id, profile_name))

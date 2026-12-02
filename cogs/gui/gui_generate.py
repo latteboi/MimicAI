@@ -133,7 +133,8 @@ class GeneratedProfileView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         # The Instructions editor's boxes, worded and costed as it words them.
         add_select(self, [discord.SelectOption(
             label=label, value=key, default=self.ticks[key],
-            description=f"{does} ~{_estimate_text_tokens(self.cog.global_prompts.get(mod_key, text)):,} tokens."[:100])
+            description=f"{does} ~{_estimate_text_tokens(self.cog.global_prompts.get(mod_key, text)):,} tokens."[:100]
+            if does else None)
             for key, label, mod_key, text, does in INSTRUCTION_TICKS],
             self.pick_ticks, row=1, min_values=0, max_values=len(INSTRUCTION_TICKS),
             placeholder="Optional: MimicAI's own guidance, kept up to date for you",

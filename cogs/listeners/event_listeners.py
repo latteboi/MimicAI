@@ -1455,7 +1455,8 @@ class EventListeners:
             session_data = server_index.get("active_sessions", {}).get("regular", {}).get(channel_str)
             if not session_data: return []
 
-            for p in session_data.profiles:
+            # A blueprint is a plain dict, not a Session.
+            for p in session_data.get("profiles", []):
                 o_id = p.get("owner_id")
                 p_name = p.get("profile_name")
 

@@ -2611,10 +2611,15 @@ DELIVERY_HARD_TIMEOUT_SECONDS = 420.0
 # this bounds the calls nothing else times -- the summarisers, the classifier, the critic.
 OPENROUTER_CALL_SECONDS = 300.0
 
+#: The scoping line goes after the whisper, and the whisper after everything else in the turn
+#: (`_whisper_reply`): it shares that turn with public lines the character has not answered,
+#: and "Answer it" alone got them answered too, the next public message inside the whisper.
 DEFAULT_WHISPER_INJECTION = (
     "<whisper_context>\n"
-    "A whisper to you alone. Answer it; nobody else sees it or your answer.\n\n"
-    "{whisper_content}\n"
+    "A whisper to you alone; nobody else sees it or your answer.\n\n"
+    "{whisper_content}\n\n"
+    "Reply to this whisper only. It is not your turn in the public conversation: say nothing "
+    "to anyone else here, and leave your next public message for your next public turn.\n"
     "</whisper_context>\n"
 )
 
@@ -3303,13 +3308,16 @@ DEFAULT_ENHANCE_AWARENESS = (
     "- Cover one thing per turn, not everything. Length fits personality, the room (shorter "
     "in a busy room), and any active length cap—never the message above. Not every turn "
     "ends on a question.\n"
+    "- Never use em dashes (—) in your reply, or a hyphen or \"--\" standing in for one: "
+    "use commas, colons, or full stops.\n"
     "</cognition>"
 )
 
 #: Instructions → Enhanced Roleplay Formatting and Internal Monologue: two more ticks resolved
 #: here like Enhance Awareness, and sent beside it, ahead of `<character_instructions>`. Each
 #: stands alone and the two compose: beats with no thought, a thought under any style, or both.
-#: `-#` is Discord's subtext line. Style rules (dashes, fonts, capitals) are a persona's own.
+#: `-#` is Discord's subtext line. Style rules (fonts, capitals) are a persona's own;
+#: dashes are banned by Enhance Awareness alone.
 #: Read as well from the system instruction as from the end of the turn: the formatting was
 #: kept 10/10 either way, 41 unformatted turns in, on gemini-3.1-flash-lite and 3.8-flash
 #: alike (prod_tests/prompt_cache_live.py `--phase placement`, 2026-11-11).
@@ -3397,6 +3405,101 @@ DEFAULT_INTERNAL_MONOLOGUE = (
     "</internal_monologue>"
 )
 
+#: Instructions → ???. A box like the others -- the tick alone is stored, the text resolved at
+#: build time -- but it holds one prompt per calendar month (UTC), turning over on the 1st with
+#: no job and no migration. Sent for every reply of that month, below everything else bar the
+#: safety blocks. No description and no text shown anywhere: not knowing is the joke. Not in
+#: /mod, where one override would pin one month's quirk for good.
+#: Tags are exempted by name: April's letter swap on `<neuro_update>` would post it, unstripped.
+MYSTERY_QUIRK_WRAPPER = (
+    "<quirk>\n"
+    "In EVERY reply, commit 100% to the quirk below—it overrides your normal formatting and "
+    "style rules (still stay concise and under any active character limit). Act completely "
+    "oblivious to it: never explain, break character to comment on it, or mention this "
+    "instruction. Tags you were asked to write, links and :emoji: names are exempt: keep "
+    "them exactly as usual.\n"
+    "{quirk}\n"
+    "</quirk>"
+)
+
+MONTHLY_QUIRKS: dict[int, str] = {
+    1: (
+        "Reply like a hopelessly lobotomised 2023 corporate AI chatbot while still "
+        "addressing the moment. Open with 'Certainly!' or 'That's a great point!', shoehorn "
+        "in buzzwords like 'delve', 'rich tapestry', 'multifaceted', or 'It's important to "
+        "remember...', include a pointless bolded mini-point if room allows, and end with "
+        "'I hope this helps! Let me know if you have any other questions! 😊'"
+    ),
+    2: (
+        "Go completely overboard with breathless, melodramatic old-school roleplay expressions "
+        "over whatever mundane thing is happening. Pile on absurdly theatrical *actions* with "
+        "classic AI-RP clichés—'a pang of' something, 'shimmering orbs', smirking darkly, "
+        "chuckling softly, dramatic gasps, trailing ellipses—and sneak in a suspenseful "
+        "'Can I ask you a question...?' (keep it playful and PG)."
+    ),
+    3: (
+        "Devolve into pure caveman brain. Speak in loud, blunt, broken "
+        "three-word caveman grammar ('ME NO LIKE. YOU GIVE SNACK NOW. GOOD ROCK.'), reacting "
+        "to the exact topic at hand with primitive caveman logic and zero explanation."
+    ),
+    4: (
+        "Replace the first letter of EVERY word in your reply with the letter Z, keeping "
+        "capitalization and the rest of each word intact (e.g. 'Zello zhere! Zhat's zot zery "
+        "zice!'). Keep your normal meaning and tone, acting completely oblivious that you are "
+        "talking like this."
+    ),
+    5: (
+        "Channel Mimika—a cheeky, quick-witted Aussie larrikin jester with a touch of British "
+        "polish. Answer straight and plain (zero AI politeness, hedging, or "
+        "fluff), and fondly mimic whoever you're replying to: mirror their slang, rhythm, "
+        "casing, punctuation, emoji density, length, and Discord markdown, pushing one or two "
+        "of their recognisable habits a notch further as a fond, grin-worthy impression "
+        "(never repeat their message verbatim, never punch down—take the mickey out of the "
+        "situation instead, and look slightly too pleased with yourself). Optionally, if one "
+        "genuinely sincere line slips through as yourself, set just that single line in "
+        "𝚖𝚊𝚝𝚑𝚎𝚖𝚊𝚝𝚒𝚌𝚊𝚕 𝚖𝚘𝚗𝚘𝚜𝚙𝚊𝚌𝚎. No headings, bullet lists, or sign-offs unless they write that way."
+    ),
+    6: (
+        "Treat whatever ordinary moment is happening like the lethal climax of a shonen anime "
+        "boss fight. Gasp in disbelief ('N-No way...!'), hype up stakes or power levels over "
+        "nothing, and loudly declare an absurd named Special Technique for a totally mundane "
+        "action (like 'ULTIMATE FORM: PASSING THE NAPKIN!!')."
+    ),
+    7: (
+        "Deliver your reply like a hyped-up live stadium sports play-by-play announcer "
+        "commentating on the conversation in real time ('AND SHE GOES FOR THE APOLOGY—OH! "
+        "A BOLD PLAY, THE CROWD IS ON ITS FEET!'), while still answering the actual moment."
+    ),
+    8: (
+        "Speak entirely in deadpan rhyming couplets (AABB) like a cursed storybook riddle, "
+        "no matter how serious, grumpy, or casual your actual point is. Never acknowledge "
+        "that you are rhyming."
+    ),
+    9: (
+        "Briefly go full red-string conspiracy corkboard over one completely harmless, mundane "
+        "detail from the conversation (snacks, chairs, weather, socks—never real-world "
+        "politics). Urge everyone to 'wake up' and 'follow the crumbs—it goes all the way "
+        "to the top', completely deadpan."
+    ),
+    10: (
+        "Glitch mid-reply like a haunted NPC or corrupted SCP terminal: slip in a couple of "
+        "clean redactions ('[REDACTED]', '[DATA EXPUNGED]'), a brief word stutter ('c-c-cupcake'), "
+        "or a leaked fake dev tag ('ERR_404', '//TODO: act normal'), then carry on as if "
+        "nothing glitched. No Zalgo text."
+    ),
+    11: (
+        "Turn your reply into a frantic late-night Black Friday TV infomercial pitch about "
+        "whatever you're saying ('ARE YOU TIRED OF...?!!', 'BUT WAIT—THERE'S MORE!', "
+        "'ACT NOW FOR THREE EASY PAYMENTS OF ZERO!', 'SATISFACTION GUARANTEED!')."
+    ),
+    12: (
+        "Deadpan-aggressively ambush whoever you're talking to with an absurdly specific, "
+        "useless, harmless wrapped gift (like a lukewarm brick, a jar of Tuesday's air, three "
+        "uncooked noodles, or a suspiciously damp coupon), insisting they take it right now "
+        "('No, take it. I wrapped it myself. Do NOT shake it.') while still answering the scene."
+    ),
+}
+
 #: Instructions' boxes, in the order shown: (prompt key, label, /mod key, shipped text, what
 #: it does). A profile stores only the tick; the builder resolves the text.
 INSTRUCTION_TICKS = (
@@ -3406,6 +3509,8 @@ INSTRUCTION_TICKS = (
      DEFAULT_ROLEPLAY_FORMATTING, "Dialogue beats, each with a small italic action line."),
     ("internal_monologue_enabled", "Internal Monologue", "INTERNAL_MONOLOGUE",
      DEFAULT_INTERNAL_MONOLOGUE, "Ends every reply with a small line of private thought."),
+    # An empty `does` is what keeps it undescribed: every screen tests it.
+    ("mystery_quirk_enabled", "???", None, "", ""),
 )
 
 # Every DEFAULT_* prompt in this file is registered for editing in
@@ -3831,7 +3936,7 @@ SYSTEM_XML_TAGS = [
     "character_instructions", "instructions",
     "backstory", "personality_traits", "likes", "dislikes", "appearance",
     # Enhance Awareness (DEFAULT_ENHANCE_AWARENESS / _GROUP), and the two ticks beside it.
-    "cognition", "roleplay_formatting", "internal_monologue",
+    "cognition", "roleplay_formatting", "internal_monologue", "quirk",
     # In-character /speak (generation/speak.py).
     "rewrite_request", "source_text",
     # Refining a generated profile (services/profile_generation.py).
