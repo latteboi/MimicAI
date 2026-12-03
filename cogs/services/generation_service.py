@@ -219,18 +219,28 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
     SPEAKER_NAMING_TRIGGERS = ('reply', 'reaction', 'reaction_single', 'child_mention', 'game_beat', 'cue')
 
     @classmethod
+    def _calling_trigger(cls, triggers):
+        """The trigger that names who answers first, or None: the round's first where it
+        names a seat, else the first reply or @ batched behind it. A message that reached
+        the queue a moment ahead of a reply does not take the reply's claim."""
+        def names(t, kinds):
+            return isinstance(t, tuple) and len(t) > 2 and t[0] in kinds and t[2] is not None
+        if triggers and names(triggers[0], cls.SPEAKER_NAMING_TRIGGERS):
+            return triggers[0]
+        return next((t for t in triggers or () if names(t, ('reply', 'child_mention'))), None)
+
+    @classmethod
     def _starting_override(cls, triggers):
-        """The participant the round's first trigger names, or None.
+        """The participant the round's calling trigger names, or None.
 
         Read straight off the tuple, with no await, so the worker can settle who speaks
         -- and put that participant's placeholder up -- before `_collect_round_triggers`
-        spends its network round trips. It is the same read that function makes at
-        index 0, so the two cannot disagree.
+        spends its network round trips. That function reads index 0 alone and keeps what
+        it is handed unless index 0 names a seat, which is this read too, so the two
+        cannot disagree.
         """
-        first = triggers[0] if triggers else None
-        if isinstance(first, tuple) and len(first) > 2 and first[0] in cls.SPEAKER_NAMING_TRIGGERS:
-            return first[2]
-        return None
+        calling = cls._calling_trigger(triggers)
+        return calling[2] if calling else None
 
     def _defer_reactions(self, session, triggers):
         """The mid-round batch less its 🍿/▶️/⏯️ presses, put back in the queue for a round of their own.
@@ -330,6 +340,15 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             isinstance(t, tuple) and t[0] == 'game_beat' for t in triggers if t is not None)
 
     @staticmethod
+    def _reply_only(triggers) -> bool:
+        """Whether the batch is nothing but replies and @s. Each talks to the character it
+        names, so the round is theirs: the cast does not roll, and nobody hands on. A plain
+        message among them is talking to the room, and makes it a round like any."""
+        return bool(triggers) and all(
+            isinstance(t, tuple) and len(t) > 2 and t[0] in ('reply', 'child_mention') and t[2]
+            for t in triggers)
+
+    @staticmethod
     def _trigger_text(t) -> str:
         """A trigger's text, lowered, for wakewords to be found in; "" if it carries none."""
         if isinstance(t, tuple) and len(t) > 1:
@@ -363,11 +382,13 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         recorded all the same.
 
         A wakeword makes its seat answer whatever its chance, and where nothing else named
-        who goes first, the seat called earliest in the text does.
+        who goes first, the seat called earliest in the text does. A batch of replies and @s
+        (`_reply_only`) is answered by the characters it calls and nobody else.
         """
         session_mode = session.config.session_mode
         is_single_turn_only = self._is_single_turn_round(
             initial_trigger, triggers, game_beat_participant, game_beat_cast)
+        reply_only = self._reply_only(triggers)
 
         trigger_content_lower = " ".join(self._trigger_text(t) for t in triggers)
 
@@ -379,6 +400,9 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             if position is not None:
                 called.append((position, p))
                 active_participants.append(p)
+            elif reply_only:
+                if any(t[2] == p for t in triggers):
+                    active_participants.append(p)
             elif random.randint(1, 100) <= p.get('chance', 100):
                 active_participants.append(p)
 
@@ -393,12 +417,13 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 if not any(p is seated for p in active_participants):
                     active_participants.insert(0, seated)
 
-        # Likewise the author a ⏯️ or a `/trigger profile:` asks for by name: a press it lost
-        # to Chance handed the turn to whoever won theirs, or to nobody. ▶️ and 🍿 ask only
-        # for the next seat, which rolls like any. Skipped or gone since, it is not brought back.
-        first = triggers[0] if triggers else None
+        # Likewise the seat a reply (or an @ of its child bot), a ⏯️ or a `/trigger profile:`
+        # asks for by name: a call it lost to Chance handed the turn to whoever won theirs, or
+        # to nobody -- and silence after a reply reads as the bot being broken. ▶️ and 🍿 ask
+        # only for the next seat, which rolls like any. Skipped or gone since, it is not brought back.
+        first = self._calling_trigger(triggers)
         is_reaction = isinstance(first, tuple) and first[0] in ('reaction', 'reaction_single')
-        named = isinstance(first, tuple) and (first[0] == 'cue' or (
+        named = isinstance(first, tuple) and (first[0] in ('cue', 'reply') or (
             first[0] == 'reaction_single' and str(getattr(first[1], 'emoji', '')) == SPEAK_AGAIN_EMOJI))
         if (named and starting_profile_override is not None
                 and starting_profile_override in session.profiles
@@ -411,10 +436,10 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         # a channel with no session runs on an empty one). Read ahead of the early return, which
         # used to drop it along with the seats that missed their roll.
         ephemeral_participant = None
-        if isinstance(initial_trigger, tuple):
-            if initial_trigger[0] in ['child_mention']:
-                _, _, ephemeral_participant = initial_trigger
-            elif initial_trigger[0] == 'reply' and starting_profile_override and starting_profile_override.get('ephemeral'):
+        if isinstance(first, tuple):
+            if first[0] == 'child_mention':
+                ephemeral_participant = first[2]
+            elif first[0] == 'reply' and starting_profile_override and starting_profile_override.get('ephemeral'):
                 ephemeral_participant = starting_profile_override
 
         if not active_participants and not ephemeral_participant:
@@ -949,7 +974,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # on it; the intake waits on the network.
                 starting_profile_override = self._starting_override(all_triggers_for_round)
                 single_turn_round = self._is_single_turn_round(
-                    initial_trigger, all_triggers_for_round, game_beat_participant, game_beat_cast)
+                    initial_trigger, all_triggers_for_round, game_beat_participant, game_beat_cast
+                ) or self._reply_only(all_triggers_for_round)
                 profile_order = self._select_round_speakers(
                     session, initial_trigger, all_triggers_for_round,
                     game_beat_participant, game_beat_cast, starting_profile_override)
@@ -1016,12 +1042,20 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                         await self._await_with_status(
                             self._settle_round(session, triggers=all_triggers_for_round), STATUS_THINKING,
                             channel, first_participant, pending_state_container)
+                        late = []
                         while not queue.empty():
-                            all_triggers_for_round.append(queue.get_nowait())
+                            late.append(queue.get_nowait())
                         all_triggers_for_round = self.cog.session_manager.withdraw_cancelled_triggers(
-                            session, all_triggers_for_round)
+                            session, all_triggers_for_round + late)
                         if not all_triggers_for_round:
                             continue
+                        # A reply or wakeword that landed while it settled calls its seat as one
+                        # landing mid-round does: the next turn, the first one's placeholder being
+                        # up. Drained here, the handoff's own read never sees it.
+                        called = self._user_called_seat(
+                            session, [t for t in late if t in all_triggers_for_round])
+                        if called is not None and called != profile_order[0]:
+                            self._give_next_turn(session, channel, profile_order, 0, called, capped=False)
 
                 # Runs for an empty order too: a message nobody answers is still part of
                 # the conversation the next round reads.

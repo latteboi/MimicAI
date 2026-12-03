@@ -409,9 +409,9 @@ class EventListeners:
         # through it untouched.
         if session and self.session_manager.is_started(session):
             # An @ of a seated child bot asks it to answer first, as replying to it does --
-            # and is the same trigger, so it rolls its chance like a reply and, landing
-            # mid-round, takes the next turn like one (`_user_called_seat`). Not
-            # 'child_mention', which seats its bot first whatever its chance rolled.
+            # and is the same trigger, so it answers whatever its chance like a reply and,
+            # landing mid-round, takes the next turn like one (`_user_called_seat`). Not
+            # 'child_mention', which brings in a bot that holds no seat.
             seat = mentioned_seat(session.profiles, message.raw_mentions)
             await session.runtime.task_queue.put(('reply', message, seat) if seat else message)
 

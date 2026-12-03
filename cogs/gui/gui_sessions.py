@@ -2754,7 +2754,8 @@ class SessionConfigView(BlockedGuard, ui.View):
         """Per-participant response chance and wakewords."""
         names_on = self.session.config.name_wakewords
         embed.description = (
-            "How likely each character is to answer, and which words call it.\n"
+            "How likely each character is to answer a message, and which words call it. A reply to a "
+            "character is its turn alone, whatever its chance.\n"
             + ("-# A character's **name** is a wakeword too: whoever says it, that character answers next."
                if names_on else "-# Names are **not** wakewords: only the words set below call a character."))
         profiles = self.session.profiles

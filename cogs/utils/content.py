@@ -338,13 +338,14 @@ HELP_CATEGORIES = {
         ),
         "Reactivity and Proactivity": (
             "**Reactivity** decides whether a profile interjects when it is not its turn. Each participant has a **Chance** percentage rolled "
-            "against every user message, and a list of **Wakewords** -- one appearing as a whole word in a message, in any case, makes the profile answer "
+            "against every user message that is not a reply, and a list of **Wakewords** -- one appearing as a whole word in a message, in any case, makes the profile answer "
             "whatever its chance, and the one named earliest answers first. A character's name counts as a wakeword unless the session turns "
             "**Names as Wakewords** off, and a character naming another in its reply hands that one the next turn. Configured under "
             "`/session config` -> Reactivity.\n\n"
-            "**Mentioning** a seated child bot puts it first in the round, as replying to a character does -- if its chance lets it answer "
-            "at all; a wakeword set to its name makes a ping always land. Sent while a round is under way, a mention, a reply or a name "
-            "gives that character the next turn, even if it has already spoken. Mentioning the main bot does nothing in a session.\n\n"
+            "**Replying** to a character, or mentioning a seated child bot, is that character's turn: it answers whatever its chance, and "
+            "the rest of the cast does not roll -- send an ordinary message to talk to the whole room. Sent while a round is under way, a "
+            "mention, a reply or a name gives that character the next turn, even if it has already spoken. Mentioning the main bot does "
+            "nothing in a session.\n\n"
             "However a character is called on -- a reply, a mention, a reaction or a name -- in a session taking turns in order it keeps the "
             "place it was called to: the speaking order goes on from it, this round and the ones after, until someone else is called.\n\n"
             "**Proactivity** lets the cast start talking with nobody prompting them. Each time the channel has been quiet for the cooldown, the chance is rolled once, and any message starts "
@@ -902,7 +903,7 @@ WIZARD_TOUR = {
     "Just talk to it": (
         "**There is no command for talking.** With a session running in a channel, send a message and the cast "
         "answers.\n\n"
-        "**It did not reply.** Replies are a probability roll, tuned in `/session config` → Reactivity. "
+        "**It did not reply.** Replies are a probability roll, tuned in `/session config` → Reactivity; reply to a character's message and it always answers. "
         "`/trigger` forces a round now, if the session's Features allow it; a **wakeword** makes a character always answer when the word appears.\n\n"
         "**Too many replies.** Lower the chance, or set a response limit in `/session config` → Config."
     ),
@@ -1245,11 +1246,11 @@ DEFAULT_HELP_DOCS = {
     ),
     "sessions/reactivity_and_wakewords.txt": (
         "Setup: `/session config` -> Reactivity.\n"
-        "Concept: Reactivity governs whether a profile interjects when it is not its turn in the rotation. Each participant carries a Chance percentage, rolled against user messages, and a list of Wakewords.\n"
+        "Concept: Reactivity governs whether a profile interjects when it is not its turn in the rotation. Each participant carries a Chance percentage, rolled against user messages that are not replies, and a list of Wakewords.\n"
         "Wakewords: A wakeword in a user's message, in any case, makes that profile answer whatever its Chance, and the profile named earliest speaks first. Replying to a character or @-mentioning its child bot still takes precedence. A character's name -- its display name and its profile name -- is a wakeword too, unless 'Names as Wakewords' on the Reactivity tab is turned off. Typing 'none' in the Wakewords field clears a profile's own words.\n"
         "Characters calling each other: When a character's reply names another seated character (by a wakeword, its name included), that one speaks next, moved up from later in the round or brought in even if its Chance roll failed. Each character still speaks at most once per round, and the response limit still holds.\n"
         "Keeping the place: In a sequential session, a character called on -- by a reply, a mention, a reaction or a wakeword, at the start of a round or in the middle of one -- keeps that place. The characters still waiting go on round the cast from it, and later rounds start there too, until someone else is called. A random session has no order to keep, so the character only moves up.\n"
-        "Mentions: @-mentioning a seated child bot puts it first in the round, as replying to it does, if its Chance roll passes. Sent while a round is under way, a mention, a reply or a wakeword gives that character the next turn instead, even if it has already spoken this round. Mentioning the main bot, or a child bot that is not seated, does nothing in a session. A wakeword set to the bot's name makes a ping always answer.\n"
+        "Replies and mentions: Replying to a character, or @-mentioning a seated child bot, is that character's turn: it answers whatever its Chance, and the rest of the cast does not roll -- only a character a wakeword in the reply names answers too, and the characters do not call on each other after it. A reply sent together with an ordinary message is part of a round, and its character goes first. Sent while a round is under way, a mention, a reply or a wakeword gives that character the next turn instead, even if it has already spoken this round. Mentioning the main bot, or a child bot that is not seated, does nothing in a session. A wakeword set to the bot's name makes a ping always answer.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'Profiles keep interrupting each other.' Fix: Lower the Chance percentage for those participants.\n"
         "- Symptom: 'My wakeword does not trigger.' Fix: Matching ignores case but wants the whole word ('Al' does not fire on 'Alice'), so one that never fires is misspelt, part of a longer word, or not in the message.\n"
