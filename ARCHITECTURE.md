@@ -418,7 +418,7 @@ channel. Its shape:
    reply lands below the burst (delivery replaces the placeholder with a fresh message).
    Who speaks is rolled before the wait. Messages arriving mid-round are drained
    again at each handoff, after a typing-only `_settle_round(handoff=True)` that waits for
-   whoever began typing while the last seat wrote. Every drain goes through `withdraw_cancelled_triggers`, which drops
+   anyone the round answers who began typing while the last seat wrote. Every drain goes through `withdraw_cancelled_triggers`, which drops
    reactions pulled back and messages deleted while they waited; a round left with nothing
    ends there. The round's messages are exempt from STM only up to
    `ROUND_EXEMPT_USER_TURNS` / `ROUND_EXEMPT_USER_CHARS` (`bound_reserved_tail`), and each

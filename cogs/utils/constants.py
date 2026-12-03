@@ -2485,8 +2485,8 @@ ROUND_EXEMPT_USER_CHARS = 100_000
 # A round opened by someone talking waits, placeholder already up, until the channel has
 # been quiet this long, so "hey" / "wait" / "actually..." is answered once rather than
 # "hey" alone and then the rest. Every new message restarts the wait, up to the cap, so a
-# channel that never goes quiet still gets rounds. The first person typing can hold it
-# longer, to the typing cap. A session's Settle Window overrides each one sparsely
+# channel that never goes quiet still gets rounds. Someone the round answers, typing, can
+# hold it longer, to the typing cap. A session's Settle Window overrides each one sparsely
 # (`SessionManager.settle_window`); these are the shipped values it falls back to.
 ROUND_SETTLE_SECONDS = 3.0
 ROUND_SETTLE_MAX_SECONDS = 8.0
@@ -2495,8 +2495,14 @@ ROUND_SETTLE_TYPING_SECONDS = 15.0
 ROUND_SETTLE_QUIET_LIMIT = 10
 ROUND_SETTLE_WAIT_LIMIT = 30
 #: How long Discord shows a typing indicator after its last typing event. There is no
-#: "stopped typing" event, so a typer is "still typing" for this long after the last one.
+#: "stopped typing" event.
 TYPING_INDICATOR_SECONDS = 10.0
+#: How long after someone's last typing notice a settling round still counts them as typing.
+#: Longer than the indicator on purpose: Discord repeats a notice about every 8 s while
+#: someone types steadily, but a short pause mid-message left gaps of 11-15 s (measured
+#: 2026-12-03), and the indicator's 10 s read each as stopping -- the next speaker went on
+#: without the message being written.
+TYPING_HOLD_SECONDS = 15.0
 #: How long one person's @ of the bot, outside a live session, goes unanswered after
 #: the last one was -- the pointer says the same thing every time.
 MENTION_POINTER_COOLDOWN_SECONDS = 600

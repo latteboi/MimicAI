@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 from ..utils.constants import (
     defaultConfig, PLACEHOLDER_EMOJI, GAME_BEAT_STALE_SECONDS, VARIETY_HINTS,
-    WHISPER_BUSY_WAIT_TIMEOUT_SECONDS, TYPING_INDICATOR_SECONDS,
+    WHISPER_BUSY_WAIT_TIMEOUT_SECONDS, TYPING_HOLD_SECONDS,
     WARN_VOICE_SYNTHESIS_FAILED,
     ERR_REASON_AUDIO_TOO_LARGE, ERR_REASON_AUDIO_NOT_UPLOADED,
     DEFAULT_KICKSTART_START,
@@ -694,16 +694,18 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
     #: How often a settling round looks at the queue and the typers.
     SETTLE_POLL_SECONDS = 0.25
 
-    async def _settle_round(self, session: Session, handoff: bool = False) -> None:
+    async def _settle_round(self, session: Session, handoff: bool = False,
+                            triggers=()) -> None:
         """Wait until the channel has settled, per the session's Settle Window.
 
         Holds while the channel has not been quiet for the quiet gap (each message
         restarts it, up to the maximum wait), or while the round's typer is still typing
         (up to the typing wait). Both caps count from here, and whichever is longer bounds
-        the whole wait. The typer is whoever has been typing longest when one is first
-        seen, and stays the only one: a chatty channel cannot pass the hold along. The
-        listener drops a typer's entry when their message lands, which is the only way
-        to learn they stopped.
+        the whole wait. The typer is whichever of the round's authors (`triggers`) has
+        been typing longest when one is first seen -- anyone, in a round nobody started --
+        and stays the only one: a chatty channel cannot pass the hold along, and someone
+        else typing is not a follow-up to this round. The listener drops a typer's entry
+        when their message lands, which is the only way to learn they stopped.
 
         `handoff` is the turn between one speaker and the next. The channel has had the
         last reply's whole generation to go quiet, so only a typer holds it, and nobody
@@ -712,6 +714,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         quiet, burst_cap, typing_cap = self.cog.session_manager.settle_window(session)
         if handoff and not typing_cap:
             return
+        authors = {a for t in triggers if (a := self._first_human_author((t,)))}
         queue = session.runtime.task_queue
         start = quiet_since = time.monotonic()
         seen = queue.qsize()
@@ -721,7 +724,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             if queue.qsize() != seen:
                 seen, quiet_since = queue.qsize(), now
             typers = {uid: first for uid, (first, last) in (session.runtime.typing or {}).items()
-                      if now - last < TYPING_INDICATOR_SECONDS}
+                      if now - last < TYPING_HOLD_SECONDS and (uid in authors or not authors)}
             if anchor is None and typers:
                 anchor = min(typers, key=typers.get)
             settling = ((anchor is not None or not handoff)
@@ -786,7 +789,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 initial_trigger = None
                 is_proactive_auto_round = False
                 rnd = None  # the round, once built; the `finally` below reads it
-                
+
                 try:
                     initial_trigger = await session.runtime.task_queue.get()
 
@@ -1011,7 +1014,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                             and initial_trigger[0] in ('reply', 'child_mention')):
                         queue = session.runtime.task_queue
                         await self._await_with_status(
-                            self._settle_round(session), STATUS_THINKING,
+                            self._settle_round(session, triggers=all_triggers_for_round), STATUS_THINKING,
                             channel, first_participant, pending_state_container)
                         while not queue.empty():
                             all_triggers_for_round.append(queue.get_nowait())
@@ -2345,7 +2348,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # Someone who began typing while this seat was writing is waited
                 # for behind the next placeholder, as the round's opening is.
                 await self._await_with_status(
-                    self._settle_round(session, handoff=True), STATUS_THINKING,
+                    self._settle_round(session, handoff=True, triggers=rnd.all_triggers_for_round),
+                    STATUS_THINKING,
                     channel, next_p, rnd.pending_state_container)
 
                 while not session.runtime.task_queue.empty():
