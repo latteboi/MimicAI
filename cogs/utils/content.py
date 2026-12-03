@@ -125,8 +125,8 @@ HELP_CATEGORIES = {
             "**Limit:** 100 examples per profile."
         ),
         "Generating a Profile with AI": (
-            "`/profile generate` drafts a complete profile from an internal name alone, or with a short concept, a picture of the "
-            "character and a display name, each adding to the rest: persona, "
+            "`/profile generate` drafts a complete profile from a short concept, a picture of the character and a display name, "
+            "each optional and adding to the rest (the internal name only files it): persona, "
             "instructions, a display name, a typing emoji "
             "and an intro for the Public Library. It is also on **Generate** in `/start` and in `/profile hub` -> **Public Library**. "
             "Once it is saved, **Publish to Library** rates it and lists it in one press.\n\n"
@@ -1044,15 +1044,15 @@ DEFAULT_HELP_DOCS = {
     ),
     "profiles/generating_profiles.txt": (
         "Command: `/profile generate` (also Generate in `/start` and in `/profile hub` -> Public Library)\n"
-        "Concept: Drafts a complete profile -- persona fields, AI instructions, display name, placeholder emoji and Public Library intro -- from the internal name alone, or with a short concept sentence, a picture of the character and a display name, so you start from a structurally complete character rather than an empty form.\n"
+        "Concept: Drafts a complete profile -- persona fields, AI instructions, display name, placeholder emoji and Public Library intro -- from a short concept sentence, a picture of the character, a display name, any mix of them or none, so you start from a structurally complete character rather than an empty form.\n"
         "Review: Nothing is saved until you press Save. Regenerate rolls a new draft from the same concept; Refine rewrites the current draft to a request such as 'make her older'; Discard throws it away. An untouched draft expires after ten minutes. Dismissed its message by mistake? Press Generate again -- `/profile generate`, `/start` or the Public Library -- while it is still open, and Reopen draft brings it back as it was, boxes and all; New character leaves it open until a new draft replaces it.\nInstructions boxes: The dropdown under the draft ticks the Instructions editor's boxes -- Enhance Awareness, Enhanced Roleplay Formatting and Internal Monologue -- with what each costs per reply. They are saved with the profile, outlast Regenerate and Refine, and start unticked; change them later in Instructions.\n"
-        "Form: The command takes no options; it opens the same form as Generate in `/start` and the Public Library. Internal Name is the name you manage it by, and is enough on its own: the draft is suggested by it. Everything else is optional and adds to the rest rather than replacing it -- the concept, the image, and a Display Name, which the draft is written around; left blank, the draft picks one. Avatar URL only sets the picture it speaks with, as Appearance does: the model never sees it. One draft a minute; a refused or failed one does not count.\n"
+        "Form: The command takes no options; it opens the same form as Generate in `/start` and the Public Library. Internal Name is required and is only the name you manage it by: the model never sees it, so it does not shape the draft. With nothing else filled in, the model chooses the character. Everything else is optional and adds to the rest rather than replacing it -- the concept, the image, and a Display Name, which the draft is written around; left blank, the draft picks one. Avatar URL only sets the picture it speaks with, as Appearance does: the model never sees it. One draft a minute; a refused or failed one does not count.\n"
         "Image: The form's Image takes a PNG, JPEG or WebP of up to 4 MB -- the most the content rating reads of an avatar. The model takes the character's appearance from it and lets the rest suggest who they are; a concept given with it wins where the two disagree. The image is posted in your DMs and becomes the avatar unless you give an Avatar URL; deleting that message removes it, and with DMs closed the draft is still made, without the avatar. It never names a real person in a photo: the character is fictional, inspired by the picture.\n"
         "Model: The draft is written by the model a new profile of yours would run on (your `/settings` -> Override Defaults primary model if set, otherwise your provider's default -- before you choose one, the default of the provider your key is for), using your personal key, retrying once on the fallback model.\n"
         "Status: The result is an ordinary Class A Personal Profile with no special properties. It counts against your 100-profile limit and is edited exactly like any other.\n"
         "Expectation: Treat it as a first draft. The structure will be sound; the voice will be generic until you edit the Persona and Instructions yourself, and add Training Examples.\n"
         "Troubleshooting / Symptoms:\n"
-        "- Symptom: 'Generated profiles all sound the same.' Fix: A name alone gives the model the least to go on: add a concept sentence saying who they are and how they talk, or Refine the draft ('warmer', 'talks in long tangents'). A distinctive voice still comes from Training Examples and hand-edited Instructions.\n"
+        "- Symptom: 'Generated profiles all sound the same.' Fix: The internal name never reaches the model: add a concept sentence saying who they are and how they talk, or Refine the draft ('warmer', 'talks in long tangents'). A distinctive voice still comes from Training Examples and hand-edited Instructions.\n"
         "- Symptom: 'Generation Failed: Unsupported File Format' with an image. Fix: The generating model cannot read images. Set a primary model that can in `/settings` -> Override Defaults, or generate from a concept alone."
     ),
     "profiles/content_ratings.txt": (

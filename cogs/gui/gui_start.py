@@ -1018,7 +1018,7 @@ class NewProfileModal(ui.Modal):
         self.cog = cog
         self.name_input = ui.TextInput(
             label="Internal Name", max_length=32, required=True,
-            placeholder="e.g. detective. Enough on its own; anything below adds to it.")
+            placeholder="e.g. detective. Your label for it: the draft never reads it.")
         self.add_item(self.name_input)
         self.concept_input = ui.TextInput(
             label="Concept (optional)", style=discord.TextStyle.paragraph,

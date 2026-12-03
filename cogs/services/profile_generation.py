@@ -63,18 +63,19 @@ REVISION_TEMPLATE = (
 
 #: What the template is handed as `{prompt}` when an image comes with no concept.
 IMAGE_CONCEPT = "the character in the attached image"
+#: And when neither is given.
+OPEN_CONCEPT = "any character at all, of your own choosing"
 
 
-def compose_concept(name: str, concept: str = "", display_name: Optional[str] = None,
+def compose_concept(concept: str = "", display_name: Optional[str] = None,
                     image: bool = False) -> str:
-    """Every field of the form as one concept, each adding to the others: the internal name
-    alone is enough, and a display name given is the one the draft writes about, rather
-    than replacing an invented one after the persona has been written around it."""
-    lines = [concept or (IMAGE_CONCEPT if image else f"a character suggested by the name \"{name}\"")]
+    """Every field of the form that describes the character as one concept, each adding to
+    the others. The internal name is not one: it is a filing label, and the model never
+    sees it. A display name given is the one the draft writes about, rather than replacing
+    an invented one after the persona has been written around it."""
+    lines = [concept or (IMAGE_CONCEPT if image else OPEN_CONCEPT)]
     if display_name:
         lines.append(f"Their name is {display_name}.")
-    if concept or image:
-        lines.append(f'Filed as "{name}", which may hint at who they are.')
     return "\n".join(lines)
 
 #: Appended after the operator's template for the same reason as REVISION_TEMPLATE.

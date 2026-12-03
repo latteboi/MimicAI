@@ -600,8 +600,8 @@ class MimicCog(EventListeners, commands.Cog):
             image_part = {"url": kept or image.url, "mime_type": mime_type}
 
         # A draft, not a profile: GeneratedProfileView shows it and writes it on Save.
-        concept = compose_concept(profile_name, (prompt or "").strip(),
-                                  appearance.get("display_name"), image is not None)
+        concept = compose_concept((prompt or "").strip(), appearance.get("display_name"),
+                                  image is not None)
         try:
             draft, model_used = await generate_draft(self, interaction.user.id, concept, image=image_part)
         except ProfileGenerationError as e:

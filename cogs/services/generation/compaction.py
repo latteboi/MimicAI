@@ -458,11 +458,19 @@ class SessionCompactionMixin:
         # Wall time, for each model and for the chain: see COMPACTION_CHAIN_SECONDS. A
         # timeout is transient to `run_with_fallback`, so the next model still gets a go.
         ends = time.monotonic() + COMPACTION_CHAIN_SECONDS
-        #: Every model asked, for the failure line: one that failed on its key says nothing.
+        #: Every model asked and why it failed, for the failure line. `run_with_fallback`
+        #: is silent on a Primary that timed out or met its key's state, so the raised
+        #: error alone named only the Fallback's failure, as if it were the chain's.
         tried = []
 
         async def _attempt(model_name, is_fallback):
-            tried.append(model_name)
+            try:
+                return await _ask(model_name, is_fallback)
+            except Exception as e:
+                tried.append(f"{model_name}: {_format_api_error(e)}")
+                raise
+
+        async def _ask(model_name, is_fallback):
             # `{}` here was the same defect the LTM summariser had: not "no thinking"
             # but "whatever the adapter defaults to", which is high.
             thinking = resolve_thinking_params(
@@ -507,8 +515,8 @@ class SessionCompactionMixin:
             # the next fold's worth (`_compaction_retry_at`). Phrased: `{e}` is the
             # provider's JSON body, a kilobyte a line in the journal.
             if not key_state_failure(e):
-                print(f"[Compaction] Synopsis generation failed for channel {channel_id} "
-                      f"({', '.join(tried) or 'no model'}): {_format_api_error(e)}")
+                print(f"[Compaction] Synopsis generation failed for channel {channel_id}: "
+                      f"{'; '.join(tried) or _format_api_error(e)}")
             return None
 
         text = getattr(resp, "text", None) if resp else None
