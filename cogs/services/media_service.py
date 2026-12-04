@@ -20,7 +20,7 @@ from ..utils.constants import (
 )
 from ..utils.constants import IMAGE_CONTENT_POLICY, IMAGE_REF_ATTACHED, IMAGE_REF_REPLIED, SAFETY_SETTINGS
 from ..managers.ignored_users import IGNORED
-from ..managers.session_history import build_history_for_participant, compaction_enabled
+from ..managers.session_history import build_history_for_participant, compaction_enabled, timestamps_shown
 from ..utils.helpers import _add_inline_citations, _format_api_error, _format_citation_subtext, _scrub_response_text, generated_image_attachment, image_command_prefix, image_command_prompt, image_rag_enabled, image_suffix_for_mime, is_gateway_shutdown, resolve_image_output_params, resolve_typing_cursor, speaks_verbatim, tighten_line_spacing
 from ..utils.attachment_limits import over_attachment_limit, refuse_oversized_upload, skipped_attachment_note
 from .api.google_rest import GoogleSpeechModel
@@ -420,7 +420,7 @@ class MediaService:
                         )
                         contents_for_api_call = build_history_for_participant(
                             img_session.unified_log if img_session else [], img_bot_pid, profile_settings,
-                            hide_folded=compaction_enabled(img_session),
+                            hide_folded=compaction_enabled(img_session), timestamps=timestamps_shown(img_session),
                         )
 
                         turn_id = str(uuid.uuid4())
@@ -991,7 +991,7 @@ class MediaService:
                     g_bot_pid = self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name)
                     history_for_grounding = build_history_for_participant(
                         img_session.unified_log if img_session else [], g_bot_pid, profile_data,
-                        hide_folded=compaction_enabled(img_session),
+                        hide_folded=compaction_enabled(img_session), timestamps=timestamps_shown(img_session),
                     )[-grounding_stm:]
 
                 grounding_result = await self.cog.tools_service._get_hybrid_grounding_context(prompt_text, guild_id, history_for_grounding, profile_data, owner_id, safety_settings=dynamic_safety_settings, is_for_image=True, warning_channel=message.channel)

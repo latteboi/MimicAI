@@ -1,0 +1,12 @@
+v0.8.8 Beta — 2026-12-04 (UTC)
+A session can now hide the time from its cast, and a slow summary no longer holds a channel for minutes.
+## **Added**
+- **Turn timestamps off for a session.** `/session config` → Config → Timestamps. Off, the cast sees no time on any message and is not told the current time, which suits a scene set somewhere the real clock does not belong. On by default. Recalled memories still show the day they were made. Switching it re-sends the whole conversation on the next reply, once.
+## **Changed**
+- **Grounding and LTM Summariser thinking now default to a dynamic budget**, not 512 tokens, still at Low effort. Setting either to None now turns thinking off on OpenRouter models that allow it. A budget you set yourself is kept.
+- **A profile with no thinking level set now replies at Low effort**, not High, as new profiles already did. A level you chose is kept. To go back to High: `/profile manage` → Params → Thinking Parameters.
+## **Fixed**
+- **The Settle Window's typing wait let a round go on while you were still typing.** A short pause mid-message read as having stopped. The wait now rides out a pause, and when the round is answering someone, only their typing holds it.
+- **A slow rolling synopsis held the next reply for up to five minutes.** A synopsis now gives up after four, and one that runs on is cut short.
+- **A call to OpenRouter could wait forever.** OpenRouter keeps a slow call open, so a content rating, a memory or a synopsis could hang with nothing to end it. Every OpenRouter call now gives up after five minutes.
+- **Characters read the times of someone with `>` in their display name on the wrong clock.** Characters now see that `>` as `›`. Messages sent before this update stay as they were.

@@ -21,9 +21,9 @@ Progress = Callable[[str], Awaitable[None]]
 
 async def _no_progress(_text: str) -> None:
     pass
-from ...utils.helpers import _format_api_error, _resolve_zoneinfo, restamp_turn, resolve_thinking_params, turn_posted_at
+from ...utils.helpers import _format_api_error, restamp_turn, resolve_thinking_params, turn_posted_at
 from ...managers.session_manager import intern_turn
-from ...managers.session_history import compaction_enabled, reply_tags, turn_lookup, with_reply
+from ...managers.session_history import compaction_enabled, reader_clock, reply_tags, turn_lookup, with_reply
 from ..api_service import key_state_failure
 from ...managers.session_state import Session
 
@@ -261,7 +261,7 @@ class SessionCompactionMixin:
         turns = [unified_log[i] for i in indices]
         # One clock for a synopsis the whole cast shares: the session owner's. Stored
         # turns carry each speaker's own, and a date read across two zones is wrong.
-        clock, _ = _resolve_zoneinfo(self.cog.user_settings.user_timezone(session.config.owner_id))
+        clock = reader_clock(session, self.cog.user_settings.user_timezone(session.config.owner_id))
         tags, find = reply_tags(turns), turn_lookup(unified_log)
         transcript = "\n".join(text for text in (self._fold_text(t, clock, tags, find) for t in turns) if text)
         if not transcript.strip():

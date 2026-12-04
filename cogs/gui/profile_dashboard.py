@@ -10,7 +10,7 @@ from ..utils.user_defaults import (
 from ..utils.constants import (
     defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, TTS_VOICE_GENDER, TTS_VOICE_CHARACTER, CONTENT_RATING_LABELS, CHANNEL_ACCESS_LABELS, CONTENT_RATING_REASON_LABELS, CONTENT_RATING_REASON_FALLBACK, CONTENT_RATING_PENDING, CONTENT_RATING_ADULT, CONTENT_RATING_EMOJI, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_VOICE, SPEECH_LANGUAGE_NAMES, IMAGE_GROUNDING_LABELS)
 from ..utils.helpers import (
-    default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash)
+    resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash)
 from ..utils.bonds import describe as describe_bond
 
 def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[str, str, str, str]:
@@ -297,8 +297,9 @@ class ProfileDashboard:
 
         t_summary_raw = config.get("thinking_summary_visible", "off").lower()
         t_summary = "**`ON`**" if t_summary_raw == "on" else "`OFF`"
-        t_level = config.get("thinking_level", "high").title()
-        t_budget = config.get("thinking_budget", -1)
+        thinking = resolve_thinking_params(config, "response", cog=self.cog)
+        t_level = thinking["thinking_level"].title()
+        t_budget = thinking["thinking_budget"]
         budget_display = "Dynamic" if t_budget == -1 else f"{t_budget}"
 
         thinking_val = (

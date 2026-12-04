@@ -26,7 +26,7 @@ from ..utils.http_client import get_capped, get_shared_client
 from .storage_manager import IOManager
 from .session_manager import NEW_SESSION_COMPACTION
 from .session_state import Session
-from .session_history import build_history_for_participant, compaction_enabled
+from .session_history import build_history_for_participant, compaction_enabled, timestamps_shown
 from ..gui.base_components import refuse_unregistered, text_embed
 
 MAX_EMOJI_SIZE_BYTES = 256 * 1024  # Discord's limit on an uploaded emoji, app or guild.
@@ -1195,7 +1195,7 @@ class ChildBotManager:
                 g_bot_pid = self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name)
                 history_for_grounding = build_history_for_participant(
                     img_session.unified_log if img_session else [], g_bot_pid, profile_data,
-                    hide_folded=compaction_enabled(img_session),
+                    hide_folded=compaction_enabled(img_session), timestamps=timestamps_shown(img_session),
                 )
 
                 ch_obj = self.cog.bot.get_channel(channel_id)

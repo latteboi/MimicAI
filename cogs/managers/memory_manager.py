@@ -1253,7 +1253,7 @@ class MemoryManager:
                 # `{}` used to sit in the thinking slot, which is not "no thinking":
                 # the adapters default an absent thinking_level to "high", so every
                 # long-term memory ever written was billed a full reasoning pass to
-                # compress a transcript. The resolver's ltm default is low/512, and a
+                # compress a transcript. The resolver's ltm default is low/dynamic, and a
                 # profile can now raise it deliberately.
                 m = self.cog.api_service._instantiate_model(
                     model_name, effective_guild_id if effective_guild_id else None,

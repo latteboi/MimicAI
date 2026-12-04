@@ -606,8 +606,8 @@ THINKING_BUDGET_MAX = defaultConfig.LIMIT_OUTPUT_TOKENS - 4096
 #: `index.json["defaults"]`: "unset" must stay distinguishable from "set to today's
 #: shipped value", or changing a default strands everyone who ever opened the screen.
 #:
-#: The utility slots default low and cheap; response stays high, matching the adapter
-#: default it replaces, so no existing profile changes behaviour. `{}` is not "no
+#: Every slot defaults low bar the training analysis and the classifier; a new profile
+#: is also seeded Low (`_get_or_create_user_profile`). `{}` is not "no
 #: thinking" -- the adapters read an absent level as high, which is how every long-term
 #: memory ever written was billed a full reasoning pass.
 #:
@@ -617,17 +617,17 @@ THINKING_BUDGET_MAX = defaultConfig.LIMIT_OUTPUT_TOKENS - 4096
 #: (SYSTEM_THINKING_SLOTS); the classifier's verdict decides who may see a profile, so it
 #: thinks harder than a transcription does.
 THINKING_SLOT_DEFAULTS = {
-    'response':   {'level': 'high',   'budget': -1},
-    'grounding':  {'level': 'low',    'budget': 512},
+    'response':   {'level': 'low',    'budget': -1},
+    'grounding':  {'level': 'low',    'budget': -1},
     'critic':     {'level': 'low',    'budget': -1},
-    'ltm':        {'level': 'low',    'budget': 512},
+    'ltm':        {'level': 'low',    'budget': -1},
     'training':   {'level': 'medium', 'budget': -1},
-    'utility':    {'level': 'low',    'budget': 512},
+    'utility':    {'level': 'low',    'budget': -1},
     'director':   {'level': 'low',    'budget': -1},
     'compaction': {'level': 'low',    'budget': -1},
-    'describer':  {'level': 'low',    'budget': 512},
+    'describer':  {'level': 'low',    'budget': -1},
     'classifier': {'level': 'medium', 'budget': -1},
-    'generator':  {'level': 'low',    'budget': 512},
+    'generator':  {'level': 'low',    'budget': -1},
 }
 
 #: The System Models categories that take thinking, each set in `/mod` as a profile sets its

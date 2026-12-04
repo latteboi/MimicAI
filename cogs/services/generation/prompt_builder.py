@@ -16,7 +16,7 @@ from ...utils.constants import (
     DEFAULT_ROLEPLAY_FORMATTING, DEFAULT_INTERNAL_MONOLOGUE,
     MYSTERY_QUIRK_WRAPPER, MONTHLY_QUIRKS,
 )
-from ...managers.session_history import _TURN_IDENTITY, get_latest_synopsis
+from ...managers.session_history import _TURN_IDENTITY, get_latest_synopsis, timestamps_shown
 from ...utils import fixed_examples, lorebook
 from ...utils.bonds import render as render_bonds, take_updates as take_bond_updates
 from ...utils.birthdays import birthday_offset, describe_birthday
@@ -384,9 +384,9 @@ class PromptBuilderMixin:
         if bond_enabled:
             stable_parts.append(self.cog.global_prompts.get("BOND_DEFINITION", DEFAULT_BOND_DEFINITION))
 
-        # Always sent. `time_tracking_enabled` used to switch this block off; that mode is
-        # retired and the key is no longer read, so a profile still carrying False gets
-        # its clock like every other.
+        # Sent unless the session hides time (Config → Timestamps, `timestamps_shown`).
+        # `time_tracking_enabled` used to switch this block off per profile; that key is
+        # retired and no longer read.
         #
         # First in the turn context, to the second: there it costs no cache, so it needs
         # no rounding. Under trial -- measured from here, models asked the time at 11 AM
@@ -400,7 +400,8 @@ class PromptBuilderMixin:
         except Exception as e:
             print(f"Error processing timezone '{timezone_str}': {e}. Defaulting to UTC.")
             now = moment.astimezone(datetime.timezone.utc)
-        turn_parts.insert(0, time_template.format(time_str=now.strftime(TURN_TIME_FORMAT)))
+        if timestamps_shown(session):
+            turn_parts.insert(0, time_template.format(time_str=now.strftime(TURN_TIME_FORMAT)))
 
         if present_users is None:
             present_users = self._users_in_history_window(session, profile_data) if session else []

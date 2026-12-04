@@ -17,7 +17,7 @@ from ...utils.helpers import (
     split_turn, suppress_link_previews, tighten_line_spacing,
 )
 from ...managers.session_manager import intern_turn
-from ...managers.session_history import build_history_for_participant, compaction_enabled
+from ...managers.session_history import build_history_for_participant, compaction_enabled, timestamps_shown
 from ...utils.signatures import unsign
 from . import tool_loop
 from ...gui.base_components import text_embed
@@ -237,7 +237,7 @@ class SpeakAsMixin:
             contents = build_history_for_participant(
                 session.unified_log, bot_pid,
                 {**p_settings, "stm_length": SPEAK_REWRITE_HISTORY_TURNS},
-                hide_folded=compaction_enabled(session), stepped=False,
+                hide_folded=compaction_enabled(session), timestamps=timestamps_shown(session), stepped=False,
             )
 
         # One tuple for the prompt and both models -- see tool_loop.
@@ -280,7 +280,7 @@ class SpeakAsMixin:
         async def _attempt(model_name, is_fallback):
             # The response slot, not `utility`: this is a visible in-character line and
             # gets what a real one gets. `utility` is for internal passes with no
-            # profile setting to hang off, and its shipped default is low/512.
+            # profile setting to hang off, and its shipped default is low/dynamic.
             model = self.cog.api_service._instantiate_model(
                 model_name, guild_id, owner_id, system_instruction, safety_settings,
                 resolve_thinking_params(p_settings, "response",

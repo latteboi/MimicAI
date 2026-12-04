@@ -30,7 +30,7 @@ from ..utils.constants import (
 )
 from ..utils.constants import SAFETY_SETTINGS
 from ..utils.helpers import (
-    _format_api_error, _format_citation_subtext, _resolve_zoneinfo, _scrub_response_text,
+    _format_api_error, _format_citation_subtext, _scrub_response_text,
     restamp_turn, turn_posted_at, server_context_guild,
     _format_history_entry, _get_user_hash, _split_into_sentences_with_abbreviations, generated_image_attachment, sent_file_name,
     resolve_critic_settings, own_replies, variety_hint, ltm_flag_enabled,
@@ -53,7 +53,7 @@ from ..managers.session_manager import (commit_reactions, director_enabled, dire
                                         drop_reaction_turns, feature_access, intern_turn,
                                         keep_url_context, log_user_turn, pin_grounding,
                                         rotated_cast)
-from ..managers.session_history import (build_history_for_participant, compaction_enabled,
+from ..managers.session_history import (build_history_for_participant, compaction_enabled, reader_clock, timestamps_shown,
                                         get_latest_synopsis)
 from ..managers.session_state import Session
 
@@ -647,7 +647,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         log = session.unified_log or []
         recent = list(itertools.islice(
             (t for t in reversed(log) if not t.get("type") and not t.get("is_hidden")), 10))
-        clock, _ = _resolve_zoneinfo(self.cog.user_settings.user_timezone(session.config.owner_id))
+        clock = reader_clock(session, self.cog.user_settings.user_timezone(session.config.owner_id))
         parts = []
         if session.config.session_prompt:
             parts.append(f"<scene_prompt>\n{session.config.session_prompt}\n</scene_prompt>")
@@ -790,7 +790,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         pid = self.cog.profile_manager._get_pid_from_name_any(seat['owner_id'], seat['profile_name'])
         return build_history_for_participant(
             session.unified_log, pid, settings, cast_size or 1,
-            hide_folded=compaction_enabled(session),
+            hide_folded=compaction_enabled(session), timestamps=timestamps_shown(session),
         )[-(stm * 2):]
 
     async def _multi_profile_worker(self, channel_id: int):
@@ -1637,7 +1637,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     unified_log, bot_pid, p_settings,
                     len(rnd.profile_order) or 1,
                     reserved_tail=len(unified_log) - rnd.batch_start_index,
-                    hide_folded=hide_folded,
+                    hide_folded=hide_folded, timestamps=timestamps_shown(session),
                 )
 
                 round_context_text = "\n".join([t[0] for t in rnd.new_round_turn_data])
@@ -1761,7 +1761,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # [UPDATED] Standardised XML injection for pending whispers
                 whisper_context = whisper_recap(
                     session.pending_whispers.pop(participant_key, None),
-                    p_settings.get("timezone"), self.cog.global_prompts)
+                    reader_clock(session, p_settings.get("timezone")), self.cog.global_prompts)
                 if whisper_context:
                     supplementary_parts.append(whisper_context)
 

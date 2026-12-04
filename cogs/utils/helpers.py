@@ -267,9 +267,10 @@ def kickstart_note(history: List[Dict[str, Any]],
     return prompts.get("KICKSTART_IDLE", DEFAULT_KICKSTART_IDLE)
 
 
-def whisper_recap(pending: List[Dict[str, Any]], timezone: Optional[str],
+def whisper_recap(pending: List[Dict[str, Any]], clock,
                   global_prompts: Optional[Dict[str, str]] = None) -> Optional[str]:
-    """The recap of whispers a character has not yet spoken since, on its own clock.
+    """The recap of whispers a character has not yet spoken since, on its own `clock`
+    (None: the session hides time).
 
     `pending` is whisper turns, as `pending_whispers_for_participant` returns them.
     They used to be the stored text, on whatever clock it was stamped in, so a character
@@ -278,7 +279,6 @@ def whisper_recap(pending: List[Dict[str, Any]], timezone: Optional[str],
     """
     if not pending:
         return None
-    clock, _ = _resolve_zoneinfo(timezone)
     template = (global_prompts or {}).get("WHISPER_RECAP", DEFAULT_WHISPER_RECAP)
     return template.format(whispers="\n---\n".join(
         restamp_turn(t.get("content") or "", turn_posted_at(t), clock) for t in pending))
@@ -618,6 +618,9 @@ def _format_history_entry(display_name: str, timestamp: Union[datetime.datetime,
     it in place of their stable hash, invisibly because the output still looked
     well-formed. A missing id is now a TypeError at the call site.
     """
+    # The name is the tag: a `>` in it ("Sam >:)") closed the tag early, and every reader
+    # of the header -- restamp, split_turn, Timestamps off -- passed the turn over.
+    display_name = display_name.replace(">", "›")
     # Convert string timestamp to datetime object if necessary
     if isinstance(timestamp, str):
         try:
@@ -636,7 +639,8 @@ def _format_history_entry(display_name: str, timestamp: Union[datetime.datetime,
 
 
 #: The three parts `_format_history_entry` writes: header, what was said, closing tag.
-_TURN_PARTS = re.compile(r'(<([^>\r\n]+)> \[ID: [^\]\r\n]+\] \[[^\]\r\n]+\]:\n)(.*)(\n</\2>\n*)', re.DOTALL)
+#: The time is optional: `restamp_turn` takes it out of a session that hides it.
+_TURN_PARTS = re.compile(r'(<([^>\r\n]+)> \[ID: [^\]\r\n]+\](?: \[[^\]\r\n]+\])?:\n)(.*)(\n</\2>\n*)', re.DOTALL)
 
 
 def split_turn(content: str) -> Optional[Tuple[str, str, str]]:
@@ -660,11 +664,16 @@ def restamp_turn(content: str, moment: Optional[datetime.datetime], tz) -> str:
     mixes clocks, and a character in AEST read a UTC speaker as ten hours out. Every
     reader restamps to its own clock. `moment` is `turn_posted_at`; with none, or a
     header that is not the stored shape, the content is returned as it was.
+
+    `tz` None is a reader with no clock (`timestamps_shown`): the time comes out, brackets
+    and all, so the header reads `<Name> [ID: x]:`.
     """
-    if moment is None:
-        return content
     match = _TURN_HEADER_TIME.match(content)
     if not match:
+        return content
+    if tz is None:
+        return f"{content[:match.start(1) - 2]}{content[match.end(1) + 1:]}"
+    if moment is None:
         return content
     stamp = moment.astimezone(tz).strftime(TURN_TIME_FORMAT)
     if match.group(1) == stamp:

@@ -2810,10 +2810,9 @@ class MimicCog(EventListeners, commands.Cog):
         
         t_params_worker = resolve_thinking_params(p_config, "response", cog=self)
         if not p_config.get("thinking_level"):
-            # MimicGuide answers documentation questions off retrieved shards. The
-            # shared default for the response slot is "high"; this path has always
-            # picked cheap over deliberative, and that is still the right trade for
-            # a lookup, so it keeps its own default rather than the slot's.
+            # MimicGuide answers documentation questions off retrieved shards. This
+            # path has always picked cheap over deliberative, and that is the right
+            # trade for a lookup, so it keeps its own default rather than the slot's.
             t_params_worker["thinking_level"] = "none"
         
         d_safe = SAFETY_SETTINGS

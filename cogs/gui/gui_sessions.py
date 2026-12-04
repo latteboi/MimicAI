@@ -23,7 +23,7 @@ from ..services.generation.compaction import compaction_model_config, resolve_co
 from ..utils.user_defaults import chain_lines
 from ..managers.session_manager import (director_enabled, director_model_config, feature_access,
                                         rotated_cast)
-from ..managers.session_history import (build_history_for_participant, compaction_enabled,
+from ..managers.session_history import (build_history_for_participant, compaction_enabled, timestamps_shown,
                                         reaction_lines, turn_lookup, turn_numbers, with_reply)
 
 
@@ -2483,6 +2483,12 @@ class SessionConfigView(BlockedGuard, ui.View):
                    "Emojis limited to certain roles are left out.\n\n"
                    "While it is on, the characters also see the custom emojis people post, "
                    "up to 4 a round, each once. Off, they read an emoji by its name alone."),
+        "timestamps": ("Timestamps",
+                       "Whether the cast knows when things happen: the time on every message "
+                       "they read, and the current time on their own clock.\n\n"
+                       "Off suits a scene set somewhere the real clock does not belong. The "
+                       "characters still see who said what, and in what order.\n\n"
+                       "Switching it re-sends the conversation in full on the next reply, once."),
         "animated": ("Animated Images",
                      "How the cast sees a GIF someone sends. No model watches an animation, so "
                      "the bot hands them a picture made from it.\n\n"
@@ -2517,6 +2523,8 @@ class SessionConfigView(BlockedGuard, ui.View):
             return f"{self.session.config.max_responses} per round"
         if key == "server":
             return "On" if self.session.config.server_context else "Off"
+        if key == "timestamps":
+            return "On" if self.session.config.timestamps else "Off"
         if key == "animated":
             return ANIMATED_IMAGE_MODES[self.session.config.animated_images or "frames"]
         if key == "critic":
@@ -2579,6 +2587,12 @@ class SessionConfigView(BlockedGuard, ui.View):
             self._screen_button(
                 f"Server Context: {'On' if on else 'Off'}",
                 lambda: setattr(session.config, "server_context", not on),
+                style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
+        elif key == "timestamps":
+            on = bool(session.config.timestamps)
+            self._screen_button(
+                f"Timestamps: {'On' if on else 'Off'}",
+                lambda: setattr(session.config, "timestamps", not on),
                 style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
         elif key == "animated":
             # Sparse: the default is stored as nothing, so "unset" survives a new default.
@@ -3796,7 +3810,7 @@ class SessionAuditView(BlockedGuard, ui.View):
                         bot_pid = self.cog.profile_manager._get_pid_from_name_any(o_id, p_name)
                         history = build_history_for_participant(
                             log, bot_pid, p_cfg, len(self.session.profiles) or 1,
-                            hide_folded=compaction_enabled(self.session))
+                            hide_folded=compaction_enabled(self.session), timestamps=timestamps_shown(self.session))
                         hist_str = "\n".join(part for content in history
                                              for part in content.get("parts", []) if isinstance(part, str))
                         hist_toks = _estimate_text_tokens(hist_str)

@@ -15,7 +15,7 @@ from ...utils.helpers import (_format_history_entry, image_command_prefix,
                              resolve_critic_settings, server_context_guild, turn_posted_at,
                              whisper_recap)
 from ...managers.session_manager import drop_reactions_to
-from ...managers.session_history import (build_history_for_participant, compaction_enabled,
+from ...managers.session_history import (build_history_for_participant, compaction_enabled, reader_clock, timestamps_shown,
                                          log_as_of, pending_whispers_for_participant, round_reserve)
 from ...utils.attachment_limits import over_attachment_limit
 from .reply import reply_gen_config, reply_meta
@@ -255,7 +255,7 @@ class RegenerationMixin:
             history = build_history_for_participant(
                 earlier, bot_pid, p_settings, len(session.profiles or []) or 1,
                 reserved_tail=reserve,
-                hide_folded=compaction_enabled(session),
+                hide_folded=compaction_enabled(session), timestamps=timestamps_shown(session),
             )
             pending_whispers = pending_whispers_for_participant(earlier, bot_pid)
 
@@ -272,7 +272,7 @@ class RegenerationMixin:
 
             media = await self._recover_regeneration_media(channel, original_attachments, last_user_turn)
             media = await animated_parts(media, session.config.animated_images)  # as the round sent them
-            recap = whisper_recap(pending_whispers, p_settings.get("timezone"), self.cog.global_prompts)
+            recap = whisper_recap(pending_whispers, reader_clock(session, p_settings.get("timezone")), self.cog.global_prompts)
 
             # What the live round searched on: its own turns, or the last turn when it
             # had none of its own. The last user message alone was empty on a scene with

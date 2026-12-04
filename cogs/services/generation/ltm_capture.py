@@ -6,9 +6,9 @@ import discord
 
 from ...utils.constants import (LTM_DUPLICATE_SIMILARITY, LTM_EXCERPT_TURNS,
                                 LTM_FLAG_MIN_REPLIES, MIN_HISTORY_FOR_LTM_CREATION)
-from ...utils.helpers import _resolve_zoneinfo, ltm_flag_enabled, restamp_turn, turn_posted_at
+from ...utils.helpers import ltm_flag_enabled, restamp_turn, turn_posted_at
 from ...managers.memory_manager import encode_embedding_b64
-from ...managers.session_history import get_latest_synopsis, reply_tags, turn_lookup, with_reply
+from ...managers.session_history import get_latest_synopsis, reader_clock, reply_tags, turn_lookup, with_reply
 from .compaction import Progress, _no_progress
 from ...managers.session_state import Session
 
@@ -180,7 +180,7 @@ class LtmCaptureMixin:
         # memory's, not lost to this one.
         read_through = turn_posted_at(turns[-1]) or datetime.datetime.now(datetime.timezone.utc)
         read_through_id = turns[-1].get("turn_id")
-        clock, _ = _resolve_zoneinfo(p_settings.get("timezone"))
+        clock = reader_clock(session, p_settings.get("timezone"))
         tags, find = reply_tags(turns), turn_lookup(log)
         excerpt = [with_reply(restamp_turn(t.get("content") or "", turn_posted_at(t), clock), t, clock, tags, find)
                    for t in turns]

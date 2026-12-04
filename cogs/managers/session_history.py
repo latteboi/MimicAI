@@ -176,7 +176,7 @@ def render_reply(reply: Dict[str, Any], clock, tags: Dict[str, int], find) -> st
         except (KeyError, TypeError, ValueError):
             moment = None
         quote = reply.get("quote")
-    to = f"{speaker} [{moment.astimezone(clock).strftime(TURN_TIME_FORMAT)}]" if moment else speaker
+    to = f"{speaker} [{moment.astimezone(clock).strftime(TURN_TIME_FORMAT)}]" if moment and clock else speaker
     lines = [f for f in files if not quote or f not in quote] + ([quote] if quote else [])
     return f"<reply_context to='{to}'>\n{chr(10).join(lines)}\n</reply_context>"
 
@@ -218,6 +218,18 @@ def pending_whispers_for_participant(log_list: List[Dict], bot_pid: str) -> List
                 pending.append(turn)
     pending.reverse()
     return pending
+
+
+def timestamps_shown(session: Optional[Session]) -> bool:
+    """Whether readers in `session` see times (Config → Timestamps). No session -- Global
+    Chat, a child bot's standalone answer -- always does."""
+    return session is None or bool(session.config.timestamps)
+
+
+def reader_clock(session: Optional[Session], timezone: Optional[str]):
+    """The clock a reader in `session` sees turns on, or None when the session hides time:
+    `restamp_turn` then takes the time out of each header, and `render_reply` out of a quote."""
+    return _resolve_zoneinfo(timezone)[0] if timestamps_shown(session) else None
 
 
 def compaction_enabled(session: Optional[Session]) -> bool:
@@ -341,7 +353,7 @@ def bound_reserved_tail(full_log: List[Dict], reserved_tail: int) -> int:
             return kept
     return reserved_tail
 
-def build_history_for_participant(full_log: List[Dict], bot_pid: str, p_settings: Dict[str, Any], num_participants: int = 1, reserved_tail: int = 0, *, hide_folded: bool, stepped: bool = True) -> List[Dict]:
+def build_history_for_participant(full_log: List[Dict], bot_pid: str, p_settings: Dict[str, Any], num_participants: int = 1, reserved_tail: int = 0, *, hide_folded: bool, stepped: bool = True, timestamps: bool = True) -> List[Dict]:
     """This participant's view of the log: the last `stm_length` turns, with other
     participants' private exchanges hidden and its own rewritten into their XML tags.
 
@@ -364,6 +376,8 @@ def build_history_for_participant(full_log: List[Dict], bot_pid: str, p_settings
 
     `stepped=False` is for a one-off prompt whose tail length is tuned (`/speak`): it
     gains nothing from the cache and would lose what the tuning bought.
+
+    `timestamps` is `timestamps_shown(session)`; False shows every turn without its time.
     """
     stm_length = int(p_settings.get("stm_length", defaultConfig.CHATBOT_MEMORY_LENGTH))
     effective_stm = max(stm_length, num_participants) if stm_length > 0 else 0
@@ -377,7 +391,7 @@ def build_history_for_participant(full_log: List[Dict], bot_pid: str, p_settings
     step = max(1, effective_stm // 2) if stepped else 1
     log_slice = select_history_window(full_log, window, hide_folded, step, reader=bot_pid)
     # Every turn on this character's own clock, the one its <current_time> reads.
-    clock, _ = _resolve_zoneinfo(p_settings.get("timezone"))
+    clock = _resolve_zoneinfo(p_settings.get("timezone"))[0] if timestamps else None
 
     participant_history = []
     # Every public turn numbered from the log's start, and a reply names the number

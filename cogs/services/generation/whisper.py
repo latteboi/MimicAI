@@ -9,13 +9,13 @@ from ...utils.constants import (
     SESSION_BUSY_FLAGS, WHISPER_BUSY_WAIT_TIMEOUT_SECONDS, WHISPER_WAITING_NOTICE, is_guild_admin,
 )
 from ...utils.helpers import (_format_citation_subtext, _format_history_entry, _get_user_hash,
-                             _resolve_zoneinfo, restamp_turn, server_context_guild,
+                             restamp_turn, server_context_guild,
                              turn_posted_at)
 from . import tool_loop
 from .reply import ReplyText, reply_gen_config
 from ...gui.gui_sessions import WhisperActionView, WhisperCancelView
 from ...managers.session_manager import feature_allowed, feature_refusal, intern_turn
-from ...managers.session_history import build_history_for_participant, compaction_enabled
+from ...managers.session_history import build_history_for_participant, compaction_enabled, reader_clock, timestamps_shown
 from ...gui.base_components import dismissible, text_embed
 from ...managers.session_state import Session
 
@@ -184,10 +184,10 @@ class WhisperMixin:
         hides other participants' — so the privacy boundary is enforced in one place.
         """
         contents = build_history_for_participant(
-            log, bot_pid, p_settings, hide_folded=compaction_enabled(session))
+            log, bot_pid, p_settings, hide_folded=compaction_enabled(session), timestamps=timestamps_shown(session))
         # On the character's clock, like every turn the builder shows it. It went as stored,
         # in UTC, so a character in AEST was whispered to ten hours from its own present.
-        clock, _ = _resolve_zoneinfo(p_settings.get("timezone"))
+        clock = reader_clock(session, p_settings.get("timezone"))
         whisper_content = restamp_turn(whisper_turn.get("content") or "", turn_posted_at(whisper_turn), clock)
         prompt = self.cog.global_prompts.get("WHISPER_INJECTION", DEFAULT_WHISPER_INJECTION).format(
             whisper_content=whisper_content.strip())

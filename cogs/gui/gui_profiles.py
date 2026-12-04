@@ -4338,9 +4338,8 @@ class ThinkingPickerMixin:
         """One line per slot, resolved rather than read raw.
 
         Resolved so the screen reports what a round will actually run at: an unset
-        utility slot is its own default (low/512, Training Analysis medium), not the
-        response slot's high, and an unset fallback is
-        whatever the primary came out as.
+        slot is its own default (low/dynamic, Training Analysis medium), and an unset
+        fallback is whatever the primary came out as.
         """
         rows = []
         for value, label, _desc in THINKING_SLOT_LABELS:

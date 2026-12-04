@@ -44,6 +44,8 @@ class SessionConfig:
     settle: Dict[str, Any] = field(default_factory=dict)
     name_wakewords: bool = True
     server_context: bool = True
+    # Off: no reader in this session sees a time -- `session_history.timestamps_shown`.
+    timestamps: bool = True
     # Sparse: None is unset, read as ANIMATED_IMAGE_MODES' first.
     animated_images: Optional[str] = None
     content_policy: bool = True
@@ -72,7 +74,7 @@ class SessionConfig:
         """The settings `_blueprint` saves, sharing this config's dicts: it copies."""
         out = {f.name: getattr(self, f.name) for f in fields(self)}
         out["type"] = "multi"
-        for name in ("started", "name_wakewords", "server_context", "content_policy"):
+        for name in ("started", "name_wakewords", "server_context", "timestamps", "content_policy"):
             out[name] = bool(out[name])
         return out
 
