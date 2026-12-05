@@ -187,10 +187,10 @@ class MissingKeyError(ValueError):
 
 
 def key_state_failure(error: BaseException) -> bool:
-    """A rate limit, a rest, or a spent OpenRouter balance: the state of whoever's key paid,
-    which clears or is theirs to top up -- never a fault for the journal."""
+    """A rate limit, a rest, a spent OpenRouter balance or no key at all: the state of whoever's
+    key paid, which clears or is theirs to fix -- never a fault for the journal."""
     reason = _format_api_error(error)
-    return (getattr(error, "rate_limited", False) or "Rate Limit" in reason
+    return (isinstance(error, MissingKeyError) or getattr(error, "rate_limited", False) or "Rate Limit" in reason
             or "Insufficient Credits" in reason)
 
 
@@ -471,8 +471,8 @@ class APIService:
                     raise
                 if last_error is None or not isinstance(e, MissingKeyError):
                     last_error = e
-                # Traffic and a timeout clear by themselves, and a spent balance is one
-                # owner's key, not the model. None is recorded, so a model that later fails
+                # Traffic and a timeout clear by themselves, and a spent balance or a missing
+                # key is one owner's key, not the model. None is recorded, so a model that later fails
                 # for good still gets its one line.
                 reason = _format_api_error(e)
                 transient = key_state_failure(e) or isinstance(e, (asyncio.TimeoutError, TimeoutError))

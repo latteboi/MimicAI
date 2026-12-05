@@ -606,8 +606,9 @@ THINKING_BUDGET_MAX = defaultConfig.LIMIT_OUTPUT_TOKENS - 4096
 #: `index.json["defaults"]`: "unset" must stay distinguishable from "set to today's
 #: shipped value", or changing a default strands everyone who ever opened the screen.
 #:
-#: Every slot defaults low bar the training analysis and the classifier; a new profile
-#: is also seeded Low (`_get_or_create_user_profile`). `{}` is not "no
+#: A reply, a search, a memory, a description and a synopsis default Minimal; the
+#: judgements (critic, Director) and one-shot writing Low; the training analysis and the
+#: classifier Medium. Nothing seeds a profile's level: unset follows this. `{}` is not "no
 #: thinking" -- the adapters read an absent level as high, which is how every long-term
 #: memory ever written was billed a full reasoning pass.
 #:
@@ -617,15 +618,17 @@ THINKING_BUDGET_MAX = defaultConfig.LIMIT_OUTPUT_TOKENS - 4096
 #: (SYSTEM_THINKING_SLOTS); the classifier's verdict decides who may see a profile, so it
 #: thinks harder than a transcription does.
 THINKING_SLOT_DEFAULTS = {
-    'response':   {'level': 'low',    'budget': -1},
-    'grounding':  {'level': 'low',    'budget': -1},
+    'response':   {'level': 'minimal', 'budget': -1},
+    'grounding':  {'level': 'minimal', 'budget': -1},
     'critic':     {'level': 'low',    'budget': -1},
-    'ltm':        {'level': 'low',    'budget': -1},
+    'ltm':        {'level': 'minimal', 'budget': -1},
     'training':   {'level': 'medium', 'budget': -1},
     'utility':    {'level': 'low',    'budget': -1},
     'director':   {'level': 'low',    'budget': -1},
-    'compaction': {'level': 'low',    'budget': -1},
-    'describer':  {'level': 'low',    'budget': -1},
+    # A synopsis is extraction, and reasoning counts against both its 120 s and its 4,096
+    # tokens: a free-router model at Low can spend both before a word of synopsis.
+    'compaction': {'level': 'minimal', 'budget': -1},
+    'describer':  {'level': 'minimal', 'budget': -1},
     'classifier': {'level': 'medium', 'budget': -1},
     'generator':  {'level': 'low',    'budget': -1},
 }

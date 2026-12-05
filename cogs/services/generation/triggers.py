@@ -17,7 +17,7 @@ from ...utils.attachment_limits import over_attachment_limit, skipped_attachment
 from ...utils.http_client import get_shared_client
 from ...utils import mimic_media
 from ...utils.memory_tuning import low_memory
-from ..api.streaming import _stream_to_tempfile
+from ..api.streaming import DownloadTooLarge, _stream_to_tempfile
 from ...managers.session_manager import feature_allowed, intern_turn, log_user_turn
 from ...managers.session_history import reply_quote
 from ...managers.ignored_users import IGNORED
@@ -211,7 +211,10 @@ async def _local_still(url: str, fallback: Optional[str] = None) -> Optional[str
             except Exception as e:
                 status = getattr(getattr(e, "response", None), "status_code", None)
                 then = "Discord's still instead" if address == url and fallback else "left out"
-                print(f"GIF preview not fetched ({type(e).__name__}{f' {status}' if status else ''}); {then}.")
+                # A GIF over the cap is the sender's file, not a fault: only a refusal or an
+                # outage (the Klipy 403) is the journal's.
+                if not isinstance(e, DownloadTooLarge):
+                    print(f"GIF preview not fetched ({type(e).__name__}{f' {status}' if status else ''}); {then}.")
                 continue
             return _Copy(path, size=os.path.getsize(path))
         return None

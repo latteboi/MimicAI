@@ -467,7 +467,7 @@ class SessionCompactionMixin:
             try:
                 return await _ask(model_name, is_fallback)
             except Exception as e:
-                tried.append(f"{model_name}: {_format_api_error(e)}")
+                tried.append((model_name, e))
                 raise
 
         async def _ask(model_name, is_fallback):
@@ -511,12 +511,16 @@ class SessionCompactionMixin:
                     guild_id=guild_id, user_id=session.config.owner_id),
                 _attempt, label="Session synopsis")
         except Exception as e:
-            # A spent or rate-limited key is the owner's, and the turns wait unfolded for
-            # the next fold's worth (`_compaction_retry_at`). Phrased: `{e}` is the
+            # A spent, rate-limited or missing key is the payer's, and the turns wait unfolded
+            # for the next fold's worth (`compaction_retry_at`). Judged on the Primary: the
+            # free router behind it, on the same key, timing out too is not a fault either --
+            # testing the last error alone let it log every spent key. Phrased: `{e}` is the
             # provider's JSON body, a kilobyte a line in the journal.
-            if not key_state_failure(e):
+            errors = [error for _, error in tried] or [e]
+            if not (key_state_failure(errors[0]) and all(
+                    key_state_failure(error) or isinstance(error, TimeoutError) for error in errors[1:])):
                 print(f"[Compaction] Synopsis generation failed for channel {channel_id}: "
-                      f"{'; '.join(tried) or _format_api_error(e)}")
+                      f"{'; '.join(f'{m}: {_format_api_error(x)}' for m, x in tried) or _format_api_error(e)}")
             return None
 
         text = getattr(resp, "text", None) if resp else None
