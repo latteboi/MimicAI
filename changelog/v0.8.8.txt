@@ -2,11 +2,38 @@ v0.8.8 Beta — 2026-12-04 (UTC)
 A session can now hide the time from its cast, and a slow summary no longer holds a channel for minutes.
 ## **Added**
 - **Turn timestamps off for a session.** `/session config` → Config → Timestamps. Off, the cast sees no time on any message and is not told the current time, which suits a scene set somewhere the real clock does not belong. On by default. Recalled memories still show the day they were made. Switching it re-sends the whole conversation on the next reply, once.
+- **A Character section in Persona.** `/profile manage` → Persona → Persona now opens with **Character**: name, age, what they are and what they do. `/profile generate` and card imports fill it in, and each Persona field now says what goes in it.
+- **Global Chat takes files.** Reply's box has room for up to four: pictures, audio, video, PDFs or text files.
+- **Regenerate on the Global Chat card** writes the last reply again. The old one stays until the new one lands.
+- **Whisper from Whisper History.** `/whisper` with nothing typed now lists the cast under your history: pick a character and write. It opens before your first whisper too.
+- **Global Chat answers without Play.** A reply gets an answer three seconds after the last one is sent, or up to 15 seconds if someone still has the reply box open. Play still sends at once.
 ## **Changed**
-- **Grounding and LTM Summariser thinking now default to a dynamic budget**, not 512 tokens, still at Low effort. Setting either to None now turns thinking off on OpenRouter models that allow it. A budget you set yourself is kept.
-- **A profile with no thinking level set now replies at Low effort**, not High, as new profiles already did. A level you chose is kept. To go back to High: `/profile manage` → Params → Thinking Parameters.
+- **A character's appearance is now written in Appearance**, under the avatar, beside the display name and picture it posts with. It is kept as it was; nothing needs moving.
+- **Replies, grounding, long-term memories, the rolling synopsis and attachment descriptions now think at Minimal by default.** A reply waits on its reasoning, and most of what a character does needs little of it. Grounding and the LTM Summariser also take a dynamic budget now, not 512 tokens, and set to None they turn thinking off on OpenRouter models that allow it. A budget you set yourself is kept.
+- **A profile with no thinking level set used to reply at High.** It now replies at Minimal, and so does every new profile. A profile already at Low keeps Low, and any level you chose is kept. To think more: `/profile manage` → Params → Thinking Parameters; the synopsis's is under `/session config` → Compaction → Summariser Model….
+- **Duplicate Profile no longer copies memories.** The copy has the same persona, settings, appearance and training examples, but has met no one: it starts with no memories, at the character's resting mood. A cloned profile and Copy to System Profile work the same way. The original keeps everything.
+- **A shared profile's pictures must be posted on Discord.** An avatar or mood avatar linked from another website can show a different picture after the profile is rated, so a profile with one can no longer be shared, cloned or published, and any in the Public Library are taken out. Upload the avatar in `/profile manage` → Appearance, and link mood avatars to pictures posted on Discord.
+- **Training examples are now part of a profile's content rating.** A borrowed profile replies using its author's training examples, so they are rated with the rest. Adding, editing or deleting one on a rated profile asks about a new rating, as other edits do.
+- **The Public Library shows a profile as it was rated.** A new name, display name, intro or avatar appears there once the profile is rated again.
+- **The Public Library's Newest and Recently Updated show each creator once a page** while other creators have profiles left to show. Several profiles published together used to fill the first pages; now they are spread one to a page. Most Borrowed is unchanged.
+- **A profile edited since its rating can't be shared, borrowed, cloned or opened in Global Chat until its new rating is in.**
+- **A cloned profile no longer brings its author's custom error message**, the same as a borrowed one.
+- **Global Chat's `refresh` and `suspend` now ask before deleting a history.**
+- **Delete in Whisper History asks first**, then stays on the same screen. Regenerate there writes the new reply on that screen too.
+- **The Global Chat card has a new layout.** The profile's picture and name are at the top with the messages it is answering, then the reply. The buttons are inside the card, and its last line says when the profile replied.
+- **A Global Chat round moves its card to the bottom of the channel** if messages were posted under it, so the reply shows where people are reading.
+- **`/profile global_chat` now needs MimicAI to be able to post in the channel**, and says so where it can't.
 ## **Fixed**
+- **In Global Chat, the character read earlier rounds without knowing who said what.** Every message now carries its sender's name, as the newest round's always did.
+- **Whisper History called other people's characters "Unknown Profile"**, under the bot's picture. Its list also showed times in UTC, a whisper over 2,000 characters couldn't be shown, and its buttons stopped working after 10 minutes without saying so.
+- **A whisper reply from a profile with no picture showed the bot's.** It now shows the profile's default picture, as in the channel.
+- **A long Global Chat reply lost its sources.** The reply is now cut to make room for them.
+- **A Global Chat card stopped working after a while.** Fifteen minutes in, a queued reply never lit Play, and a bot restart broke every button. Cards now keep working. One opened before this update needs `/profile global_chat` again.
 - **The Settle Window's typing wait let a round go on while you were still typing.** A short pause mid-message read as having stopped. The wait now rides out a pause, and when the round is answering someone, only their typing holds it.
 - **A slow rolling synopsis held the next reply for up to five minutes.** A synopsis now gives up after four, and one that runs on is cut short.
 - **A call to OpenRouter could wait forever.** OpenRouter keeps a slow call open, so a content rating, a memory or a synopsis could hang with nothing to end it. Every OpenRouter call now gives up after five minutes.
 - **Characters read the times of someone with `>` in their display name on the wrong clock.** Characters now see that `>` as `›`. Messages sent before this update stay as they were.
+- **A shared profile kept its old rating when the rating after an edit failed**, for example because its owner's API key was removed or out of credit. It now waits as Pending, out of the Public Library, until it is rated.
+- **A duplicate of a Refused profile could be submitted for rating unchanged.** The copy now stays Refused until it is edited, like the original.
+- **A `.mimic` import skipped the checks on a profile's display name, Library intro and error message.** They are now cleaned and cut to the lengths the editors allow.
+- **The content rating downloaded a profile's avatar link without the checks other links get.** It now checks every redirect and refuses compressed downloads.
