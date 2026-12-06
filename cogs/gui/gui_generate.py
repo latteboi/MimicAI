@@ -26,11 +26,11 @@ from .base_components import dismissible, text_embed
 if TYPE_CHECKING:
     from ..MimicCog import MimicCog
 
-#: Per persona field. Six of these, the intro and the footer stay inside Discord's 6000
+#: Per persona field. Seven of these, the intro and the footer stay inside Discord's 6000
 #: characters for a whole embed; the draft itself is saved in full.
-FIELD_PREVIEW_CHARS = 700
+FIELD_PREVIEW_CHARS = 600
 
-_PREVIEW_FIELDS = (("Backstory", "backstory"), ("Personality", "personality_traits"),
+_PREVIEW_FIELDS = (("Character", "character"), ("Backstory", "backstory"), ("Personality", "personality_traits"),
                    ("Likes", "likes"), ("Dislikes", "dislikes"), ("Appearance", "appearance"))
 
 

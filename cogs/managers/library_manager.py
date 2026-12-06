@@ -146,12 +146,13 @@ class LibraryManager:
 
         The rating is read off the file, as `_delist_unless_publishable` reads it, for a
         listing that no write delisted: one granted under a verdict a later build
-        removed (the bot owner's Exempt) reads Unrated now, and a Library borrow does
-        not ask the rating again. One decrypt per listing, at boot.
+        removed (the bot owner's Exempt) reads Unrated now, and one listed with a picture
+        off Discord before `unkept_avatar` existed. One decrypt per listing, at boot.
 
-        The same read refreshes every kept listing's text, filed as a dict under its own
-        PID (see `_update_listing`): a legacy "owner_id:pid" string or a key that is not the
-        PID is converted here, and a second entry for the same PID dropped.
+        The same read refreshes every kept listing's text to what its verdict saw, filed
+        as a dict under its own PID (see `_update_listing`): a legacy "owner_id:pid" string
+        or a key that is not the PID is converted here, and a second entry for the same PID
+        dropped.
 
         Returns the removed entries so a caller can report them.
         """
@@ -173,7 +174,8 @@ class LibraryManager:
                     p_data = IOManager.read_json_gzip(profile_path, self.cog.fernet) or {}
                     config = p_data.get("config") or {}
                     verdict = self.cog.content_rating._verdict_of(config)
-                    if verdict == CONTENT_RATING_PENDING or CONTENT_RATING_CAPABILITIES[verdict]["publish"]:
+                    if ((verdict == CONTENT_RATING_PENDING or CONTENT_RATING_CAPABILITIES[verdict]["publish"])
+                            and not self.cog.content_rating.unkept_avatar(config)):
                         pid = desc["original_pid"]
                         entry = p_info if isinstance(p_info, dict) else {
                             "owner_id": desc["owner_id"], "original_pid": pid}
@@ -211,9 +213,14 @@ class LibraryManager:
         was removed. Pending is left listed: it is a verdict on its way, and the write
         that lands it comes back through here. Existing borrows are untouched: they read
         the source profile, never this index. Blocking; the callers run in a thread.
+
+        A picture moved off Discord delists it too (`unkept_avatar`): its re-check lands here,
+        and no Publish would list it now.
         """
         verdict, _ = self.cog.content_rating._content_rating_state(owner_id, profile_name)
-        if verdict == CONTENT_RATING_PENDING or CONTENT_RATING_CAPABILITIES[verdict]["publish"]:
+        config = self.cog.profile_manager._get_profile_config(owner_id, profile_name, False) or {}
+        if ((verdict == CONTENT_RATING_PENDING or CONTENT_RATING_CAPABILITIES[verdict]["publish"])
+                and not self.cog.content_rating.unkept_avatar(config)):
             return False
         return self.unpublish_profile(owner_id, profile_name)
 
@@ -248,25 +255,40 @@ class LibraryManager:
     #
     # What the Library searches and shows -- display name, intro and avatar -- is copied into
     # the listing's own public-index entry, which is in memory whole, so a search or a page of
-    # cards opens no profile. Public by definition, so plaintext. Written by
-    # _save_profile_by_pid on every save of a listed profile, by list_public when one is
-    # listed, and refreshed for every listing by the boot sweep (_prune_public_index), which
-    # also files each under its own PID: what lets a save find its listing in one lookup.
+    # cards opens no profile. Public by definition, so plaintext. It is the text the profile's
+    # verdict saw (`shown`), never its live config: written by _save_profile_by_pid on every
+    # save of a listed profile, which changes it only when a new verdict has landed, by
+    # list_public when one is listed, and refreshed for every listing by the boot sweep
+    # (_prune_public_index), which also files each under its own PID: what lets a save find
+    # its listing in one lookup.
 
-    _LISTING_TEXT_KEYS = ("display_name", "intro", "avatar")
+    _LISTING_TEXT_KEYS = ("name", "display_name", "intro", "avatar")
     #: What search reads: never the avatar's URL, which every listing's would match.
     _SEARCHED_KEYS = ("display_name", "intro")
 
     @staticmethod
-    def _listing_text(config: Dict[str, Any]) -> Dict[str, str]:
+    def shown_text(config: Dict[str, Any], name: str) -> Dict[str, str]:
+        """What a listing of a profile with this config and name shows. Every verdict keeps
+        it (`ContentRatingManager._rated_view`), and the Library shows only that."""
         # Unsigned: a signed link's query changes on every re-sign, and would rewrite the index.
-        text = {"display_name": config.get("custom_display_name"), "intro": config.get("library_intro"),
+        text = {"name": name, "display_name": config.get("custom_display_name"),
+                "intro": config.get("library_intro"),
                 "avatar": unsigned_attachment_url(config.get("custom_avatar_url"))}
         return {k: str(v) for k, v in text.items() if v}
 
+    @staticmethod
+    def _listing_text(config: Dict[str, Any]) -> Optional[Dict[str, str]]:
+        """The listing text the profile's verdict saw, or None for a verdict recorded before
+        verdicts kept it: the listing then keeps the text it has. Never the live config, which
+        showed every browser an edit while its re-check was pending, or after one failed."""
+        shown = (config.get("content_rating") or {}).get("shown")
+        return dict(shown) if isinstance(shown, dict) else None
+
     def _with_listing_text(self, entry: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
-        return {**{k: v for k, v in entry.items() if k not in self._LISTING_TEXT_KEYS},
-                **self._listing_text(config)}
+        text = self._listing_text(config)
+        if text is None:
+            return dict(entry)
+        return {**{k: v for k, v in entry.items() if k not in self._LISTING_TEXT_KEYS}, **text}
 
     def _update_listing(self, owner_id: int, pid: str, config: Dict[str, Any]):
         """Refresh a listed profile's text, saving the public index only when it changed.
@@ -279,7 +301,7 @@ class LibraryManager:
             if not isinstance(entry, dict) or self._public_entry_owner(entry) != int(owner_id):
                 return
             text = self._listing_text(config)
-            if {k: entry[k] for k in self._LISTING_TEXT_KEYS if k in entry} != text:
+            if text is not None and {k: entry[k] for k in self._LISTING_TEXT_KEYS if k in entry} != text:
                 for k in self._LISTING_TEXT_KEYS:
                     entry.pop(k, None)
                 entry.update(text)
@@ -369,11 +391,13 @@ class LibraryManager:
         if not pid:
             return None
         first = (self.cog.user_settings.get_user_about(owner_id).get("first_published") or {}).get(pid)
+        config = self.cog.profile_manager._get_profile_config(owner_id, profile_name, False) or {}
+        # A verdict from before verdicts kept their text: the caller has just settled it, so
+        # what the profile holds now is what was rated.
+        text = self._listing_text(config) or self.shown_text(config, profile_name)
         self.cog.public_profiles[pid] = {"owner_id": int(owner_id), "original_pid": pid,
                                          "published_at": first or int(time.time()),
-                                         "updated_at": self._rated_at(owner_id, profile_name),
-                                         **self._listing_text(
-                                             self.cog.profile_manager._get_profile_config(owner_id, profile_name, False) or {})}
+                                         "updated_at": self._rated_at(owner_id, profile_name), **text}
         return pid
 
     def _rated_at(self, owner_id: int, profile_name: str) -> int:

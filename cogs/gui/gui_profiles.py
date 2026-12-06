@@ -947,13 +947,14 @@ PROFILE_ACTIONS = (
                        description="Permanently delete the selected profiles.")),
 
     # --- Persona (tab hidden entirely for borrowed profiles) ---
-    _Action("edit_persona", "persona", "Persona", "Edit backstory, traits, likes, dislikes, and appearance.",
+    _Action("edit_persona", "persona", "Persona", "Edit character, backstory, traits, likes and dislikes.",
             _method("_act_edit_persona", wants_profile=True),
             bulk=_Bulk(_bulk_method("_bulk_edit_persona"), scope="personal", destructive=True,
                        prompt_keys=("persona",),
-                       description="Overwrite backstory, traits, likes, dislikes and appearance.",
-                       warning="Replaces every selected profile's **entire persona** with what you "
-                               "typed; blank sections are cleared. Not recoverable.")),
+                       description="Overwrite character, backstory, traits, likes and dislikes.",
+                       warning="Replaces every selected profile's **character, backstory, traits, likes "
+                               "and dislikes** with what you typed; blank sections are cleared. Each "
+                               "keeps its own appearance. Not recoverable.")),
     _Action("edit_instructions", "persona", "Instructions", "Your own instructions for the character, sent with every reply, plus MimicAI's own guidance.",
             _method("_act_edit_instructions", wants_profile=True),
             bulk=_Bulk(_bulk_method("_bulk_edit_instructions"), scope="personal", destructive=True,
@@ -965,7 +966,7 @@ PROFILE_ACTIONS = (
     _Action("view_guidance", "persona", "MimicAI's Guidance",
             "Read what each guidance box in Instructions adds, and which are on.",
             _method("_act_view_guidance")),
-    _Action("edit_appearance", "persona", "Appearance", "The display name and avatar it posts with.",
+    _Action("edit_appearance", "persona", "Appearance", "The display name and avatar it posts with, and what it looks like.",
             _method("_handle_appearance"), _own),
     # Identity, so it is stored with the persona and a borrow reads the original's. No
     # bulk form: one birthday stamped onto forty characters means nothing.
@@ -1770,8 +1771,10 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
             LibraryIntroModal(self.cog, self.user_id, self.profile_name))
 
     async def _handle_appearance(self, interaction):
+        prompts = self.cog.profile_manager._get_profile_prompts(self.user_id, self.profile_name) or {}
         modal = AppearanceModal(self.cog, self.original_interaction, self.profile_name, target_user_id=self.user_id,
-                                on_saved=self._refresh_dashboard)
+                                on_saved=self._refresh_dashboard,
+                                looks=(prompts.get("persona") or {}).get("appearance") or [])
         await interaction.response.send_modal(modal)
 
     async def _handle_rename(self, interaction):
@@ -1824,7 +1827,8 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
             if len(user_index.get("personal", {})) >= limit:
                 await self._close("Limit reached."); return
             
-            success, msg = self.cog.profile_manager._duplicate_profile(self.user_id, self.profile_name, new_name)
+            success, msg = await asyncio.to_thread(
+                self.cog.profile_manager._duplicate_profile, self.user_id, self.profile_name, new_name)
             if success:
                 # Stopped first: this dashboard's timeout would otherwise overwrite the
                 # message, and with it the copy's dashboard if that was opened here.
@@ -2244,13 +2248,24 @@ _MODAL_TAKES_BORROWED = {
 
 
 
+#: The line under each Persona field's name (100 characters at most).
+_PERSONA_HINTS = {
+    "character": "Name, age, what they are and what they do.",
+    "backstory": "Where they come from and what has happened to them.",
+    "personality_traits": "Their temperament and habits.",
+    "likes": "What they enjoy.",
+    "dislikes": "What they avoid or can't stand.",
+}
+
+
 class EditUserProfilePersonaModal(ui.Modal):
     def __init__(self, cog_instance, profile_name: str, current_persona_data: Dict[str, List[str]], user_id: int, callback=None):
         self.cog_instance: MimicCog = cog_instance
         self.profile_name = profile_name
         self.user_id = user_id
         self.callback = callback
-        self.persona_sections_order = cog_instance.persona_modal_sections_order
+        # Appearance has its own modal (AppearanceModal); a modal holds five fields at most.
+        self.persona_sections_order = [k for k in cog_instance.persona_modal_sections_order if k != "appearance"]
 
         # Same sentinel ConfigModal uses: in bulk the fields are collected here and
         # handed to `callback`, so the bulk flow can never present a different set of
@@ -2259,6 +2274,7 @@ class EditUserProfilePersonaModal(ui.Modal):
                  else f"Edit Persona for Profile: '{profile_name}'")[:45]
         super().__init__(title=title)
 
+        self.inputs: List[ui.TextInput] = []
         for key in self.persona_sections_order:
             decrypted_content = "\n".join(self.cog_instance.storage_manager._decrypt_data(line) for line in current_persona_data.get(key, []))
             trunc_content = decrypted_content[:PERSONA_TEXT_INPUT_MAX_LENGTH]
@@ -2266,13 +2282,16 @@ class EditUserProfilePersonaModal(ui.Modal):
                 print(f"Warn: Section '{key}' truncated for modal (profile: {profile_name}, user: {user_id}).")
             
             lbl=key.replace('_',' ').title(); lbl=lbl[:42]+"..." if len(lbl)>45 else lbl
-            self.add_item(ui.TextInput(label=lbl,custom_id=f"persona_{key}",style=discord.TextStyle.paragraph,default=trunc_content,required=False,max_length=PERSONA_TEXT_INPUT_MAX_LENGTH))
+            text_input = ui.TextInput(custom_id=f"persona_{key}", style=discord.TextStyle.paragraph, default=trunc_content,
+                                      required=False, max_length=PERSONA_TEXT_INPUT_MAX_LENGTH)
+            self.inputs.append(text_input)
+            self.add_item(ui.Label(text=lbl, component=text_input, description=_PERSONA_HINTS.get(key)))
             
     async def on_submit(self, i: discord.Interaction):
         if i.response.is_done():
             return
         await i.response.defer(ephemeral=True,thinking=True)
-        updated_persona_data:Dict[str,List[str]]={c.custom_id.replace("persona_",""): c.value.splitlines() for c in self.children if isinstance(c,ui.TextInput)and c.custom_id}
+        updated_persona_data:Dict[str,List[str]]={c.custom_id.replace("persona_",""): c.value.splitlines() for c in self.inputs}
 
         if self.profile_name == "BULK_APPLY":
             if self.callback:
@@ -5319,7 +5338,11 @@ async def _apply_bulk_session(cog, user_id: int, session: _BulkSession) -> Dict[
             else:
                 prompts = cog.profile_manager._get_profile_prompts(user_id, name)
                 if prompts:
-                    prompts.update(session.prompts)
+                    staged = dict(session.prompts)
+                    if "persona" in staged:
+                        # The Persona form omits Appearance, so the profile keeps its own.
+                        staged["persona"] = {**(prompts.get("persona") or {}), **staged["persona"]}
+                    prompts.update(staged)
                     cog.profile_manager._save_profile_prompts(user_id, name, prompts)
                     touched = True
                     # A prompt per profile across forty would be noise, so the rule the
@@ -5863,7 +5886,7 @@ class BulkDeleteView(_BulkSubView):
 
 class AppearanceModal(ui.Modal):
     def __init__(self, cog: 'MimicCog', original_interaction: discord.Interaction, profile_name: str,
-                 target_user_id: Optional[int] = None, on_saved=None):
+                 target_user_id: Optional[int] = None, on_saved=None, looks: List[str] = ()):
         super().__init__(title=f"Appearance: '{profile_name[:20]}'")
         self.cog = cog
         self.original_interaction = original_interaction
@@ -5883,6 +5906,12 @@ class AppearanceModal(ui.Modal):
         self.image_input = ui.FileUpload(required=False)
         self.add_item(ui.Label(text="Avatar Image (optional)", component=self.image_input,
                                description="Upload a picture instead of a link. It replaces the URL above."))
+        # The persona's `appearance` section: prompt text, not config (stored as the Persona modal stores it).
+        self.looks_before = "\n".join(cog.storage_manager._decrypt_data(line) for line in looks)[:PERSONA_TEXT_INPUT_MAX_LENGTH]
+        self.looks_input = ui.TextInput(style=discord.TextStyle.paragraph, required=False,
+                                        max_length=PERSONA_TEXT_INPUT_MAX_LENGTH, default=self.looks_before or None)
+        self.add_item(ui.Label(text="Appearance", component=self.looks_input,
+                               description="What they look like, sound like and wear."))
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer()
@@ -5942,6 +5971,13 @@ class AppearanceModal(ui.Modal):
             self.cog.content_rating._invalidate_content_rating(owner_id, self.profile_name)
             self.cog.user_appearances.setdefault(user_id_str, {})[self.profile_name] = \
                 self.cog.profile_manager._appearance_entry(config)
+
+        looks = self.looks_input.value
+        if looks != self.looks_before and not await self.cog.profile_manager.update_user_profile_persona(
+                owner_id, self.profile_name, {"appearance": looks.splitlines()}, interaction.channel_id):
+            await interaction.followup.send(embed=text_embed(
+                "❌ **Appearance Not Saved:** the description could not be written."), ephemeral=True)
+            return
 
         # A linked child bot is not touched: its name and avatar are set on its own
         # application in the Discord Developer Portal.
@@ -6060,8 +6096,13 @@ class LibraryIntroModal(ui.Modal):
 
         if self.on_saved:
             await self.on_saved(interaction)
+        # A listing shows what its verdict saw (`LibraryManager._listing_text`), so a listed
+        # profile's card keeps the old intro until it is rated again: say so, or it looks lost.
+        listed = await asyncio.to_thread(self.cog.library._is_profile_public, self.owner_id, self.profile_name)
         await interaction.followup.send(
-            embed=text_embed("Library intro updated." if intro else "Library intro removed."), ephemeral=True)
+            embed=text_embed(("Library intro updated." if intro else "Library intro removed.")
+                             + (" The Public Library shows the change once the profile is rated again."
+                                if listed else "")), ephemeral=True)
         await maybe_prompt_rating_after_edit(self.cog, interaction, self.owner_id, self.profile_name)
 
 def ProfileNeuroModal(cog, profile_name: str, current_params: Dict[str, Any], is_borrowed: bool, values_only: bool = False, callback=None, target_user_id: Optional[int] = None):
@@ -7370,8 +7411,14 @@ class PostEditRatingView(BlockedGuard, ui.View):
             else:
                 verdict, _rating = await asyncio.to_thread(
                     self.cog.content_rating._content_rating_state, self.user_id, self.profile_name)
-                text = (f"**{self.profile_name}** is now rated "
-                        f"**{CONTENT_RATING_LABELS[verdict]}**.")
+                # Finished and Pending is a failed re-check of an Allowed profile, which no
+                # longer keeps the verdict it had (`_record_classification_failure`).
+                text = (("The re-check did not reach a verdict, usually because no API key was "
+                         "available or its OpenRouter account is out of credit (check `/settings`). "
+                         "Until it is rated again it cannot be shared, published or used in Global "
+                         "Chat. Try again from **Content Safety**.")
+                        if verdict == CONTENT_RATING_PENDING else
+                        f"**{self.profile_name}** is now rated **{CONTENT_RATING_LABELS[verdict]}**.")
                 if self.listed and not CONTENT_RATING_CAPABILITIES[verdict]["publish"]:
                     text += " It has been taken out of the Public Library."
         finally:

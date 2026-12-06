@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, List, Dict, Any, Optional, Tuple
 from ..utils.helpers import (_estimate_text_tokens, _get_user_hash, _yield_message_chunks,
                              billable_output_tokens, clean_model_name, openrouter_routing, resolve_auto_model,
                              resolve_google_service_tier,
-                             resolve_critic_settings, strip_history_envelope, turn_posted_at)
+                             resolve_critic_settings, strip_history_envelope, turn_posted_at,
+                             _SPEAKER_NAME, _resolve_zoneinfo, default_profile_avatar_url)
 from ..utils.data_policy import may_pick_training_models
 from ..utils import follow_ups
 from .base_components import (BlockedGuard, PageJumpModal, SELECT_ALL, SELECT_PAGE, add_button,
@@ -22,15 +23,16 @@ from .base_components import (BlockedGuard, PageJumpModal, SELECT_ALL, SELECT_PA
 from ..services.generation.compaction import compaction_model_config, resolve_compaction_settings
 from ..utils.user_defaults import chain_lines
 from ..managers.session_manager import (director_enabled, director_model_config, feature_access,
-                                        rotated_cast)
+                                        feature_allowed, rotated_cast)
 from ..managers.session_history import (build_history_for_participant, compaction_enabled, timestamps_shown,
                                         reaction_lines, turn_lookup, turn_numbers, with_reply)
 
 
-from ..services.generation.global_chat import build_global_chat_embed
+from ..services.generation.global_chat import (_incoming_from_log, build_global_chat_card,
+                                               build_global_chat_embed)
 from ..utils.token_advice import FOOTER as TOKEN_ADVICE_FOOTER, LARGE, cast_costs, quiet_label, session_advice
 from ..services.generation.tool_loop import functions_for
-from .base_components import dismissible, text_embed
+from .base_components import ActionTextInputModal, TimeoutCleanupMixin, dismissible, text_embed
 from .gui_settings import _fit_list
 from ..managers.session_state import GlobalChatSession, Session
 
@@ -39,148 +41,179 @@ if TYPE_CHECKING:
     from ..MimicCog import MimicCog
 
 
+#: Files one person may attach to a Global Chat reply. A round shows the character its
+#: newest ROUND_MEDIA_MAX, as a session's round does.
+GLOBAL_CHAT_FILES_MAX = 4
+
+
 class GlobalChatInputModal(ui.Modal, title="Draft Your Reply"):
-    def __init__(self, cog, view, existing_text="", is_edit=False):
+    """What one person sends in a round: text, files, or both. Files are kept as the dicts
+    a child bot's payload carries, which every attachment helper takes, since they wait in
+    the queue until Play. An edit cannot show the files already attached (Discord's file
+    box starts empty), so an empty one keeps them."""
+
+    def __init__(self, card: "GlobalChatCard", existing_text="", is_edit=False, kept_files=()):
         super().__init__()
-        self.cog = cog
-        self.parent_view = view
+        self.card = card
         self.is_edit = is_edit
+        self.kept_files = list(kept_files)
         self.input_field = ui.TextInput(
-            label="Message Content",
             style=discord.TextStyle.paragraph,
             default=existing_text,
             max_length=2000,
-            required=True
+            required=False
         )
-        self.add_item(self.input_field)
+        self.add_item(ui.Label(text="Message", component=self.input_field))
+        self.files = ui.FileUpload(required=False, max_values=GLOBAL_CHAT_FILES_MAX)
+        self.add_item(ui.Label(
+            text="Files", component=self.files,
+            description=(f"Leave empty to keep the {len(self.kept_files)} already attached."
+                         if self.kept_files else "Pictures, audio, video, PDFs or text files.")))
 
     async def on_submit(self, interaction: discord.Interaction):
-        session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key)
-        if not session_data:
-            await interaction.response.send_message(embed=text_embed("Session expired."), ephemeral=True)
+        session_data = await self.card.session()
+        session_data.writers.pop(interaction.user.id, None)
+
+        text = (self.input_field.value or "").strip()
+        files = [{"url": a.url, "filename": a.filename, "content_type": a.content_type, "size": a.size}
+                 for a in self.files.values] or self.kept_files
+        if not text and not files:
+            await interaction.response.send_message(embed=text_embed("Write something or attach a file."), ephemeral=True)
+            await self.card.redraw()
             return
 
         session_data.pending_queue[interaction.user.id] = {
             "user_id": interaction.user.id,
             "display_name": interaction.user.display_name,
-            "content": self.input_field.value.strip(),
+            "content": text,
+            "attachments": files,
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
         }
-        
-        session_data.active_typers.discard(interaction.user.id)
-        
-        # If everyone finished typing, remove the lock immediately
-        if not session_data.active_typers:
-            session_data.lock_deadline = 0
-        
-        self.parent_view._build_view()
-        try:
-            await self.parent_view.original_interaction.edit_original_response(view=self.parent_view)
-        except Exception:
-            pass
+        session_data.queued_at = time.monotonic()
 
-        queue_view = GlobalChatQueueView(self.cog, self.parent_view, interaction.user.id)
+        queue_view = GlobalChatQueueView(self.card.cog, self.card, interaction.user.id)
         embed = queue_view.get_embed()
-        
+
         if self.is_edit:
             await interaction.response.edit_message(embed=embed, view=queue_view)
         else:
             await interaction.response.send_message(embed=embed, view=queue_view, ephemeral=True)
+        self.card.settle(session_data, interaction)
+        await self.card.redraw()
 
 class GlobalChatQueueView(BlockedGuard, ui.View):
-    def __init__(self, cog, parent_view, user_id):
-        super().__init__(timeout=None)
+    def __init__(self, cog, card: "GlobalChatCard", user_id):
+        # Timed out, unlike the card: one of these is sent with every queued reply, and a
+        # view that never times out is held by discord.py until the process ends.
+        super().__init__(timeout=600)
         self.cog = cog
-        self.parent_view = parent_view
+        self.card = card
         self.user_id = user_id
 
     def get_embed(self):
-        session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key) or GlobalChatSession()
+        session_data = self.cog.global_chat_sessions.get(self.card.session_key) or GlobalChatSession()
         queue = session_data.pending_queue
-        
+
         embed = discord.Embed(title="Queued Messages", color=discord.Color.gold())
-        
+
         script_text = ""
         queued_turns = sorted(list(queue.values()), key=lambda x: x["timestamp"])
         for turn in queued_turns:
             preview = turn['content']
             if len(preview) > 800: preview = preview[:797] + "..."
+            if files := len(turn.get("attachments") or ()):
+                preview = f"{preview} *({files} file{'s' if files > 1 else ''})*".strip()
             marker = "[You] " if turn['user_id'] == self.user_id else ""
             script_text += f"**{marker}{turn['display_name']}**: {preview}\n\n"
-        
+
         if not script_text:
             script_text = "No messages currently in the queue."
-            
+
         embed.description = script_text
         return embed
 
     @ui.button(label="Edit Reply", style=discord.ButtonStyle.primary)
     async def edit_btn(self, interaction: discord.Interaction, button: ui.Button):
-        session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key)
+        session_data = self.cog.global_chat_sessions.get(self.card.session_key)
         if not session_data or self.user_id not in session_data.pending_queue:
             await interaction.response.send_message(embed=text_embed("This turn has already been played or removed."), ephemeral=True)
             return
-        
-        # Re-add to active typers if they edit, but do NOT extend the absolute 30s deadline
-        now = time.time()
-        deadline = session_data.lock_deadline
-        if deadline != 0 and now < deadline:
-            session_data.active_typers.add(self.user_id)
-            self.parent_view._build_view()
-            try:
-                await self.parent_view.original_interaction.edit_original_response(view=self.parent_view)
-            except Exception: pass
-        
-        existing_text = session_data.pending_queue[self.user_id]["content"]
-        modal = GlobalChatInputModal(self.cog, self.parent_view, existing_text, is_edit=True)
-        await interaction.response.send_modal(modal)
+
+        entry = session_data.pending_queue[self.user_id]
+        await interaction.response.send_modal(GlobalChatInputModal(
+            self.card, entry["content"], is_edit=True, kept_files=entry.get("attachments") or ()))
+        # Writing again: the round waits for them as it would for a new reply.
+        session_data.writers[self.user_id] = time.monotonic()
+        await self.card.redraw()
 
     @ui.button(label="Delete Reply", style=discord.ButtonStyle.danger)
     async def del_btn(self, interaction: discord.Interaction, button: ui.Button):
-        session_data = self.cog.global_chat_sessions.get(self.parent_view.session_key)
-        if session_data and self.user_id in session_data.pending_queue:
+        session_data = self.cog.global_chat_sessions.get(self.card.session_key)
+        changed = bool(session_data and self.user_id in session_data.pending_queue)
+        if changed:
             del session_data.pending_queue[self.user_id]
-            
-            # Also ensure they are removed from typers if they somehow deleted while marked active
-            session_data.active_typers.discard(self.user_id)
-            if not session_data.active_typers:
-                session_data.lock_deadline = 0
-                
-            self.parent_view._build_view()
-            try:
-                await self.parent_view.original_interaction.edit_original_response(view=self.parent_view)
-            except Exception: pass
-            
+            session_data.writers.pop(self.user_id, None)
+
         await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        if changed:
+            await self.card.redraw()
 
-class GlobalChatPlayView(BlockedGuard, ui.View):
-    def __init__(self, cog, interaction, user_id, profile_name):
-        super().__init__(timeout=None)
-        self.cog = cog
-        self.original_interaction = interaction
-        self.user_id = user_id
-        self.profile_name = profile_name
-        self.session_key = ('global', user_id, profile_name)
-        # The card never times out, so it holds the profile by PID and its name only as
-        # of the last press: a rename between presses otherwise played the old name.
-        self.pid = cog.profile_manager._get_pid_from_name(user_id, profile_name)
-        # The round Play started, until its reply lands (`_round_landed`): what Cancel stops.
-        self.round_task: Optional[asyncio.Task] = None
-        self.round_landed = False
 
-    def _follow_rename(self):
-        name = self.pid and self.cog.profile_manager._get_name_from_pid(
-            self.user_id, self.pid, include_borrowed=True)
-        if name and name != self.profile_name:
-            self.profile_name = name
-            self.session_key = ('global', self.user_id, name)
+#: A Global Chat card button's custom_id: what it does, and whose conversation -- the host
+#: and the profile's PID. That is everything a press needs, so a card answers after a
+#: restart, and nothing is held in memory per card.
+GLOBAL_CHAT_BUTTON = r"gc:(?P<action>reply|play|regen|lock|cancel):(?P<host>\d+):(?P<pid>[\w-]+)"
 
-    async def initialize(self):
-        await self._load_current_session()
-        self._build_view()
+#: A card's words are model output and what people typed. In Components V2 they ping, where
+#: an embed's never did, so the card pings nobody.
+NO_PINGS = discord.AllowedMentions.none()
 
-    async def _load_current_session(self) -> GlobalChatSession:
-        self._follow_rename()
+#: Why a card could not be posted, or moved to the bottom of the channel.
+GLOBAL_CHAT_CANNOT_POST = ("I can't post in this channel. Open the card in a channel where I can "
+                           "send messages and embeds.")
+
+
+class GlobalChatButton(BlockedGuard, ui.DynamicItem[ui.Button], template=GLOBAL_CHAT_BUTTON):
+    """One of a Global Chat card's buttons: runs its action on the conversation it names.
+    Registered once (`MimicCog.__init__`), so it is found from its custom_id alone."""
+
+    def __init__(self, cog, action: str, host_id: int, pid: str, **button):
+        super().__init__(ui.Button(custom_id=f"gc:{action}:{host_id}:{pid}", **button))
+        self.cog, self.action, self.host_id, self.pid = cog, action, host_id, pid
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: ui.Button, match):
+        return cls(interaction.client.get_cog("MimicCog"), match["action"],
+                   int(match["host"]), match["pid"])
+
+    async def callback(self, interaction: discord.Interaction):
+        card = GlobalChatCard(self.cog, self.host_id, self.pid)
+        if card.profile_name is None:
+            await interaction.response.send_message(
+                embed=text_embed("This card's profile no longer exists."), ephemeral=True)
+            return
+        await getattr(card, self.action)(interaction)
+
+
+class GlobalChatCard:
+    """A Global Chat conversation's card, for the length of one press.
+
+    The card is a message the bot posted itself (`post`), so `redraw` edits it with the
+    bot's own login, however long it stays open. It used to be the command's reply,
+    redrawn through the command's interaction token -- which lasts fifteen minutes, so a
+    quarter of an hour in, a queued reply never lit Play and nobody could press it.
+
+    `session().card` is the message to draw on: whichever card was last posted or pressed.
+    """
+
+    def __init__(self, cog, host_id: int, pid: str):
+        self.cog, self.host_id, self.pid = cog, host_id, pid
+        # By PID, then the name it has now: a rename between presses otherwise played the
+        # old name. None once the profile is gone.
+        self.profile_name = cog.profile_manager._get_name_from_pid(host_id, pid, include_borrowed=True)
+        self.session_key = ('global', host_id, self.profile_name)
+
+    async def session(self) -> GlobalChatSession:
         # From disk, never an empty shell: the card outlives its cache entry, and an empty
         # log put back here is what the next Play would find and save over the history.
         session_data = self.cog.global_chat_sessions.get(self.session_key)
@@ -190,162 +223,295 @@ class GlobalChatPlayView(BlockedGuard, ui.View):
                 session_data = GlobalChatSession()
             self.cog.global_chat_sessions[self.session_key] = session_data
         return session_data
-            
-    def _build_view(self):
-        self.clear_items()
-        if self.round_task:
-            add_button(self, "Cancel", self.cancel_callback, style=discord.ButtonStyle.danger, row=0)
-            return
-        session_data = self.cog.global_chat_sessions.get(self.session_key) or GlobalChatSession()
-        queue = session_data.pending_queue
-        active_typers = session_data.active_typers
-        now = time.time()
 
-        is_typing_locked = len(active_typers) > 0 and now < session_data.lock_deadline
+    def layout(self, session_data: GlobalChatSession, channel) -> ui.LayoutView:
+        """The card whole, as every draw sends it -- an edit of a V2 message replaces all of
+        it: its words, signed for `channel`, with its buttons inside. A running round's
+        `drawing` over the log's."""
+        token = self.cog.profile_manager.signed(channel, (self.host_id, self.profile_name), "")
+        panel = build_global_chat_card(self.cog, self.host_id, self.profile_name, session_data, token,
+                                       **(session_data.drawing or {}))
+        panel.add_item(ui.ActionRow(*self.buttons(session_data)))
+        return ui.LayoutView(timeout=None).add_item(panel)
+
+    def buttons(self, session_data: GlobalChatSession) -> List[ui.Item]:
+        """The card's buttons. Every one is a `GlobalChatButton`, so discord.py stores
+        nothing for the card: it is rebuilt from the custom_id on each press."""
+        items = []
+
+        def add(action, **button):
+            items.append(GlobalChatButton(self.cog, action, self.host_id, self.pid, **button))
+
+        if session_data.round_task:
+            add("cancel", label="Cancel", style=discord.ButtonStyle.danger)
+            return items
+
+        queue = session_data.pending_queue
         is_session_locked = session_data.is_locked
 
-        add_button(self, "Reply", self.reply_callback, style=discord.ButtonStyle.primary, row=0,
-                   emoji="✍️")
-
+        add("reply", label="Reply", style=discord.ButtonStyle.primary, emoji="✍️")
         if queue:
-            if is_typing_locked:
-                # Counted, not just "waiting": in a channel the button was the only sign
-                # anything was happening, and it did not say how many people it was on.
-                writers = len(active_typers)
-                play_btn = ui.Button(
-                    label=f"{writers} still writing…" if writers else "Waiting…",
-                    style=discord.ButtonStyle.secondary, disabled=True, row=0)
-            else:
-                play_btn = ui.Button(label=f"Play ({len(queue)})", style=discord.ButtonStyle.success, disabled=False, row=0)
+            # Plays itself once the queue settles; pressed, it plays now.
+            add("play", label=f"Play ({len(queue)})", style=discord.ButtonStyle.success)
         else:
-            play_btn = ui.Button(label="Play", style=discord.ButtonStyle.secondary, disabled=True, row=0)
-
-        play_btn.callback = self.play_callback
-        self.add_item(play_btn)
+            add("play", label="Play", style=discord.ButtonStyle.secondary, disabled=True)
+        if self.last_round(session_data):
+            add("regen", label="Regenerate", emoji=REGENERATE_EMOJI)
 
         # Labelled, because the lock decides who may press these buttons and a bare
         # padlock read as "this conversation is private" -- which the card is not.
-        add_button(self, "Host only" if is_session_locked else "Open to all", self.lock_callback,
-                   style=discord.ButtonStyle.danger if is_session_locked else discord.ButtonStyle.success,
-                   row=0, emoji="🔒" if is_session_locked else "🔓")
+        add("lock", label="Host only" if is_session_locked else "Open to all",
+            style=discord.ButtonStyle.danger if is_session_locked else discord.ButtonStyle.success,
+            emoji="🔒" if is_session_locked else "🔓")
+        return items
 
-    def get_embed(self):
-        return build_global_chat_embed(
-            self.cog, self.user_id, self.profile_name,
-            self.cog.global_chat_sessions.get(self.session_key))
-
-    async def _wait_and_unlock(self, session_key, deadline, time_left):
-        await asyncio.sleep(time_left + 0.5)
-        session_data = self.cog.global_chat_sessions.get(session_key)
-        if session_data and session_data.lock_deadline == deadline:
-            if time.time() >= deadline:
-                session_data.active_typers.clear()
-                session_data.lock_deadline = 0
-                self._build_view()
-                try:
-                    await self.original_interaction.edit_original_response(view=self)
-                except Exception:
-                    pass
-
-    async def lock_callback(self, interaction: discord.Interaction):
-        if interaction.user.id != self.user_id:
-            await interaction.response.send_message(embed=text_embed("Only the session owner can lock or unlock this session."), ephemeral=True)
-            return
-        
-        session_data = await self._load_current_session()
-        session_data.is_locked = not session_data.is_locked
-        self._build_view()
-        await interaction.response.edit_message(view=self)
-
-    async def reply_callback(self, interaction: discord.Interaction):
-        session_data = await self._load_current_session()
-        
-        if session_data.is_locked and interaction.user.id != self.user_id:
-            await interaction.response.send_message(embed=text_embed("This session is currently locked by the host."), ephemeral=True)
-            return
-            
-        now = time.time()
-        
-        deadline = session_data.lock_deadline
-        extensions = session_data.timer_extensions
-        
-        if deadline == 0 or now > deadline:
-            # First interaction or timer died: Start fresh 10s timer and record this user
-            session_data.lock_deadline = deadline = now + 10
-            extensions.add(interaction.user.id)
-        else:
-            # Timer is currently active. Extend ONLY if this user hasn't extended yet this round
-            if interaction.user.id not in extensions:
-                session_data.lock_deadline = deadline = now + 10
-                extensions.add(interaction.user.id)
-
-        time_left = max(0, deadline - now)
-        session_data.active_typers.add(interaction.user.id)
-        
-        existing_text = session_data.pending_queue.get(interaction.user.id, {}).get("content", "")
-
-        modal = GlobalChatInputModal(self.cog, self, existing_text)
-        await interaction.response.send_modal(modal)
-
-        self._build_view()
+    async def post(self, channel) -> bool:
+        """A new card at the bottom of `channel`, adopted. False if the bot cannot post there."""
+        session_data = await self.session()
         try:
-            await self.original_interaction.edit_original_response(view=self)
-        except Exception:
+            session_data.card = await channel.send(view=self.layout(session_data, channel),
+                                                   allowed_mentions=NO_PINGS)
+        except discord.HTTPException:
+            return False
+        return True
+
+    async def redraw(self, session_data: Optional[GlobalChatSession] = None) -> bool:
+        """Draw the card again where it is. False once there is no card to draw on.
+        `session_data` is a round's own, which an eviction mid-round leaves out of the cache."""
+        session_data = session_data or self.cog.global_chat_sessions.get(self.session_key)
+        card = session_data.card if session_data else None
+        if card is None:
+            return False
+        try:
+            await card.edit(view=self.layout(session_data, card.channel), allowed_mentions=NO_PINGS)
+        except discord.NotFound:
+            if session_data.card is card:
+                session_data.card = None
+            return False
+        except discord.HTTPException:
             pass
-            
-        self.cog.bot.loop.create_task(self._wait_and_unlock(self.session_key, deadline, time_left))
+        return True
 
-    async def play_callback(self, interaction: discord.Interaction):
-        self._follow_rename()
-        session_data = self.cog.global_chat_sessions.get(self.session_key)
-        if not session_data: return
-        
-        if session_data.is_locked and interaction.user.id != self.user_id:
+    async def resink(self, session_data: GlobalChatSession, channel) -> bool:
+        """Redraw the card, at the bottom of `channel` if anything has landed under it.
+
+        As a Mimic Eights table moves (`GameService._draw`), and burial is read the same
+        way, off `channel.last_message_id`. Unlike the table, the new card is posted before
+        the old one goes: one that cannot be posted leaves the card where it was. False
+        when there is no card to write the round into.
+        """
+        card = session_data.card
+        buried = card is not None and getattr(channel, "last_message_id", None) not in (None, card.id)
+        if not buried and await self.redraw():
+            return True
+        if await self.post(channel):
+            if card is not None:
+                try:
+                    await card.delete()
+                except discord.HTTPException:
+                    pass
+            return True
+        return card is not None and await self.redraw()
+
+    def adopt(self, session_data: GlobalChatSession, interaction: discord.Interaction):
+        """The pressed card becomes the card -- how one is found again after a restart --
+        unless a round is writing into another."""
+        if interaction.message is not None and not session_data.round_task:
+            session_data.card = interaction.message
+
+    @staticmethod
+    def last_round(session_data: GlobalChatSession):
+        """(the turns the last reply answered, that reply), or None when there is none to
+        regenerate. A reply without a turn_id is never offered: removing it by id would
+        take every other turn without one."""
+        log = session_data.unified_log
+        reply = next((t for t in reversed(log) if t.get("role") == "model"), None)
+        turns = _incoming_from_log(log) if reply and reply.get("turn_id") else None
+        return (turns, reply) if turns else None
+
+    async def _answer(self, session_data: GlobalChatSession, interaction: discord.Interaction):
+        """The press answered by drawing the card it was made on."""
+        await interaction.response.edit_message(view=self.layout(session_data, interaction.channel),
+                                                allowed_mentions=NO_PINGS)
+
+    async def _refused_locked(self, session_data: GlobalChatSession, interaction: discord.Interaction) -> bool:
+        if session_data.is_locked and interaction.user.id != self.host_id:
             await interaction.response.send_message(embed=text_embed("This session is currently locked by the host."), ephemeral=True)
-            return
-        
-        queue = session_data.pending_queue
-        if not queue: return
+            return True
+        return False
 
-        queued_turns = sorted(list(queue.values()), key=lambda x: x["timestamp"])
-        session_data.pending_queue = {}
-        session_data.timer_extensions = set()
-        session_data.active_typers = set()
-        session_data.lock_deadline = 0
+    async def _refused_round(self, session_data: GlobalChatSession, interaction: discord.Interaction) -> bool:
+        """Locked to the host, or a round already running: one at a time."""
+        if await self._refused_locked(session_data, interaction):
+            return True
+        if session_data.round_task:
+            await interaction.response.send_message(embed=text_embed("A reply is already being written."), ephemeral=True)
+            return True
+        return False
 
-        self.round_task, self.round_landed = asyncio.current_task(), False
-        self._build_view()
-        await interaction.response.edit_message(view=self)
+    async def _round(self, interaction: discord.Interaction, session_data: GlobalChatSession,
+                     turns: List[Dict], replacing: Optional[Dict] = None) -> bool:
+        """One round written into the card, moved to the bottom of the channel first if it
+        was buried. True once its reply landed; then the caller redraws, with `_after_round`.
+        `interaction` is a press, or the reply that started a settled round: already answered."""
+        landed = False
 
-        host_user_id = self.session_key[1]
-        profile_name = self.session_key[2]
+        def on_landed():
+            # From here the round is being logged: too late to cancel, and nothing to put back.
+            nonlocal landed
+            landed, session_data.round_task = True, None
+
+        async def draw(**drawing):
+            session_data.drawing = drawing
+            await self.redraw(session_data)
+
+        session_data.round_task = asyncio.current_task()
         try:
-            await self.cog.generation_service._execute_global_chat(
-                interaction, host_user_id, profile_name, queued_turns, self._round_landed)
+            if not interaction.response.is_done():
+                await interaction.response.defer()
+            if await self.resink(session_data, interaction.channel):
+                await self.cog.generation_service._execute_global_chat(
+                    interaction, self.host_id, self.profile_name, turns, on_landed, draw,
+                    replacing=replacing)
+            else:
+                await interaction.followup.send(embed=text_embed(GLOBAL_CHAT_CANNOT_POST), ephemeral=True)
         except asyncio.CancelledError:
-            pass  # Cancel: redrawn below, as any round that did not land.
-        self.round_task = None
+            pass  # Cancel: redrawn by the caller, as any round that did not land.
+        finally:
+            # However it ended: a round left claimed refuses every Play after it. Unless a
+            # new round has claimed it since Cancel let this one go.
+            if session_data.round_task in (None, asyncio.current_task()):
+                session_data.round_task = session_data.drawing = None
+        return landed
 
-        session_data = await self._load_current_session()
-        if not self.round_landed:
+    async def _after_round(self, session_data: GlobalChatSession) -> GlobalChatSession:
+        current = await self.session()
+        # Kept across an eviction mid-round, which reloads the log without the card.
+        current.card = current.card or session_data.card
+        return current
+
+    #: (quiet gap, maximum wait, typing wait): a session's shipped Settle Window.
+    SETTLE = (ROUND_SETTLE_SECONDS, ROUND_SETTLE_MAX_SECONDS, ROUND_SETTLE_TYPING_SECONDS)
+    SETTLE_POLL_SECONDS = 0.25
+
+    def settle(self, session_data: GlobalChatSession, interaction: discord.Interaction):
+        """Play the queue once it settles, unless a wait is already running. `interaction`
+        is the reply that started it, which hears the round's errors."""
+        if not session_data.settle_task:
+            session_data.settle_task = asyncio.create_task(self._settle_then_play(session_data, interaction))
+
+    async def _settle_then_play(self, session_data: GlobalChatSession, interaction: discord.Interaction):
+        """A session's Settle Window (`GenerationService._settle_round`), read off the card.
+        Holds until nothing has been queued for the quiet gap (up to the maximum wait), and
+        while anyone has the reply box open (up to the typing wait) -- both counted from the
+        first reply -- and for as long as a round is running. An emptied queue ends it; Play
+        cancels it and plays at once.
+
+        Not after a cancelled or failed round: its queue waits for Play, or a new reply."""
+        quiet, burst_cap, typing_cap = self.SETTLE
+        start = time.monotonic()
+        shown = len(session_data.writing())
+        try:
+            while session_data.pending_queue:
+                now = time.monotonic()
+                writing = len(session_data.writing())
+                if writing != shown:
+                    shown = writing
+                    await self.redraw()   # the footer counts them
+                settling = now - session_data.queued_at < quiet and now - start < burst_cap
+                held = writing and now - start < typing_cap
+                if not (settling or held or session_data.round_task):
+                    break
+                await asyncio.sleep(self.SETTLE_POLL_SECONDS)
+        finally:
+            # Unless a new wait has taken its place since Play cancelled this one.
+            if session_data.settle_task is asyncio.current_task():
+                session_data.settle_task = None
+        if session_data.pending_queue:
+            try:
+                await self._play_queue(interaction, session_data)
+            except Exception as e:
+                print(f"Global Chat round for {self.session_key} failed: {e}")
+        else:
+            await self.redraw()
+
+    async def _play_queue(self, interaction: discord.Interaction, session_data: GlobalChatSession):
+        """The queue as one round. Nothing is awaited before `_round` claims the round, so a
+        second Play or a settled wait cannot take the same queue."""
+        queued_turns = sorted(session_data.pending_queue.values(), key=lambda x: x["timestamp"])
+        session_data.pending_queue = {}
+        landed = await self._round(interaction, session_data, queued_turns)
+        current = await self._after_round(session_data)
+        if not landed:
             # Cancelled, refused or failed: nobody's message is lost. Back in the queue,
             # behind anything its writer has queued since.
             for turn in queued_turns:
-                session_data.pending_queue.setdefault(turn["user_id"], turn)
-        self._build_view()
-        await interaction.edit_original_response(embed=self.get_embed(), view=self)
+                current.pending_queue.setdefault(turn["user_id"], turn)
+        await self.redraw()
 
-    def _round_landed(self):
-        # From here the round is being logged: too late to cancel, and nothing to put back.
-        self.round_task, self.round_landed = None, True
-
-    async def cancel_callback(self, interaction: discord.Interaction):
-        session_data = self.cog.global_chat_sessions.get(self.session_key) or GlobalChatSession()
-        if session_data.is_locked and interaction.user.id != self.user_id:
-            await interaction.response.send_message(embed=text_embed("This session is currently locked by the host."), ephemeral=True)
+    async def lock(self, interaction: discord.Interaction):
+        if interaction.user.id != self.host_id:
+            await interaction.response.send_message(embed=text_embed("Only the session owner can lock or unlock this session."), ephemeral=True)
             return
-        # Taken and cancelled with no await between: `_round_landed` cannot slip in.
-        task, self.round_task = self.round_task, None
+
+        session_data = await self.session()
+        session_data.is_locked = not session_data.is_locked
+        self.adopt(session_data, interaction)
+        await self._answer(session_data, interaction)
+
+    async def reply(self, interaction: discord.Interaction):
+        session_data = await self.session()
+        if await self._refused_locked(session_data, interaction):
+            return
+
+        # A queued round waits for them (`_settle_then_play`).
+        session_data.writers[interaction.user.id] = time.monotonic()
+
+        existing_text = session_data.pending_queue.get(interaction.user.id, {}).get("content", "")
+
+        await interaction.response.send_modal(GlobalChatInputModal(self, existing_text))
+
+        self.adopt(session_data, interaction)
+        await self.redraw()
+
+    async def play(self, interaction: discord.Interaction):
+        session_data = await self.session()
+        if await self._refused_round(session_data, interaction):
+            return
+        if not session_data.pending_queue:
+            # Pressed on a card drawn before someone else played the queue.
+            await self._answer(session_data, interaction)
+            return
+
+        # Played now, without waiting for the queue to settle.
+        task, session_data.settle_task = session_data.settle_task, None
+        if task:
+            task.cancel()
+        self.adopt(session_data, interaction)
+        await self._play_queue(interaction, session_data)
+
+    async def regen(self, interaction: discord.Interaction):
+        """The last reply written again. Its round is sent as it was, files included; the
+        old reply stays until the new one lands, so a cancelled or failed one loses nothing."""
+        session_data = await self.session()
+        if await self._refused_round(session_data, interaction):
+            return
+        last = self.last_round(session_data)
+        if not last:
+            await self._answer(session_data, interaction)
+            return
+        turns, reply = last
+        self.adopt(session_data, interaction)
+        await self._round(interaction, session_data, turns, replacing=reply)
+        await self._after_round(session_data)
+        await self.redraw()
+
+    async def cancel(self, interaction: discord.Interaction):
+        session_data = self.cog.global_chat_sessions.get(self.session_key) or GlobalChatSession()
+        if await self._refused_locked(session_data, interaction):
+            return
+        # Taken and cancelled with no await between: `on_landed` cannot slip in.
+        task, session_data.round_task = session_data.round_task, None
         if not task:
             await interaction.response.send_message(embed=text_embed("Too late to cancel: the reply is already in."), ephemeral=True)
             return
@@ -565,15 +731,12 @@ class GlobalChatHistoryView(BlockedGuard, ui.View):
         user_turns, model_turn = self.rounds[self.current_page]
         return build_global_chat_embed(
             self.cog, self.user_id, self.selected_profile, session_data,
-            description=model_turn.get("content"), incoming=user_turns,
+            description=model_turn.get("content"), incoming=user_turns, sources=model_turn.get("sources"),
             footer=f"Round {self.current_page + 1} of {len(self.rounds)}",
             colour=discord.Colour.dark_grey(), replied_at=turn_posted_at(model_turn))
 
-    # Reply and Play used to live here too, on a second lock implementation
-    # (`lock_expiry`/`lock_resets`) that had drifted from GlobalChatPlayView's
-    # (`lock_deadline`/`timer_extensions`), and whose _execute_global_chat call was a
-    # positional argument short of the signature. `_build_view` never added the buttons,
-    # so none of it was reachable. This view browses history; the card is where you talk.
+    # No Reply or Play here: this view browses history, and the card is where you talk.
+    # A second copy of the card's round once drifted from it unnoticed.
 
     async def profile_callback(self, interaction: discord.Interaction):
         self.selected_profile = interaction.data['values'][0]
@@ -632,176 +795,268 @@ class GlobalChatHistoryView(BlockedGuard, ui.View):
         else:
             await interaction.followup.send(embed=text_embed("Failed to delete round."), ephemeral=True)
 
-class WhisperHistoryView(BlockedGuard, ui.View):
-    def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, all_whispers: List[Dict]):
+def whisper_pairs(log: List[Dict], user_id: int) -> List[Tuple[Dict, Dict]]:
+    """Each of `user_id`'s whispers in `log` with the reply it got, oldest first."""
+    pairs = []
+    for i, turn in enumerate(log):
+        if turn.get("type") != "whisper" or turn.get("speaker_pid") != str(user_id):
+            continue
+        # The first private reply from the character whispered to, after the whisper.
+        reply = next((t for t in log[i + 1:] if t.get("type") == "private_response"
+                      and t.get("speaker_pid") == turn.get("target_pid")), None)
+        if reply:
+            pairs.append((turn, reply))
+    return pairs
+
+
+def whisper_box(profile_name: str, on_send) -> "ActionTextInputModal":
+    """The box a whisper is written in, from `/whisper` or the Whisper History screen."""
+    return ActionTextInputModal(title=f"Whisper to {profile_name}"[:45], label="Whisper Message",
+                                placeholder="Enter your private message...", on_submit_callback=on_send)
+
+
+async def forget_whisper(cog, channel_id: int, turn_ids: set) -> Optional[str]:
+    """Takes a whisper and its reply out of the session's log, so the character forgets both.
+    None once done, or why it could not be."""
+    session = cog.multi_profile_channels.get(channel_id)
+    if session and not session.is_hydrated:
+        session = await cog.session_manager._ensure_session_hydrated(channel_id, session.config.type)
+    if not session:
+        return "Session not found or has ended."
+    kept = [turn for turn in session.unified_log if turn.get("turn_id") not in turn_ids]
+    if len(kept) < len(session.unified_log):
+        session.unified_log = kept
+        await cog.session_manager._save_session_to_disk((channel_id, None, None), session.config.type, kept)
+        # Deleting the whisper turns themselves -- recompute rather than clearing
+        # is_hydrated, which stranded the in-memory log past eviction.
+        cog.session_manager._recompute_pending_whispers(session)
+    return None
+
+
+class WhisperHistoryView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+    """`/whisper` with nothing typed: your whispers in this session, each with its reply,
+    and a list of the cast to whisper to. Each page is drawn as the whisper card was
+    (`WhisperMixin._whisper_embed`), so the two cannot drift apart again: the copy here
+    named only your own profiles, and called everyone else's "Unknown Profile"."""
+
+    def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, all_whispers: List[Tuple[Dict, Dict]]):
         super().__init__(timeout=600)
         self.cog = cog
         self.original_interaction = interaction
+        self.user = interaction.user
         self.user_id = interaction.user.id
         self.channel_id = interaction.channel_id
-        self.all_whispers = all_whispers # This is a list of whisper turns, paired with their responses
-
-        self.filtered_whispers = self.all_whispers
+        self.all_whispers = all_whispers
+        self.filtered_whispers = all_whispers
         # The newest, clamped by _build_view: this is where a dismissed whisper card comes back.
         self.current_page = len(all_whispers)
         self.selected_profile_key: Optional[str] = None
-        
+        self.confirming = False   # Delete pressed: asking first
         self._build_view()
+
+    def _session(self) -> Optional[Session]:
+        return self.cog.multi_profile_channels.get(self.channel_id)
+
+    def _seats(self) -> Dict[str, Dict]:
+        """The cast by PID, the key a whisper names the character by. Read once a draw."""
+        if self._seat_map is None:
+            session, pm = self._session(), self.cog.profile_manager
+            self._seat_map = {pm._get_pid_from_name_any(p["owner_id"], p["profile_name"]): p
+                              for p in (session.profiles if session else [])}
+        return self._seat_map
+
+    def _speaker(self, pid: str, reply: Dict) -> Tuple[str, str]:
+        """(name, avatar) of the character whispered to, as its whisper card shows them. One
+        who has left the cast goes by the name its reply was logged under."""
+        if pid not in self._speakers:
+            seat = self._seats().get(pid)
+            if seat:
+                _, _, name, avatar, _ = self.cog.generation_service._whisper_appearance(
+                    seat["owner_id"], seat["profile_name"], {})
+            else:
+                named = _SPEAKER_NAME.match(reply.get("content") or "")
+                name = named.group(1) if named else "A character who has left"
+                avatar = default_profile_avatar_url(name)
+            self._speakers[pid] = (name, avatar)
+        return self._speakers[pid]
+
+    @property
+    def can_whisper(self) -> bool:
+        session = self._session()
+        return bool(session and session.profiles
+                    and feature_allowed(session, "whispers", is_guild_admin(self.user)))
+
+    def _when(self, turn: Dict) -> str:
+        """When `turn` was sent, on the reader's clock."""
+        sent = turn_posted_at(turn)
+        if not sent:
+            return ""
+        zone, _ = _resolve_zoneinfo(self.cog.user_settings.user_timezone(self.user_id))
+        return sent.astimezone(zone).strftime('%d %b, %I:%M %p')
 
     def _build_view(self):
         self.clear_items()
-        
-        # --- Build Profile Filter Dropdown ---
-        profile_keys = set()
-        for whisper, _ in self.all_whispers:
-            target_pid = whisper.get("target_pid")
-            # We must map target_pid back to a name for the UI. Since we are looking from the user's perspective, 
-            # we check the user's index to resolve the PID to the local name.
-            index = self.cog.profile_manager._get_user_index(self.user_id)
-            p_name = "Unknown Profile"
-            if isinstance(index.get("personal"), dict):
-                for name, mapped_pid in index["personal"].items():
-                    if mapped_pid == target_pid: p_name = name; break
-            if p_name == "Unknown Profile" and isinstance(index.get("borrowed"), dict):
-                for name, mapped_pid in index["borrowed"].items():
-                    if mapped_pid == target_pid: p_name = name; break
+        self._speakers: Dict[str, Tuple[str, str]] = {}
+        self._seat_map: Optional[Dict[str, Dict]] = None
+        if self.confirming:
+            add_button(self, "Delete for good", self.confirm_delete_callback, style=discord.ButtonStyle.danger)
+            add_button(self, "Keep it", self.keep_callback)
+            return
 
-            profile_keys.add((target_pid, p_name))
-        
-        profile_options = [discord.SelectOption(label="All Profiles", value="all", default=(self.selected_profile_key is None))]
-        for pid, p_name in sorted(list(profile_keys), key=lambda x: x[1]):
-            profile_options.append(discord.SelectOption(label=p_name, value=pid, default=(self.selected_profile_key == pid)))
-        
-        add_select(self, profile_options, self.profile_filter_callback,
-                   placeholder="Filter by profile...", row=0)
+        targets = {w.get("target_pid"): self._speaker(w.get("target_pid"), r)[0] for w, r in self.all_whispers}
+        if self.selected_profile_key not in targets:
+            self.selected_profile_key = None
+        # Only when there is a choice to make.
+        if len(targets) > 1:
+            options = [discord.SelectOption(label="Everyone", value="all", default=self.selected_profile_key is None)]
+            options += [discord.SelectOption(label=name[:100], value=pid, default=self.selected_profile_key == pid)
+                        for pid, name in sorted(targets.items(), key=lambda t: t[1].lower())]
+            add_select(self, options[:DROPDOWN_MAX_OPTIONS], self.profile_filter_callback,
+                       placeholder="Show whispers to...", row=0)
 
-        # --- Filter whispers based on selection ---
-        if self.selected_profile_key:
-            self.filtered_whispers = [pair for pair in self.all_whispers if pair[0].get("target_pid") == self.selected_profile_key]
-        else:
-            self.filtered_whispers = self.all_whispers
+        self.filtered_whispers = [pair for pair in self.all_whispers
+                                  if self.selected_profile_key in (None, pair[0].get("target_pid"))]
 
-        # --- Build Whisper Jump Dropdown ---
         if self.filtered_whispers:
             self.current_page = max(0, min(self.current_page, len(self.filtered_whispers) - 1))
-            whisper_options =[]
-            for i, (whisper, _) in enumerate(self.filtered_whispers):
-                ts_raw = whisper.get("timestamp")
-                if ts_raw:
-                    try: ts = datetime.datetime.fromisoformat(ts_raw)
-                    except: ts = datetime.datetime.now(datetime.timezone.utc)
-                else:
-                    ts = datetime.datetime.now(datetime.timezone.utc)
-                ts_str = ts.strftime('%b %d, %I:%M %p')
-                
-                content_preview = strip_history_envelope(whisper.get("content", "")).split("\n", 1)[0][:50]
-                
-                whisper_options.append(discord.SelectOption(label=f"({ts_str}) {content_preview}...", value=str(i), default=(i == self.current_page)))
-            
-            add_select(self, whisper_options[-DROPDOWN_MAX_OPTIONS:], self.whisper_jump_callback,
+            options = []
+            for i, (whisper, reply) in enumerate(self.filtered_whispers):
+                preview = " ".join(strip_history_envelope(whisper.get("content", "")).split()) or "(empty)"
+                # Who it went to, unless the list is already one person's.
+                to = "" if self.selected_profile_key else "To " + self._speaker(whisper.get("target_pid"), reply)[0]
+                options.append(discord.SelectOption(
+                    label=preview if len(preview) <= 100 else preview[:99] + "…", value=str(i),
+                    description=", ".join(filter(None, (to, self._when(whisper))))[:100] or None,
+                    default=i == self.current_page))
+            add_select(self, options[-DROPDOWN_MAX_OPTIONS:], self.whisper_jump_callback,
                        placeholder="Jump to a whisper...", row=1)
 
-        # --- Build Buttons ---
-        async def turn(i, delta):
-            self.current_page += delta
-            self._build_view()
-            await i.response.edit_message(embed=self._get_current_embed(), view=self)
+            async def turn(i, delta):
+                self.current_page += delta
+                self._build_view()
+                await i.response.edit_message(embed=self._get_current_embed(), view=self)
 
-        build_pagination_controls(self, self.current_page, len(self.filtered_whispers), 2, turn)
+            build_pagination_controls(self, self.current_page, len(self.filtered_whispers), 2, turn)
+            add_button(self, "Delete", self.delete_callback, style=discord.ButtonStyle.danger, row=2)
+            add_button(self, "Regenerate", self.regenerate_callback, row=2)
 
-        add_button(self, "Delete", self.delete_callback, style=discord.ButtonStyle.danger, row=2,
-                   disabled=not self.filtered_whispers)
-        add_button(self, "Regenerate", self.regenerate_callback, row=2,
-                   disabled=not self.filtered_whispers)
+        if self.can_whisper:
+            options = []
+            for pid, seat in self._seats().items():
+                options.append(discord.SelectOption(label=self._speaker(pid, {})[0][:100],
+                                                    value=f"{seat['owner_id']}:{seat['profile_name']}"))
+            add_select(self, options[:DROPDOWN_MAX_OPTIONS], self.whisper_to_callback,
+                       placeholder="Whisper to...", row=3)
 
     def _get_current_embed(self) -> discord.Embed:
+        if self.confirming:
+            return text_embed("They forget this whisper and their reply to it. This can't be undone.",
+                              title="Delete this whisper?")
         if not self.filtered_whispers:
-            return discord.Embed(title="Whisper History", description="No whispers found for the selected filter.", color=discord.Color.dark_grey())
+            text = ("No whispers yet. Pick someone below to whisper to them." if self.can_whisper
+                    else "You have no whisper history in this session.")
+            return discord.Embed(title="Whisper History", description=text, color=discord.Color.dark_grey())
 
         whisper_turn, response_turn = self.filtered_whispers[self.current_page]
-        
         # Stored turns carry the `<Name> [ID: ...]` header and the `</Name>` close the model
         # reads. Dropping only the first line had left the close at the foot of both.
         response_content = strip_history_envelope(response_turn.get("content", ""))
-        whisper_content = strip_history_envelope(whisper_turn.get("content", ""))
-
-        target_pid = whisper_turn.get("target_pid")
-        index = self.cog.profile_manager._get_user_index(self.user_id)
-        
-        effective_profile_name = "Unknown Profile"
-        if isinstance(index.get("personal"), dict):
-            for name, mapped_pid in index["personal"].items():
-                if mapped_pid == target_pid: effective_profile_name = name; break
-        if effective_profile_name == "Unknown Profile" and isinstance(index.get("borrowed"), dict):
-            for name, mapped_pid in index["borrowed"].items():
-                if mapped_pid == target_pid: effective_profile_name = name; break
-
-        effective_owner_id, effective_profile_name = self.cog.profile_manager._resolve_effective_profile(self.user_id, effective_profile_name)
-        
-        display_name = effective_profile_name
-        avatar_url = self.cog.bot.user.display_avatar.url
-        appearance = self.cog.profile_manager._get_user_appearance(effective_owner_id, effective_profile_name)
-        if appearance:
-            display_name = appearance.get("custom_display_name") or display_name
-            avatar_url = appearance.get("custom_avatar_url") or avatar_url
-
-        # Times as the whisper card draws them (WhisperMixin._whisper_embed): the whisper's
-        # beside it in the footer, the reply's as a line under the name.
         replied_at = turn_posted_at(response_turn)
         if replied_at:
             response_content = f"-# {discord.utils.format_dt(replied_at, 't')}\n{response_content}"
-        embed = discord.Embed(description=response_content[:4096], color=discord.Color.dark_grey(),
-                              timestamp=turn_posted_at(whisper_turn))
-        embed.set_author(name=display_name, icon_url=avatar_url)
-        embed.set_footer(text=f"{whisper_content}", icon_url=self.original_interaction.user.display_avatar.url)
-        
-        return embed
+        name, avatar = self._speaker(whisper_turn.get("target_pid"), response_turn)
+        return self.cog.generation_service._whisper_embed(
+            self.original_interaction, response_content[:4096], name, avatar,
+            strip_history_envelope(whisper_turn.get("content", "")), turn_posted_at(whisper_turn))
+
+    async def _redraw(self, interaction: discord.Interaction):
+        self._build_view()
+        await interaction.response.edit_message(embed=self._get_current_embed(), view=self)
+
+    async def refresh(self):
+        """Read the whispers again from the session, as they are now."""
+        session = self._session()
+        if session and not session.is_hydrated:
+            session = await self.cog.session_manager._ensure_session_hydrated(self.channel_id, session.config.type)
+        self.all_whispers = whisper_pairs(session.unified_log if session else [], self.user_id)
+        self._build_view()
 
     async def profile_filter_callback(self, interaction: discord.Interaction):
         selection = interaction.data['values'][0]
         self.selected_profile_key = selection if selection != "all" else None
         self.current_page = len(self.all_whispers)  # the newest, once clamped
-        self._build_view()
-        await interaction.response.edit_message(embed=self._get_current_embed(), view=self)
+        await self._redraw(interaction)
 
     async def whisper_jump_callback(self, interaction: discord.Interaction):
         self.current_page = int(interaction.data['values'][0])
-        self._build_view()
-        await interaction.response.edit_message(embed=self._get_current_embed(), view=self)
+        await self._redraw(interaction)
 
     async def delete_callback(self, interaction: discord.Interaction):
-        if not self.filtered_whispers:
-            await interaction.response.send_message(embed=text_embed("Nothing to delete."), ephemeral=True, delete_after=5)
-            return
+        self.confirming = True
+        await self._redraw(interaction)
 
+    async def keep_callback(self, interaction: discord.Interaction):
+        self.confirming = False
+        await self._redraw(interaction)
+
+    async def confirm_delete_callback(self, interaction: discord.Interaction):
+        self.confirming = False
         whisper_turn, response_turn = self.filtered_whispers[self.current_page]
-        whisper_turn_id = whisper_turn.get("turn_id")
-        response_turn_id = response_turn.get("turn_id")
-
-        # Re-using logic via the updated WhisperActionView (passing None for optional regen args)
-        view = WhisperActionView(self.cog, self.original_interaction, whisper_turn_id, response_turn_id)
-        await view.delete_button.callback(interaction)
-        
-        # After deletion, refresh the history view
-        await self.cog._show_whisper_history(self.original_interaction)
+        failed = await forget_whisper(self.cog, self.channel_id,
+                                      {whisper_turn.get("turn_id"), response_turn.get("turn_id")})
+        if failed:
+            await interaction.response.edit_message(embed=dismissible(text_embed(failed)), view=None)
+            return
+        # In place, on the whisper after it.
+        await self.refresh()
+        await interaction.response.edit_message(embed=self._get_current_embed(), view=self)
 
     async def regenerate_callback(self, interaction: discord.Interaction):
         whisper_turn, response_turn = self.filtered_whispers[self.current_page]
         # The seat is found by the PID the whisper was logged against, which is how
         # _run_whisper_turn computed `target_pid` from that same seat.
-        pm = self.cog.profile_manager
-        session = self.cog.multi_profile_channels.get(self.channel_id)
-        target = next((p for p in (session.profiles if session else [])
-                       if pm._get_pid_from_name_any(p["owner_id"], p["profile_name"]) == whisper_turn.get("target_pid")),
-                      None)
+        target = self._seats().get(whisper_turn.get("target_pid"))
         if not target:
             await interaction.response.send_message(
                 embed=text_embed("That profile is no longer seated in this session, so its reply cannot be regenerated."),
                 ephemeral=True)
             return
+        # This screen stays: the new reply is drawn on it, and Cancel brings it back.
         await self.cog.generation_service._execute_whisper_regeneration(
             interaction, whisper_turn.get("turn_id"), response_turn.get("turn_id"), target,
-            strip_history_envelope(whisper_turn.get("content", "")))
+            strip_history_envelope(whisper_turn.get("content", "")), keep=self)
+
+    async def whisper_to_callback(self, interaction: discord.Interaction):
+        session = self._session()
+        key = interaction.data['values'][0]
+        target = next((p for p in (session.profiles if session else [])
+                       if f"{p['owner_id']}:{p['profile_name']}" == key), None)
+        if not target:
+            await interaction.response.send_message(
+                embed=text_embed("That profile is no longer seated in this session."), ephemeral=True)
+            return
+        refusal = self.cog._whisper_refusal(session, interaction)
+        if refusal:
+            await interaction.response.send_message(embed=text_embed(refusal), ephemeral=True)
+            return
+
+        async def send(modal_interaction: discord.Interaction, text: str):
+            await modal_interaction.response.defer(ephemeral=True, thinking=True)
+            await self.cog.generation_service._execute_whisper(modal_interaction, target, text)
+            await self.refresh()
+            await self._repaint()
+
+        await interaction.response.send_modal(whisper_box(target["profile_name"], send))
+        # Cleared at once: a dropdown still showing the name sends nothing when it is
+        # picked again, and closing the box unsent says nothing to the bot.
+        await self._repaint()
+
+    async def _repaint(self):
+        """Drawn again through the command's own token, for a press answered with a box."""
+        try:
+            await self.original_interaction.edit_original_response(embed=self._get_current_embed(), view=self)
+        except discord.HTTPException:
+            pass   # gone, or past the token's fifteen minutes
 
 class SpeakRewriteEditModal(ui.Modal, title="Edit the line"):
     """Edits the *source* line, not the rewrite -- then re-runs it.
@@ -1029,40 +1284,9 @@ class WhisperActionView(BlockedGuard, ui.View):
 
     @ui.button(label="Delete", style=discord.ButtonStyle.danger, custom_id="delete_whisper")
     async def delete_button(self, interaction: discord.Interaction, button: ui.Button):
-        session = self.cog.multi_profile_channels.get(self.channel_id)
-        if not session:
-            await interaction.response.edit_message(content=None, view=None, embed=dismissible(text_embed("Session not found or has ended.")))
-            return
-
-        if not session.is_hydrated:
-            session = await self.cog.session_manager._ensure_session_hydrated(self.channel_id, session.config.type)
-
-        if not session:
-            await interaction.response.edit_message(content=None, view=None, embed=dismissible(text_embed("Failed to load session memory.")))
-            return
-
-        turn_ids_to_delete = {self.whisper_turn_id, self.response_turn_id}
-        original_log_len = len(session.unified_log)
-        
-        target_pid = None
-        for turn in session.unified_log:
-            if turn.get("turn_id") in turn_ids_to_delete:
-                target_pid = turn.get("target_pid") or turn.get("speaker_pid")
-                break
-
-        session.unified_log = [
-            turn for turn in session.unified_log
-            if turn.get("turn_id") not in turn_ids_to_delete
-        ]
-
-        if len(session.unified_log) < original_log_len and target_pid:
-            session_type = session.config.type
-            await self.cog.session_manager._save_session_to_disk((self.channel_id, None, None), session_type, session.unified_log)
-            # Deleting the whisper turns themselves -- recompute rather than clearing
-            # is_hydrated, which stranded the in-memory log past eviction.
-            self.cog.session_manager._recompute_pending_whispers(session)
-
-        await interaction.response.edit_message(content=None, view=None, embed=dismissible(text_embed("Whisper has been deleted from the profile's memory.")))
+        failed = await forget_whisper(self.cog, self.channel_id, {self.whisper_turn_id, self.response_turn_id})
+        await interaction.response.edit_message(content=None, view=None, embed=dismissible(text_embed(
+            failed or "Whisper has been deleted from the profile's memory.")))
 
     @ui.button(label="Regenerate", style=discord.ButtonStyle.secondary, custom_id="regenerate_whisper")
     async def regenerate_button(self, interaction: discord.Interaction, button: ui.Button):

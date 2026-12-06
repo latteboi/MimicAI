@@ -82,7 +82,10 @@ def standing_text(prompts: Dict[str, Any], decrypt: Callable[[str], str],
 
     persona = prompts.get("persona") or {}
     parts = [
-        ("Persona", "\n".join(lines(persona.get(key) or []) for key in persona_order), "edit_persona"),
+        ("Persona", "\n".join(lines(persona.get(key) or []) for key in persona_order if key != "appearance"),
+         "edit_persona"),
+        ("Appearance", lines(persona.get("appearance") or []) if "appearance" in persona_order else "",
+         "edit_appearance"),
         ("Instructions", lines(prompts.get("ai_instructions") or ""), "edit_instructions"),
         ("Style guide", decrypt(prompts.get("style_guide") or "") if prompts.get("style_guide_enabled") else "",
          "style_guide"),

@@ -554,27 +554,20 @@ class MemoryManager:
         if entry.get("usr") is None:
             entry.pop("usr", None)
 
-    def _copy_ltm_shard(self, user_id: str, source_profile_name: str, new_profile_name: str):
-        """Every server's memories of one profile, onto another of the same owner."""
-        src_dir = self._ltm_dir(user_id, source_profile_name)
-        new_dir = self._ltm_dir(user_id, new_profile_name, strict=True)
-        # Either name may resolve to no profile -- nothing to copy, and nowhere to put it.
-        if src_dir and new_dir and os.path.isdir(src_dir):
-            shutil.copytree(src_dir, new_dir, dirs_exist_ok=True)
-            self._index_ltm_copy(src_dir, new_dir)
-
     # --- Whose words: data/ltm_people.json.gz --------------------------------------
     # Discord ID -> the memory files (relative to USERS_DIR) holding a memory written from
     # their words, so `forget_person` reads those files and not every one on disk. Sealed:
     # it says who each character remembers. Only ever added to, bar an erase taking its
-    # own key and an account deletion its own folder: a stale path costs one read.
+    # own key and an account deletion its own folder: a stale path costs one read. No
+    # path copies an `ltm` folder (a profile copy starts with none), so no file has a twin
+    # the index could miss.
 
     def _people_file(self) -> str:
         return os.path.join(os.path.dirname(self.cog.USERS_DIR), "ltm_people.json.gz")
 
     def _edit_people(self, edit: Callable[[Dict[str, List[str]]], bool]) -> None:
         """Read the index, `edit` it in place, and write it back only if `edit` says it
-        changed. Blocking. Its own lock: a profile copy writes it outside the shard lock."""
+        changed. Blocking. Its own lock: an account deletion writes it outside the shard lock."""
         path, fernet = self._people_file(), self.cog.storage_manager.fernet
         with _PEOPLE_LOCK:
             index = IOManager.read_json_gzip(path, fernet)
@@ -593,26 +586,6 @@ class MemoryManager:
             for uid in new:
                 index.setdefault(uid, []).append(rel)
             return bool(new)
-        self._edit_people(add)
-
-    def _index_ltm_copy(self, src_dir: str, dst_dir: str) -> None:
-        """A copied `ltm` folder's memories are found by the same people as the original's.
-        Every path that copies one calls this after the copy. Blocking.
-
-        ponytail: walks the whole index once per copy, never a shard; a copy racing an
-        erase can miss its copy -- take _SHARD_WRITE_LOCK around copies if that matters.
-        """
-        src = os.path.relpath(src_dir, self.cog.USERS_DIR) + os.sep
-        dst = os.path.relpath(dst_dir, self.cog.USERS_DIR) + os.sep
-
-        def add(index) -> bool:
-            changed = False
-            for paths in index.values():
-                new = [dst + p[len(src):] for p in paths if p.startswith(src)]
-                new = [p for p in new if p not in paths]
-                paths += new
-                changed |= bool(new)
-            return changed
         self._edit_people(add)
 
     def drop_owner_from_people(self, owner_id: int) -> None:

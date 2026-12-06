@@ -9,7 +9,7 @@ from ...utils.constants import (
     SESSION_BUSY_FLAGS, WHISPER_BUSY_WAIT_TIMEOUT_SECONDS, WHISPER_WAITING_NOTICE, is_guild_admin,
 )
 from ...utils.helpers import (_format_citation_subtext, _format_history_entry, _get_user_hash,
-                             restamp_turn, server_context_guild,
+                             default_profile_avatar_url, restamp_turn, server_context_guild,
                              turn_posted_at)
 from . import tool_loop
 from .reply import ReplyText, reply_gen_config
@@ -199,10 +199,12 @@ class WhisperMixin:
         return contents
 
     def _whisper_appearance(self, owner_id: int, profile_name: str, p_settings: Dict):
-        """(effective owner, effective name, display name, avatar url, placeholder emoji)."""
+        """(effective owner, effective name, display name, avatar url, placeholder emoji). A
+        profile with no picture of its own has its default one, as in the channel: never the
+        bot's."""
         effective_owner_id, effective_profile_name = self.cog.profile_manager._resolve_effective_profile(owner_id, profile_name)
         display_name = effective_profile_name
-        avatar_url = self.cog.bot.user.display_avatar.url
+        avatar_url = default_profile_avatar_url(effective_profile_name)
         appearance = self.cog.profile_manager._get_user_appearance(owner_id, profile_name)
         if appearance:
             display_name = appearance.get("custom_display_name") or display_name
@@ -326,8 +328,12 @@ class WhisperMixin:
             resp_log["message_ids"] = [resp_msg.id]
             await self.cog.session_manager.flush_session((interaction.channel_id, None, None), session_type)
 
-    async def _execute_whisper_regeneration(self, interaction: discord.Interaction, whisper_turn_id: str, response_turn_id: str, target_participant: Dict, whisper_message: str):
+    async def _execute_whisper_regeneration(self, interaction: discord.Interaction, whisper_turn_id: str, response_turn_id: str, target_participant: Dict, whisper_message: str,
+                                            keep: Optional[discord.ui.View] = None):
         """Gate, claim, run, release -- the same contract as _execute_whisper.
+
+        `keep` is the screen it was pressed on, when that is not a whisper card (Whisper
+        History): the new reply is drawn on it with its controls, and Cancel brings it back.
 
         This is a component interaction, so the 3-second response deadline is what decides
         the shape: the waiting notice has to *be* the response, and the placeholder then
@@ -348,7 +354,7 @@ class WhisperMixin:
             return
 
         # Cancelled, the card goes back to the reply it was showing, its buttons with it.
-        cancel = WhisperCancelView(self.cog, interaction.message.embeds[0], WhisperActionView(
+        cancel = WhisperCancelView(self.cog, interaction.message.embeds[0], keep or WhisperActionView(
             self.cog, interaction, whisper_turn_id, response_turn_id, target_participant, whisper_message))
         session.runtime.whisper_waiting += 1
         answered = False
@@ -456,8 +462,7 @@ class WhisperMixin:
         # holding a full unified_log that _evict_inactive_sessions then skipped --
         # its entire body is gated on is_hydrated, so the log never got released.
 
-        view = WhisperActionView(self.cog, interaction, whisper_turn_id, response_turn_id, target_participant, whisper_message)
         await interaction.edit_original_response(
             embed=self._whisper_embed(interaction, self._whisper_display(reply, replied_at), display_name,
                                       avatar_url, whisper_message, whispered_at),
-            view=view)
+            view=cancel.restore_view)

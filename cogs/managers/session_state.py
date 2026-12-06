@@ -14,12 +14,13 @@ hand, and a key added without a pop outlived its log.
 `GlobalChatSession` is a `/profile global_chat` card's: a log and the card's reply round.
 """
 import asyncio
+import time
 from dataclasses import dataclass, field, fields
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
 import orjson as json
 
-from ..utils.constants import DEFAULT_CAST_POLICY, SESSION_BUSY_FLAGS
+from ..utils.constants import DEFAULT_CAST_POLICY, ROUND_SETTLE_TYPING_SECONDS, SESSION_BUSY_FLAGS
 
 
 @dataclass(slots=True, eq=False)
@@ -175,11 +176,31 @@ def session_from_blueprint(blueprint: Dict[str, Any], profiles: List[Dict[str, A
 
 @dataclass(slots=True, eq=False)
 class GlobalChatSession:
-    """One Global Chat card. Only the log is persisted; the rest is the round being
-    gathered -- who has queued a reply, who is still writing, and the typing lock."""
+    """One Global Chat conversation. Only the log is persisted; the rest is the round being
+    gathered -- who has queued a reply, who is still writing, and the wait before it plays --
+    and the card showing it.
+
+    `card` is the message the card is drawn on, last posted or pressed: a press on any card
+    adopts it, so it is learnt again after a restart. `settle_task` waits for the queue to
+    settle (`GlobalChatCard.settle`); `round_task` is the round, until its reply lands:
+    what Cancel stops, and one round at a time."""
     unified_log: List[Dict[str, Any]] = field(default_factory=list)
     pending_queue: Dict[int, Dict[str, Any]] = field(default_factory=dict)
-    active_typers: Set[int] = field(default_factory=set)
-    timer_extensions: Set[int] = field(default_factory=set)
-    lock_deadline: float = 0
+    #: user id -> when they pressed Reply, monotonic. Read through `writing`.
+    writers: Dict[int, float] = field(default_factory=dict)
+    #: When a reply was last queued, monotonic: the quiet gap runs from here.
+    queued_at: float = 0.0
     is_locked: bool = True
+    card: Optional[Any] = None
+    settle_task: Optional[asyncio.Task] = None
+    round_task: Optional[asyncio.Task] = None
+    #: What the running round has drawn over the log (its placeholder and status), so a
+    #: redraw mid-round -- someone pressing Reply -- draws it too rather than the last reply.
+    drawing: Optional[Dict[str, Any]] = None
+
+    def writing(self) -> Dict[int, float]:
+        """Who has the reply box open. Discord says nothing when a box is closed unsent,
+        so a box open longer than the typing wait counts as given up."""
+        now = time.monotonic()
+        self.writers = {u: t for u, t in self.writers.items() if now - t < ROUND_SETTLE_TYPING_SECONDS}
+        return self.writers

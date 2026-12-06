@@ -204,8 +204,9 @@ class HeartbeatMixin:
         """Writes `text` under the emoji of a placeholder that already exists.
 
         Creates nothing: whoever opened the turn owns its placeholder, and a message made
-        here would be one no teardown knows about. Covers the three shapes a placeholder
-        takes -- a child bot's own message, an embed, a webhook message.
+        here would be one no teardown knows about. Covers the four shapes a placeholder
+        takes -- a child bot's own message, a Global Chat card (drawn whole by its `draw`),
+        an embed, a webhook message.
         """
         msg_a_id = state_container.get('msg_a_id')
         custom_emoji = state_container.get('custom_emoji', PLACEHOLDER_EMOJI)
@@ -222,6 +223,10 @@ class HeartbeatMixin:
                         "signer": None
                     }
                 })
+        elif state_container.get('draw'):
+            try:
+                await state_container['draw'](self._placeholder(custom_emoji, text))
+            except Exception: pass
         elif state_container.get('message_type') == "embed" and state_container.get('placeholder_msg'):
             try:
                 msg_obj = state_container['placeholder_msg']
@@ -424,7 +429,7 @@ class HeartbeatMixin:
         """
         if not state_container: return
 
-        has_target = bool(state_container.get('msg_a_id')) or bool(
+        has_target = bool(state_container.get('msg_a_id') or state_container.get('draw')) or bool(
             state_container.get('message_type') == 'embed' and state_container.get('placeholder_msg'))
         if not has_target and spawn_after is None:
             return
@@ -447,6 +452,12 @@ class HeartbeatMixin:
 
                 async def do_update(text):
                     emoji = state_container.get('custom_emoji', PLACEHOLDER_EMOJI)
+
+                    if state_container.get('draw'):
+                        try:
+                            await state_container['draw'](self._placeholder(emoji, text))
+                        except Exception: pass
+                        return
 
                     if state_container.get('message_type') == 'embed' and state_container.get('placeholder_msg'):
                         try:

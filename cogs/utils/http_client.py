@@ -24,6 +24,8 @@ from typing import NamedTuple, Optional
 
 import httpx
 
+from .net_guard import safe_stream
+
 # Deliberately below httpx's defaults (100/20). Each idle keepalive connection
 # holds a TLS session and its buffers, and what is left on this client --
 # attachments, avatars, link fetches, Ollama, catalogue syncs -- is short and rare
@@ -121,7 +123,7 @@ class CappedTooSlow(Exception):
 
 async def get_capped(client: httpx.AsyncClient, url: str, max_bytes: int, *, timeout,
                      headers: Optional[dict] = None, truncate: bool = False,
-                     deadline: Optional[float] = None) -> CappedBody:
+                     deadline: Optional[float] = None, guarded: bool = False) -> CappedBody:
     """GETs `url`, holding no more than `max_bytes` of its body.
 
     `(await client.get(url)).content` has buffered the whole body before any size test can
@@ -130,10 +132,15 @@ async def get_capped(client: httpx.AsyncClient, url: str, max_bytes: int, *, tim
     with `truncate` the first `max_bytes`. A stated Content-Length over the cap is refused
     before a byte is read, and a body under any status but 200 is not read at all. A body
     still arriving after `deadline` seconds (CAPPED_SECONDS) raises `CappedTooSlow`.
+
+    `guarded` for a URL someone typed: opened through `net_guard.safe_stream`, which checks
+    every hop and refuses a compressed body (the cap counts decoded bytes, and one network
+    chunk of zstd decodes to hundreds of megabytes before it does). `headers` are not sent.
     """
     ends = time.monotonic() + (CAPPED_SECONDS if deadline is None else deadline)
-    async with client.stream("GET", url, follow_redirects=True, timeout=timeout,
-                             headers=headers) as response:
+    opened = (safe_stream(client, "GET", url, timeout=timeout) if guarded else
+              client.stream("GET", url, follow_redirects=True, timeout=timeout, headers=headers))
+    async with opened as response:
         if response.status_code != 200:
             return CappedBody(response.status_code, response.headers, None)
         declared = response.headers.get("content-length", "")

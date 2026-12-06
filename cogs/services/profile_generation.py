@@ -33,6 +33,7 @@ TEMPLATES = {
 
 #: Persona section -> the header that carries it, in the persona modal's order.
 PERSONA_SECTIONS = {
+    "character": "persona_character",
     "backstory": "persona_backstory",
     "personality_traits": "persona_personality_traits",
     "likes": "persona_likes",

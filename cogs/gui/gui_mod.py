@@ -1415,6 +1415,23 @@ _NOT_OURS = ("That message was not posted by this bot, its webhooks or its child
 _TRACE_QUOTE = 600
 
 
+def message_texts(message) -> List[str]:
+    """A message's words as posted: its content, or a Components V2 message's text displays
+    in order. A Global Chat card is V2, so its token ends the last of them, its status line."""
+    if message.content:
+        return [message.content]
+    texts = []
+
+    def walk(components):
+        for c in components:
+            if isinstance(c, discord.TextDisplay):
+                texts.append(c.content)
+            walk(getattr(c, "children", ()))   # a container, a section, an action row
+
+    walk(getattr(message, "components", ()))
+    return texts
+
+
 async def trace_message(cog, link: str) -> Tuple[str, Optional[discord.Message]]:
     """`trace_signature` for a pasted message link, and the message when it is ours to remove,
     quoted under the answer so what Delete Message would take is seen first."""
@@ -1429,7 +1446,7 @@ async def trace_message(cog, link: str) -> Tuple[str, Optional[discord.Message]]
     if not await _posted_by_us(cog, message):
         return _NOT_OURS, None
     text = await trace_signature(cog, message, posted_by_us=True)
-    quote = signatures.unsign(message.content or "").strip()
+    quote = signatures.unsign("\n".join(message_texts(message))).strip()
     if quote:
         text += "\n>>> " + (quote if len(quote) <= _TRACE_QUOTE else quote[:_TRACE_QUOTE] + "…")
     return text, message
@@ -1441,7 +1458,8 @@ async def trace_signature(cog, message: discord.Message, *, posted_by_us: bool =
     if not posted_by_us and not await _posted_by_us(cog, message):
         return _NOT_OURS
     root = getattr(cog.fernet, "signing", None)
-    found = root and signatures.read(root, message.guild.id if message.guild else 0, message.content)
+    texts = message_texts(message)
+    found = root and texts and signatures.read(root, message.guild.id if message.guild else 0, texts[-1])
     unreadable = ("That message carries no signature this instance can read: it was sent before "
                   "signatures, is a placeholder, or was signed with another key.")
     if not found:

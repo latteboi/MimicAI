@@ -11,12 +11,12 @@ import asyncio
 import discord
 from typing import Dict, List, Any, Optional, Tuple
 from ..utils.constants import (
-    USERS_DIR, CLASSIFIER_KEYS, defaultConfig, DEFAULT_SAFETY_SETTINGS, CONTENT_RATING_LABELS, CONTENT_RATING_REASON_LABELS, DEFAULT_CONTENT_CLASSIFIER_PROMPT, REFUSAL_CONFIRMERS, UNREVIEWED_REFUSALS, CONTENT_RATING_UNRATED, CONTENT_RATING_PENDING, CONTENT_RATING_GENERAL, CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED, PLACEMENT_REFUSALS, REFUSED_INDEX_FILE, CONTENT_RATING_CAPABILITIES, CONTENT_CAPABILITY_DENIALS)
+    USERS_DIR, CLASSIFIER_KEYS, defaultConfig, DEFAULT_SAFETY_SETTINGS, CONTENT_RATING_LABELS, CONTENT_RATING_REASON_LABELS, DEFAULT_CONTENT_CLASSIFIER_PROMPT, REFUSAL_CONFIRMERS, UNREVIEWED_REFUSALS, CONTENT_RATING_UNRATED, CONTENT_RATING_PENDING, CONTENT_RATING_GENERAL, CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED, PLACEMENT_REFUSALS, REFUSED_INDEX_FILE, CONTENT_RATING_CAPABILITIES, CONTENT_CAPABILITY_DENIALS, RATING_OUT_OF_DATE, UNKEPT_AVATAR)
 from ..utils.helpers import (
     resolve_thinking_params, subscription_curated, system_model, system_settings, resolve_openrouter_endpoint,
     resolve_openrouter_service_tier)
 from ..utils import fixed_examples, lorebook
-from ..utils.discord_cdn import signed_attachment_url
+from ..utils.discord_cdn import is_discord_attachment, signed_attachment_url
 from ..utils.http_client import get_capped, get_shared_client
 from .storage_manager import IOManager
 from ..services.api_service import OpenRouterModel, GoogleGenAIModel
@@ -133,12 +133,11 @@ class ContentRatingManager:
         """The profile text the classifier judges, and the text the hash covers.
 
         Built from the same decrypted fields prompt_builder assembles, so the
-        verdict is about what the model will actually be told to be. Deliberately
-        excludes LTM, session logs and training examples: the first two are
-        conversation-derived, and training examples -- though the strongest signal
-        of what a profile really outputs -- change often enough that hashing them
-        would invalidate the verdict constantly. Revisit them with their own hash
-        and a debounce.
+        verdict is about what the model will actually be told to be. Excludes LTM and
+        session logs, which are conversation-derived. Training examples are in: matched
+        into a borrow's replies from its source, they were unrated text every borrower ran,
+        and they change only when their owner uploads, edits or deletes them. Reads the
+        training file, so never on the event loop.
         """
         eff_owner, eff_name = self.cog.profile_manager._resolve_effective_profile(owner_id, profile_name)
         prompts = self.cog.profile_manager._get_profile_prompts(eff_owner, eff_name) or {}
@@ -195,11 +194,54 @@ class ContentRatingManager:
         fixed = fixed_examples.entries(prompts.get("fixed_examples"))
         if fixed:
             parts.append(f"fixed_examples:\n{fixed_examples.render(fixed)}")
+        # Absent when there are none, so a profile without them keeps the hash it was rated on.
+        training = [{"said": e.get("u_in") or "", "reply": e["b_out"]}
+                    for e in self.cog.memory_manager._load_training_shard(str(eff_owner), eff_name) or []
+                    if isinstance(e, dict) and isinstance(e.get("b_out"), str)]
+        if training:
+            parts.append(f"training_examples:\n{fixed_examples.render(training)}")
 
         return "\n\n".join(parts)
 
     def _surface_hash(self, surface: str) -> str:
         return hashlib.sha256(surface.encode("utf-8", "replace")).hexdigest()[:16]
+
+    def _rated_view(self, owner_id: int, profile_name: str) -> Tuple[str, Dict[str, str]]:
+        """(the surface a verdict judges, what the Library shows of it), from one moment's
+        read. A verdict keeps the second (`shown`), so a listing shows text that was rated,
+        never an edit waiting on its re-check (`LibraryManager._listing_text`). Blocking."""
+        eff_owner, eff_name = self.cog.profile_manager._resolve_effective_profile(owner_id, profile_name)
+        surface = self._moderated_surface(owner_id, profile_name)
+        config = self.cog.profile_manager._get_profile_config(eff_owner, eff_name, False) or {}
+        return surface, self.cog.library.shown_text(config, eff_name)
+
+    def copy_refusal(self, owner_id: int, source_name: str, copy_name: str) -> None:
+        """Keeps a copy of a Refused profile refused on the same text. Blocking.
+
+        The copy's name is the only rated text that differs, and a copy must take a new
+        one, so its record is hashed again for that name: otherwise Duplicate was a free
+        re-roll of what `submit_for_rating` refuses on the original. Only while the
+        original's refusal is about its current text, and a review of it stays the
+        original's. A rename is still an edit: the new name is the owner's choice.
+        """
+        pm = self.cog.profile_manager
+        config = pm._get_profile_config(owner_id, copy_name, False)
+        rating = (config or {}).get("content_rating") or {}
+        if (rating.get("verdict") != CONTENT_RATING_REFUSED
+                or rating.get("hash") != self._surface_hash(self._moderated_surface(owner_id, source_name))):
+            return
+        config["content_rating"] = {**{k: v for k, v in rating.items() if k != "review"},
+                                    "hash": self._surface_hash(self._moderated_surface(owner_id, copy_name))}
+        pm._save_profile_config(owner_id, copy_name, config, False)
+
+    @staticmethod
+    def unkept_avatar(config: Dict[str, Any]) -> Optional[str]:
+        """Why a profile with this config may not be shared or published, if its avatar or a
+        mood avatar is a link off Discord; else None. Another site can serve a different
+        picture under the same link once the rating has looked -- or one to the classifier and
+        another to Discord -- so only a picture posted on Discord stays the one judged."""
+        urls = [config.get("custom_avatar_url"), *(config.get("mood_avatars") or {}).values()]
+        return UNKEPT_AVATAR if any(url and not is_discord_attachment(url) for url in urls) else None
 
 
     def reset_all_content_ratings(self) -> Dict[str, Any]:
@@ -479,7 +521,9 @@ class ContentRatingManager:
         image part, or None.
 
         Absorbed from the retired auto-moderator, with one behavioural change that
-        was a standing bug: a download failure is no longer fatal.
+        was a standing bug: a download failure is no longer fatal. A profile judged without
+        its picture that way may still not be shared with one from another site
+        (`unkept_avatar`): only a picture posted on Discord stays the one that was judged.
 
         The auto-moderator refused to publish when it could not fetch the avatar,
         which conflated "this image is unacceptable" with "this host would not serve
@@ -499,16 +543,12 @@ class ContentRatingManager:
 
         avatar_url = await signed_attachment_url(self.cog.bot.http, avatar_url)
         try:
-            # The spoofed User-Agent rides on the request, not the client, so this
-            # can share the process-wide pool with everything else.
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                     "AppleWebKit/537.36 (KHTML, like Gecko) "
-                                     "Chrome/120.0.0.0 Safari/537.36"}
-            # Read in chunks and dropped at the cap. A plain GET had buffered whatever the
-            # URL served before its size was ever tested.
+            # Read in chunks and dropped at the cap, and guarded: the owner typed this URL,
+            # so it may name a private address, redirect to one, or send a compressed body
+            # that decodes past the host's memory before any cap sees it.
             response = await get_capped(
                 get_shared_client(), avatar_url, defaultConfig.CONTENT_CLASSIFY_MAX_IMAGE_BYTES,
-                timeout=10.0, headers=headers)
+                timeout=10.0, guarded=True)
         except Exception as e:
             print(f"Classifier could not fetch the avatar for {eff_owner}/{eff_name} "
                   f"({type(e).__name__}); judging the text alone.")
@@ -635,7 +675,7 @@ class ContentRatingManager:
         """
         self._last_classify_flagged = False  # a raise before any answer flags nothing
         self._last_classify_blocked = None
-        surface = await asyncio.to_thread(self._moderated_surface, owner_id, profile_name)
+        surface, shown = await asyncio.to_thread(self._rated_view, owner_id, profile_name)
         surface_hash = self._surface_hash(surface)
         floor, floor_reason = await asyncio.to_thread(
             lambda: _rating_floor((self.cog.profile_manager._get_profile_config(owner_id, profile_name, False) or {})
@@ -647,7 +687,8 @@ class ContentRatingManager:
         # All of it. It was cut at 6,000 characters, so behind a full persona the
         # instructions, lorebook and fixed examples went unread -- and the hash covers them,
         # so an edit there was "re-checked" unseen too. The editors bound it (~200,000
-        # characters at every cap), well inside a classifier's context.
+        # characters at every cap, ~300,000 more with a full set of training examples),
+        # inside a classifier's context.
         parts = [f"<target_profile>\n{surface}\n</target_profile>"]
         parts.extend(await self._fetch_avatar_parts(owner_id, profile_name))
 
@@ -702,6 +743,7 @@ class ContentRatingManager:
             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "reason": reason,
             "source": "classifier",
+            "shown": shown,
         }
         if reason in REFUSAL_CONFIRMERS:
             # Refused whatever the head said: an ALLOWED beside this code is a model
@@ -960,10 +1002,14 @@ class ContentRatingManager:
             self.cog.profile_manager._save_profile_config(owner_id, profile_name, config, False)
             self._invalidate_content_rating(owner_id, profile_name)
         elif verdict in (CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED) or (
-                verdict == CONTENT_RATING_GENERAL and not (flagged or blocked)):
-            # A real verdict already stands; a later failure must not erase it. Bar a
-            # Allowed one re-checked after an edit that the model would not rate: the
-            # edited text is what its borrowers run, so it waits on review as Pending.
+                verdict == CONTENT_RATING_GENERAL and not (flagged or blocked) and (
+                    not rating.get("hash")
+                    or rating["hash"] == self._surface_hash(self._moderated_surface(owner_id, profile_name)))):
+            # A real verdict already stands; a later failure must not erase it. Bar an
+            # Allowed one about text since edited: the owner's own key is all that rates it,
+            # so a key removed or out of credit kept a shared profile on a verdict about other
+            # text for good. It waits as Pending, its borrowers keeping it, offered to no one
+            # and out of the Library -- as one the model would not rate, or the provider read.
             return
         else:
             config["content_rating"] = {
@@ -984,10 +1030,11 @@ class ContentRatingManager:
             }
             self.cog.profile_manager._save_profile_config(owner_id, profile_name, config, False)
             self._invalidate_content_rating(owner_id, profile_name)
-        if flagged or blocked:
+        if flagged or blocked or verdict == CONTENT_RATING_GENERAL:
             # Not the Pending that `_delist_unless_publishable` leaves listed: no verdict
             # is on its way.
             self.cog.library.unpublish_profile(owner_id, profile_name)
+        if flagged or blocked:
             self._set_refused_entry(owner_id, self.cog.profile_manager._get_pid_from_name(owner_id, profile_name),
                                     None if blocked else profile_name)
 
@@ -1021,7 +1068,7 @@ class ContentRatingManager:
             underlying = (config.get("content_rating") or {}).get("underlying")
             cleared = CONTENT_RATING_GENERAL if underlying == CONTENT_RATING_GENERAL else CONTENT_RATING_ADULT
 
-        surface = self._moderated_surface(owner_id, profile_name)
+        surface, shown = self._rated_view(owner_id, profile_name)
         self._set_refused_entry(owner_id, self.cog.profile_manager._get_pid_from_name(owner_id, profile_name), None)
         config["content_rating"] = {
             "verdict": cleared,
@@ -1030,6 +1077,7 @@ class ContentRatingManager:
             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "reason": f"Cleared by moderator {moderator_id}",
             "source": "owner_override",
+            "shown": shown,
         }
         self.cog.profile_manager._save_profile_config(owner_id, profile_name, config, False)
         self._invalidate_content_rating(owner_id, profile_name)
@@ -1045,13 +1093,15 @@ class ContentRatingManager:
         if (not ((config or {}).get("content_rating") or {}).get("flagged")
                 or verdict not in (CONTENT_RATING_GENERAL, CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED)):
             return False
+        surface, shown = self._rated_view(owner_id, profile_name)
         record = {
             "verdict": verdict,
-            "hash": self._surface_hash(self._moderated_surface(owner_id, profile_name)),
+            "hash": self._surface_hash(surface),
             "model": None,
             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "reason": f"Set by moderator {moderator_id}",
             "source": "owner_override",
+            "shown": shown,
         }
         if verdict == CONTENT_RATING_REFUSED:
             # No code: the operator refused it, and the dashboard says so.
@@ -1211,14 +1261,32 @@ class ContentRatingManager:
 
         The stored verdict is read without re-hashing (`_content_rating_state`), so an edit
         no prompt caught was shared, published or opened in Global Chat on a verdict about
-        other text. The deliberate distribution paths ask this instead. It hashes the
-        persona: never on the turn path. `wait` holds for the re-check a distributed
-        profile is given, for a caller that has already answered its interaction.
+        other text. The deliberate distribution paths ask this instead, a borrow or clone
+        being accepted included. It hashes the persona: never on the turn path. `wait` holds
+        for the re-check a distributed profile is given, for a caller that has already
+        answered its interaction.
+
+        Refused while the verdict is known to be about other text and its re-check has not
+        landed: the owner's post-edit prompt is open (Still Editing renews it with each
+        edit), or the re-check is still running. Sharing and publishing also need pictures
+        posted on Discord (`unkept_avatar`).
         """
+        eff_owner, eff_name = self.cog.profile_manager._resolve_effective_profile(owner_id, profile_name)
         outcome = await self.resolve_stale_rating(owner_id, profile_name)
         if outcome == "reclassify" and wait:
-            await self.await_classification(*self.cog.profile_manager._resolve_effective_profile(owner_id, profile_name))
-        return self.content_capability(owner_id, profile_name, capability)
+            await self.await_classification(eff_owner, eff_name)
+        allowed, reason = self.content_capability(owner_id, profile_name, capability)
+        if not allowed:
+            return allowed, reason
+        key = (int(eff_owner), eff_name)
+        if key in self.cog.rating_prompts_open or key in self.cog.pending_classifications:
+            return False, RATING_OUT_OF_DATE
+        if capability in ("share", "publish"):
+            unkept = self.unkept_avatar(
+                await asyncio.to_thread(self.cog.profile_manager._get_profile_config, eff_owner, eff_name, False) or {})
+            if unkept:
+                return False, unkept
+        return True, None
 
     async def rate_for_distribution(self, owner_id: int, profile_name: str,
                                     capability: str) -> Tuple[bool, Optional[str]]:

@@ -15,7 +15,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from ..utils.constants import (
-    USERS_DIR, defaultConfig, CONTENT_RATING_UNRATED, CONTENT_RATING_GENERAL, CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED, PERSONA_TEXT_INPUT_MAX_LENGTH)
+    USERS_DIR, defaultConfig, CONTENT_RATING_UNRATED, CONTENT_RATING_GENERAL, CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED, PERSONA_TEXT_INPUT_MAX_LENGTH,
+    LIBRARY_INTRO_MAX_CHARS)
 from ..utils.helpers import suppress_link_previews, clean_imported_text
 from ..utils import fixed_examples, lorebook
 from ..managers.storage_manager import IOManager, _get_compressor, _get_decompressor
@@ -55,6 +56,27 @@ def _clean_imported_prompts(value: Any) -> Any:
                 else fixed_examples.normalise(v) if k == "fixed_examples"
                 else _clean_imported_prompts(v) for k, v in value.items()}
     return value
+
+
+#: Config text a person writes, with its editor's cap. A display name is a webhook's username
+#: and the Library card's title, the intro the card's text, the error message is posted under
+#: the character's name: none of them reach `_clean_imported_prompts`.
+_IMPORTED_CONFIG_TEXT = {"custom_display_name": 32, "library_intro": LIBRARY_INTRO_MAX_CHARS,
+                         "error_response": PERSONA_TEXT_INPUT_MAX_LENGTH}
+
+
+def _clean_imported_config_text(config: Dict[str, Any]) -> None:
+    """`config`'s free text as its editors would take it, in place: cleaned and capped, and
+    dropped when empty or, for a display name, when the Appearance editor refuses it."""
+    for key, cap in _IMPORTED_CONFIG_TEXT.items():
+        if key not in config:
+            continue
+        text = clean_imported_text(config[key], cap).strip()
+        if not text or (key == "custom_display_name"
+                        and any(r in text.lower() for r in ("clyde", "@everyone", "@here"))):
+            config.pop(key)
+        else:
+            config[key] = text
 
 
 def _passphrase_fernet(passphrase: str, salt: bytes) -> Fernet:
@@ -222,6 +244,7 @@ class TransferService:
             if isinstance(p_data.get("config"), dict):
                 for key in _BORROW_POINTER_KEYS:
                     p_data["config"].pop(key, None)
+                _clean_imported_config_text(p_data["config"])
             if isinstance(p_data.get("prompts"), dict):
                 p_data["prompts"] = _clean_imported_prompts(p_data["prompts"])
         return data

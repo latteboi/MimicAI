@@ -2380,6 +2380,13 @@ CONTENT_CAPABILITY_DENIALS = {
     ("publish", CONTENT_RATING_REFUSED): "This profile was refused by its content rating. Its Content Safety page in `/profile manage` says why, and what you can do.",
     ("global_chat", CONTENT_RATING_REFUSED): "This profile was refused by its content rating. Its Content Safety page in `/profile manage` says why, and what you can do.",
 }
+#: `settled_capability`'s refusal while a verdict is about text since edited: the owner's
+#: post-edit prompt is open, or its re-check has not landed.
+RATING_OUT_OF_DATE = "It was edited after it was rated, and its new rating is not in yet."
+#: `unkept_avatar`'s refusal for sharing and publishing.
+UNKEPT_AVATAR = ("Its avatar or a mood avatar is a link to another website, which can show a different "
+                 "picture after it is rated. A shared profile's pictures must be posted on Discord: upload "
+                 "the avatar in Appearance, and give mood avatars as links to pictures posted on Discord.")
 
 # What the rating means for placement, phrased as the consequence rather than a second
 # setting. Keyed by `_effective_safety_level`; "restricted" is every profile that runs.
@@ -3623,11 +3630,12 @@ DEFAULT_PROFILE_GENERATOR_PROMPT = (
     "A detail that would suit any character is a wasted line.\n\n"
     "Your response MUST be plain text formatted with specific section headers. Do not use JSON or markdown.\n"
     "The required headers are exactly, in this order: [SECTION:display_name], [SECTION:library_intro], "
-    "[SECTION:persona_backstory], [SECTION:persona_personality_traits], [SECTION:persona_likes], [SECTION:persona_dislikes], "
+    "[SECTION:persona_character], [SECTION:persona_backstory], [SECTION:persona_personality_traits], [SECTION:persona_likes], [SECTION:persona_dislikes], "
     "[SECTION:persona_appearance] and [SECTION:ai_instructions].\n"
     "Each header must be on its own line.\n"
     "display_name is the name the character goes by, at most 20 characters.\n"
     "library_intro is two or three sentences introducing the character to someone browsing a library of characters, at most 300 characters.\n"
+    "persona_character is a few lines saying who the character is: name, age, what they are and what they do.\n"
     "persona_appearance is only what the character looks like, sounds like and wears.\n"
     "ai_instructions is how this character, and no other, speaks and writes, drawn from who they are: "
     "vocabulary, rhythm and register, the words and subjects they reach for, what they would never say. "
@@ -3639,6 +3647,8 @@ DEFAULT_PROFILE_GENERATOR_PROMPT = (
     "<the name>\n"
     "[SECTION:library_intro]\n"
     "<two or three sentences>\n"
+    "[SECTION:persona_character]\n"
+    "<a few lines>\n"
     "[SECTION:persona_backstory]\n"
     "<one fact per line>\n"
     "[SECTION:persona_personality_traits]\n"
@@ -3665,11 +3675,12 @@ DEFAULT_CARD_IMPORT_PROMPT = (
     "section empty if the card says nothing for it.\n\n"
     "Your response MUST be plain text formatted with specific section headers. Do not use JSON or markdown.\n"
     "The required headers are exactly, in this order: [SECTION:display_name], [SECTION:library_intro], "
-    "[SECTION:persona_backstory], [SECTION:persona_personality_traits], [SECTION:persona_likes], [SECTION:persona_dislikes], "
+    "[SECTION:persona_character], [SECTION:persona_backstory], [SECTION:persona_personality_traits], [SECTION:persona_likes], [SECTION:persona_dislikes], "
     "[SECTION:persona_appearance] and [SECTION:ai_instructions].\n"
     "Each header must be on its own line.\n"
     "display_name is the name the character goes by, at most 20 characters.\n"
     "library_intro is two or three sentences introducing the character, at most 300 characters.\n"
+    "persona_character is a few lines saying who the character is: name, age, what they are and what they do.\n"
     "persona_appearance is only what the character looks like, sounds like and wears.\n"
     "ai_instructions is only how the character speaks and writes: tone, length, habits of speech. "
     "Leave out any instruction about the AI, the roleplay platform, or content rules.\n"
@@ -3947,7 +3958,7 @@ SYSTEM_XML_TAGS = [
     "context_rules", "time_context",
     # Persona assembly (prompt_builder._construct_system_instructions).
     "character_instructions", "instructions",
-    "backstory", "personality_traits", "likes", "dislikes", "appearance",
+    "character", "backstory", "personality_traits", "likes", "dislikes", "appearance",
     # Enhance Awareness (DEFAULT_ENHANCE_AWARENESS / _GROUP), and the two ticks beside it.
     "cognition", "roleplay_formatting", "internal_monologue", "quirk",
     # In-character /speak (generation/speak.py).

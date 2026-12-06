@@ -40,6 +40,23 @@ def _carried_hold(rating: Dict[str, Any]) -> Dict[str, str]:
     return {"provider_blocked": rating["provider_blocked"]} if rating.get("provider_blocked") else {}
 
 
+#: Config a profile picks up by being used, not written: its live mood. A copy starts at rest.
+_LIVED_CONFIG_KEYS = ("neuro_state", "neuro_updated_at")
+
+
+def _fresh_copy(source: Dict[str, Any], name: str) -> Dict[str, Any]:
+    """A new profile shard from `source`: everything its owner wrote, nothing it lived.
+
+    Every copy -- Duplicate, a clone, Copy to System -- is built here. Memories, bonds and
+    voice samples sit beside the source's shard and are never copied, so a copy is a
+    stranger to everyone its source knew. The content_rating crosses as written: the
+    text is the same, and a copy must not launder a verdict (`copy_refusal`, once the copy
+    is saved and named, keeps a refusal from reading as edited)."""
+    config = {k: v for k, v in (source.get("config") or {}).items() if k not in _LIVED_CONFIG_KEYS}
+    config["created_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return {"name": name, "config": config, "prompts": dict(source.get("prompts") or {}), "child_bot": None}
+
+
 def _held_for_rating() -> Dict[str, Any]:
     """A profile that arrived marked 18+, held as a content_rating until the classifier rates
     it: it runs nowhere meanwhile (`content_rating_manager._held`), and the verdict replaces
@@ -618,15 +635,7 @@ class ProfileManager:
             return False, "Source profile data not found."
 
         new_pid = self._mint_pid(user_id, "A")
-        new_data = {
-            "name": target_name,
-            "config": source_data.get("config", {}).copy(),
-            "prompts": source_data.get("prompts", {}).copy(),
-            "child_bot": None
-        }
-        new_data["config"]["created_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-        self._save_profile_by_pid(user_id, new_pid, new_data)
+        self._save_profile_by_pid(user_id, new_pid, _fresh_copy(source_data, target_name))
 
         if not isinstance(user_index.get("personal"), dict):
             legacy_personal = user_index.get("personal", [])
@@ -638,8 +647,9 @@ class ProfileManager:
         user_index["personal"][target_name] = new_pid
         self._save_user_index(user_id, user_index)
 
-        self.cog.memory_manager._copy_ltm_shard(str(user_id), source_name, target_name)
         self.cog.memory_manager._copy_training_shard(str(user_id), source_name, target_name)
+        # Last: the rated text includes the training examples just copied.
+        self.cog.content_rating.copy_refusal(user_id, source_name, target_name)
         return True, f"Duplicated to '{target_name}'."
 
     #: The keys of index.json a rebuild reconstructs from the profiles directory.
@@ -1452,7 +1462,8 @@ class ProfileManager:
             if not self._may_edit_prompts(user_id, profile_name): return None
 
             prompts = self._get_profile_prompts(user_id, profile_name) or {}
-            prompts["persona"] = persona_data
+            # Merged: Persona and Appearance each write only the sections they show.
+            prompts["persona"] = {**(prompts.get("persona") or {}), **persona_data}
             self._save_profile_prompts(user_id, profile_name, prompts)
 
             return self.cog.session_manager._get_active_user_profile_name_for_channel(user_id, channel_id_context) == profile_name

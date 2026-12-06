@@ -13,7 +13,7 @@ from ..utils.constants import (
     USERS_DIR, defaultConfig, CONTENT_RATING_ADULT, CONTENT_RATING_CAPABILITIES, MODEL_PROVIDERS, PROVIDER_CHOICES, NOT_REGISTERED)
 from .storage_manager import IOManager
 from ..gui.base_components import dismissible, text_embed
-from .profile_manager import _UNKNOWN_SOURCE_PID, _UNSHIPPED_MODEL_KEYS
+from .profile_manager import _UNKNOWN_SOURCE_PID, _UNSHIPPED_MODEL_KEYS, _fresh_copy
 
 
 
@@ -385,6 +385,16 @@ class SharingManager:
                 embed=text_embed(f"❌ **'{refused_name}' cannot be borrowed.** {reason}"), ephemeral=True)
             return False
         current_name, owner_profile_data, index, current_borrowed = prep
+        # Settled, as the offer was: the stored verdict may be about text edited since it
+        # was made, with its re-check still to land.
+        allowed, reason = await self.cog.content_rating.settled_capability(
+            sharer_id, current_name, "publish" if is_public_borrow else "share", wait=True)
+        if not allowed:
+            if is_public_borrow:
+                await asyncio.to_thread(self.cog.library._delist_unless_publishable, sharer_id, current_name)
+            await interaction.followup.send(
+                embed=text_embed(f"❌ **'{current_name}' cannot be borrowed right now.** {reason}"), ephemeral=True)
+            return False
 
         limit = defaultConfig.LIMIT_BORROWED
         if current_borrowed >= limit:
@@ -528,23 +538,23 @@ class SharingManager:
                    for s in self._pending_shares(recipient_id)):
             return False, "That clone is no longer waiting for you."
 
+        # A clone hands another user the whole persona, so it is sharing, and is gated as
+        # sharing is -- again here, settled, because the offer can outlive the rating and an
+        # edit can wait on its re-check.
+        source_name = await asyncio.to_thread(self.cog.profile_manager._get_name_from_pid, owner_id, source_pid)
+        if not source_name:
+            return False, "Source profile data no longer exists."
+        allowed, reason = await self.cog.content_rating.settled_capability(owner_id, source_name, "share", wait=True)
+        if not allowed:
+            return False, f"❌ **This profile cannot be cloned.** {reason}"
+
         def _sync_clone():
-            owner_id_str = str(owner_id)
             recip_id_str = str(recipient_id)
 
-            src_dir = os.path.join(self.cog.USERS_DIR, owner_id_str, "profiles", source_pid)
+            src_dir = os.path.join(self.cog.USERS_DIR, str(owner_id), "profiles", source_pid)
 
             if not os.path.exists(src_dir):
                 return False, "Source profile data no longer exists."
-
-            # A clone hands another user the whole persona, so it is sharing, and is
-            # gated as sharing is -- again here because the offer can outlive the rating.
-            source_name = self.cog.profile_manager._get_name_from_pid(owner_id, source_pid)
-            if not source_name:
-                return False, "Source profile data no longer exists."
-            allowed, reason = self.cog.content_rating.content_capability(owner_id, source_name, "share")
-            if not allowed:
-                return False, f"❌ **This profile cannot be cloned.** {reason}"
 
             index = self.cog.profile_manager._get_user_index(recipient_id)
             if len(index.get("personal", [])) >= defaultConfig.LIMIT_PROFILES:
@@ -558,19 +568,13 @@ class SharingManager:
 
             try:
                 src_data = self.cog.profile_manager._get_profile_by_pid(owner_id, source_pid) or {}
-                config_data = src_data.get("config", {}).copy()
-                config_data["created_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-                new_data = {
-                    "name": desired_name,
-                    "config": config_data,
-                    "prompts": src_data.get("prompts", {}).copy(),
-                    "child_bot": None
-                }
+                new_data = _fresh_copy(src_data, desired_name)
+                # Not the author's error message, as a borrow takes none: no rating reads it.
+                new_data["config"].pop("error_response", None)
                 self.cog.profile_manager._save_profile_by_pid(recipient_id, new_pid, new_data)
 
                 self.cog.user_appearances.setdefault(recip_id_str, {})[desired_name] = \
-                    self.cog.profile_manager._appearance_entry(config_data)
+                    self.cog.profile_manager._appearance_entry(new_data["config"])
 
                 if not isinstance(index.get("personal"), dict):
                     legacy_personal = index.get("personal", [])
@@ -634,31 +638,18 @@ class SharingManager:
             try:
                 os.makedirs(target_dir, exist_ok=True)
                 src_data = self.cog.profile_manager._get_profile_by_pid(owner_id, source_pid) or {}
-                config_data = src_data.get("config", {}).copy()
-                config_data["created_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-
-                target_data = {
-                    "name": target_name,
-                    "config": config_data,
-                    "prompts": src_data.get("prompts", {}).copy(),
-                    "child_bot": None
-                }
-                self.cog.profile_manager._save_profile_by_pid(owner_id, target_pid, target_data)
+                self.cog.profile_manager._save_profile_by_pid(owner_id, target_pid, _fresh_copy(src_data, target_name))
 
                 src_file = os.path.join(source_dir, "training.json.gz")
                 if os.path.exists(src_file):
                     shutil.copy2(src_file, os.path.join(target_dir, "training.json.gz"))
-                if os.path.isdir(os.path.join(source_dir, "ltm")):
-                    shutil.copytree(os.path.join(source_dir, "ltm"), os.path.join(target_dir, "ltm"),
-                                    dirs_exist_ok=True)
-                    self.cog.memory_manager._index_ltm_copy(os.path.join(source_dir, "ltm"),
-                                                            os.path.join(target_dir, "ltm"))
 
                 if target_category not in owner_index or not isinstance(owner_index[target_category], dict):
                     owner_index[target_category] = {}
 
                 owner_index[target_category][target_name] = target_pid
                 self.cog.profile_manager._save_user_index(owner_id, owner_index)
+                self.cog.content_rating.copy_refusal(owner_id, source_name, target_name)
 
                 return True, f"Successfully copied '{source_name}' to {target_category.title()} Profile '{target_name}'."
             except Exception as e:

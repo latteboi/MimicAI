@@ -2,9 +2,10 @@ import time
 import uuid
 import asyncio
 import discord
+from discord import ui
 import traceback
 import datetime
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Awaitable, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from ...utils.constants import (
     defaultConfig, STM_LIMIT_MAX, PLACEHOLDER_EMOJI,
@@ -12,17 +13,21 @@ from ...utils.constants import (
 )
 from ...utils.constants import SAFETY_SETTINGS
 from ...utils.helpers import (
-    _format_citation_subtext, _format_history_entry, _get_user_hash, default_profile_avatar_url, resolve_grounding_mode, resolve_url_mode,
+    _format_citation_subtext, _format_history_entry, _get_user_hash, default_profile_avatar_url, resolve_grounding_mode,
     suppress_link_previews, turn_posted_at,
 )
 from . import tool_loop
 from .reply import _merge_sources, reply_gen_config
-from ...gui.base_components import text_embed
+from .triggers import animated_parts, labelled
+from ...gui.base_components import V2_TEXT_LIMIT, text_embed
 from ...managers.session_state import GlobalChatSession
+from ...utils import signatures
 
-#: Speakers named on the card before the rest collapse into "+n". Four fits the footer
-#: and the field title at any sensible display-name length.
+#: Speakers named on the card before the rest collapse into "+n". Four fits the status
+#: line and the heading at any sensible display-name length.
 MAX_NAMED_SPEAKERS = 4
+#: Discord's cap on an embed's description.
+EMBED_DESCRIPTION_MAX = 4096
 
 
 def _name_list(names: List[str], limit: int = MAX_NAMED_SPEAKERS) -> str:
@@ -60,21 +65,55 @@ def _incoming_from_log(log: List[Dict]) -> List[Dict]:
     return incoming
 
 
-def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
-                            session_data: Optional[GlobalChatSession], *,
-                            description: Optional[str] = None,
-                            incoming: Optional[List[Dict]] = None,
-                            footer: Optional[str] = None,
-                            colour: Optional[discord.Colour] = None,
-                            replied_at: Optional[datetime.datetime] = None) -> discord.Embed:
-    """The Global Chat card, drawn one way wherever it is drawn.
+def with_sources(body: str, sources: Optional[str], limit: int = EMBED_DESCRIPTION_MAX) -> str:
+    """A reply and the sources under it, fitted to `limit` characters: the reply is cut to
+    make room, since the sources are what a reader checks it against. Appended to the reply
+    before the cut, they were the first thing lost. The whole reply stays in the log."""
+    tail = f"\n\n{sources}" if sources else ""
+    room = max(limit - len(tail), limit // 2)
+    if len(body) > room:
+        body = body[:room - 1] + "…"
+    return (body + tail)[:limit]
+
+
+def speaker_line(turn: Dict, timezone: str) -> str:
+    """A user turn as the character reads it: who said it and when, on the character's
+    clock, then what they said. Every round's turns, not only this one's: sent bare, a
+    group's earlier rounds read as one voice."""
+    return _format_history_entry(turn.get("display_name") or "Someone", turn.get("timestamp") or "",
+                                 turn.get("content") or "", timezone,
+                                 entity_id=_get_user_hash(turn.get("user_id") or 0))
+
+
+class CardWords(NamedTuple):
+    """What a Global Chat card says, before it is drawn as the card or as an embed."""
+    name: str
+    avatar: str
+    body: str
+    sources: Optional[str]
+    colour: discord.Colour
+    replied_at: Optional[datetime.datetime]
+    heading: str        # over `lines`: "In reply to ..."
+    lines: str          # the turns the reply answers, one a line; empty when none
+    status: str
+
+
+def _card_words(cog, host_user_id: int, profile_name: str,
+                session_data: Optional[GlobalChatSession], *,
+                description: Optional[str] = None,
+                incoming: Optional[List[Dict]] = None,
+                footer: Optional[str] = None,
+                colour: Optional[discord.Colour] = None,
+                replied_at: Optional[datetime.datetime] = None,
+                sources: Optional[str] = None) -> CardWords:
+    """The Global Chat card, worded one way wherever it is drawn.
 
     The view and the generator had each grown their own version and they disagreed: one
     drew grey with a `You: ...` footer under the *host's* avatar, the other blue with
     every speaker's line run together on a single line under the avatar of whoever
     pressed Play. With more than one person in the session both were simply false --
     "You" named whoever happened to be reading, and neither avatar belonged to a
-    speaker. So speakers are named in a field, and the footer carries the state the
+    speaker. So speakers are named apart, and the status line carries the state the
     other people in a channel could not see at all: who may reply, and who is waiting.
 
     `description` and `incoming` override what the log says, for the placeholder and for
@@ -82,9 +121,11 @@ def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
     status line, which means nothing on a history browser looking at an old round.
 
     The card is edited in place round after round, so its message's own time says when it
-    was opened, nothing more. The reply's time is the embed's timestamp, drawn in the footer
-    in each reader's zone -- `replied_at`, or the log's when `description` is not overridden --
-    and each incoming line carries its own.
+    was opened, nothing more. The reply's time is `replied_at`, or the log's when
+    `description` is not overridden, and each incoming line carries its own.
+
+    `sources` are the reply's citation lines, drawn under it (`with_sources`); read off the
+    log's reply when `description` is not overridden.
     """
     session_data = session_data or GlobalChatSession()
     log = session_data.unified_log
@@ -100,24 +141,20 @@ def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
     if not has_reply:
         body = "Nothing said here yet. Press **Reply** to start."
 
-    if replied_at is None and description is None and last_model:
-        replied_at = turn_posted_at(last_model)
-    embed = discord.Embed(
-        description=body[:4096],
-        colour=colour or (discord.Colour.blue() if has_reply else discord.Colour.dark_grey()),
-        timestamp=replied_at,
-    )
-    embed.set_author(name=display_name[:256], icon_url=avatar_url)
+    if description is None and last_model:
+        replied_at = replied_at or turn_posted_at(last_model)
+        sources = sources or last_model.get("sources")
 
     if incoming is None:
         incoming = _incoming_from_log(log)
 
+    heading = lines = ""
     if incoming:
         # Budgeted per line, not truncated as a whole: one long message from the first
-        # speaker would otherwise push everyone else's out of the field entirely. The name
-        # and time come out of the line's budget, so the field's cap never cuts a `<t:>`.
+        # speaker would otherwise push everyone else's out entirely. The name and time come
+        # out of the line's budget, so the cap never cuts a `<t:>`.
         per_line = max(60, 1000 // len(incoming))
-        lines = []
+        shown = []
         for turn in incoming[:MAX_NAMED_SPEAKERS * 2]:
             sent_at = turn_posted_at(turn)
             prefix = f"**{(turn.get('display_name') or 'Someone')[:32]}** " + (
@@ -126,31 +163,64 @@ def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
             text = " ".join((turn.get("content") or "").split()) or "—"
             if len(text) > budget:
                 text = text[:budget - 1] + "…"
-            lines.append(prefix + text)
-        title = ("In reply to" if len(incoming) == 1
-                 else f"In reply to {_name_list([t.get('display_name') for t in incoming])}")
-        embed.add_field(name=title[:256], value="\n".join(lines)[:1024], inline=False)
+            shown.append(prefix + text)
+        heading = ("In reply to" if len(incoming) == 1
+                   else f"In reply to {_name_list([t.get('display_name') for t in incoming])}")[:256]
+        lines = "\n".join(shown)[:1024]
 
-    if footer is not None:
-        embed.set_footer(text=footer[:2048])
-        return embed
+    if footer is None:
+        status = ["🔒 Only the host can reply" if session_data.is_locked else "🔓 Anyone here can reply"]
+        if queue := session_data.pending_queue:
+            status.append("waiting on " + _name_list([q.get("display_name") for q in queue.values()]))
+        # Only while a round waits for them: that wait is what redraws the count as boxes close.
+        if session_data.settle_task and (writing := len(session_data.writing())):
+            status.append(f"{writing} still writing")
+        footer = " · ".join(status)
 
-    queue = session_data.pending_queue
-    locked = session_data.is_locked
-    status = ["🔒 Only the host can reply" if locked else "🔓 Anyone here can reply"]
-    if queue:
-        status.append("waiting on " + _name_list(
-            [q.get("display_name") for q in queue.values()]))
-    embed.set_footer(text=" · ".join(status)[:2048])
+    return CardWords(display_name[:256], avatar_url, body, sources,
+                     colour or (discord.Colour.blue() if has_reply else discord.Colour.dark_grey()),
+                     replied_at, heading, lines, footer[:1024])
+
+
+def build_global_chat_embed(cog, host_user_id: int, profile_name: str,
+                            session_data: Optional[GlobalChatSession], **drawing) -> discord.Embed:
+    """The card's words as an embed, for the history browser, which is an ephemeral reply.
+    `drawing` as `_card_words` takes it."""
+    words = _card_words(cog, host_user_id, profile_name, session_data, **drawing)
+    embed = discord.Embed(description=with_sources(words.body, words.sources),
+                          colour=words.colour, timestamp=words.replied_at)
+    embed.set_author(name=words.name, icon_url=words.avatar)
+    if words.lines:
+        embed.add_field(name=words.heading, value=words.lines, inline=False)
+    embed.set_footer(text=words.status)
     return embed
+
+
+def build_global_chat_card(cog, host_user_id: int, profile_name: str,
+                           session_data: Optional[GlobalChatSession], token: str = "",
+                           **drawing) -> ui.Container:
+    """The card itself, in Components V2: the profile and the turns it answers beside its
+    avatar, the reply under them, then the status line. The caller adds the buttons.
+
+    `token` is the card's signature, and ends the status line: a V2 message has no
+    `content`, where every other signature lives (MESSAGE_SIGNATURES.md). The line is
+    stripped of any other, so only ours ends it. The reply is cut to what the 4,000
+    characters a V2 message holds leave it. `drawing` as `_card_words` takes it."""
+    words = _card_words(cog, host_user_id, profile_name, session_data, **drawing)
+    head = f"### {words.name}" + (f"\n-# {words.heading}\n{words.lines}" if words.lines else "")
+    when = f" · {discord.utils.format_dt(words.replied_at, 'R')}" if words.replied_at else ""
+    status = signatures.attach(f"-# {words.status}{when}", token)
+    body = with_sources(words.body, words.sources, V2_TEXT_LIMIT - len(head) - len(status))
+    return ui.Container(ui.Section(head, accessory=ui.Thumbnail(words.avatar)),
+                        ui.TextDisplay(body), ui.TextDisplay(status), accent_colour=words.colour)
 
 
 class GlobalChatMixin:
     """The `/profile global_chat` session (its own model-caching and history path,
     separate from the multi-profile worker).
 
-    Not a DM and not a channel of messages: the conversation is one embed, posted
-    wherever the command was run and edited in place by GlobalChatPlayView. History
+    Not a DM and not a channel of messages: the conversation is one card, posted
+    wherever the command was run and edited in place by GlobalChatCard. History
     is keyed on (host, profile) rather than on a channel, which is what makes it
     "global" -- the same conversation continues in any server, or in a DM.
     """
@@ -179,10 +249,39 @@ class GlobalChatMixin:
                      "The host of this session needs to submit a personal API key using `/settings` to use this feature.")
         return user_api_key, or_key, block
 
+    async def _global_chat_turns(self, turns: List[Dict]) -> List[Dict]:
+        """Each turn as it is logged: `content` with its text files read in and a tag per
+        file, and `media`, the parts the character is shown. A queued turn is made from what
+        was typed and attached (`_compose_user_turn`, a session message's builder); a logged
+        one, sent again by Regenerate, is made already."""
+        made = []
+        for turn in turns:
+            if "attachments" not in turn:
+                made.append(turn)
+                continue
+            composed = await self._compose_user_turn(turn["content"], turn["attachments"])
+            entry = {k: turn[k] for k in ("user_id", "display_name", "timestamp")}
+            entry["content"] = composed.content
+            if composed.media_parts:
+                entry["media"] = composed.media_parts
+            made.append(entry)
+        return made
+
     async def _execute_global_chat(self, interaction: discord.Interaction, host_user_id: int, profile_name: str,
-                                   queued_turns: List[Dict], on_landed: Callable[[], None]):
+                                   queued_turns: List[Dict], on_landed: Callable[[], None],
+                                   draw: Callable[..., Awaitable], replacing: Optional[Dict] = None):
         """`on_landed` is called the moment the reply is in hand, before anything is logged: the
-        card's Cancel is refused from then on, and a round that never calls it is put back."""
+        card's Cancel is refused from then on, and a round that never calls it is put back.
+
+        `draw(**drawing)` draws the card with `drawing` over what the log says, as
+        `build_global_chat_card` takes it, and `draw()` as the log says. The card is a V2
+        message, so every edit sends it whole, buttons too: the card draws, not the round
+        (`GlobalChatCard._round`).
+
+        `queued_turns` are the card's queue: what each person typed, and the files they
+        attached. With `replacing`, the log's last reply, they are the logged turns it
+        answered, sent again (Regenerate): the round is left out of the history, and only
+        its reply is swapped once the new one lands."""
         t1_start_mono = time.monotonic()
         t1_start_utc = datetime.datetime.now(datetime.timezone.utc)
 
@@ -241,56 +340,50 @@ class GlobalChatMixin:
 
             self.cog.session_manager._mark_session_accessed(model_cache_key)
 
-            # Derived from unified_log on every turn. This used to be written onto a
-            # GoogleGenAIChatSession held on session_data, which was then overwritten from
-            # the same log a few lines below — the object never carried state between turns.
-            rebuilt_history = []
-            for t in session_data.unified_log:
-                t_role = t.get('role')
-                parts = [t.get('content')]
-
-                if t_role == 'user':
-                    if t.get('url_context') and resolve_url_mode(profile_data) != 'off':
-                        parts.append(f"\n<document_context>\n{t.get('url_context')}\n</document_context>")
-                    if t.get('grounding_context') and resolve_grounding_mode(profile_data) != 'off':
-                        parts.append(f"\n{t.get('grounding_context')}")
-
-                content_obj = {'role': t_role, 'parts': parts}
-                rebuilt_history.append(content_obj)
-
-            if len(rebuilt_history) > STM_LIMIT_MAX * 2:
-                rebuilt_history = rebuilt_history[-(STM_LIMIT_MAX * 2):]
             session_data.unified_log = session_data.unified_log[-(STM_LIMIT_MAX * 2):]
+            user_tz = profile_data.get("timezone", "UTC")
+            # Derived from unified_log on every turn, leaving out a round being regenerated:
+            # it is sent again as this one.
+            skip = {t.get("turn_id") for t in (*queued_turns, replacing or {}) if t.get("turn_id")}
+            rebuilt_history = [
+                {'role': t.get('role'),
+                 'parts': [speaker_line(t, user_tz) if t.get('role') == 'user' else t.get('content')]}
+                for t in session_data.unified_log if t.get("turn_id") not in skip]
 
             combined_prompt_text = "\n\n".join([f"{t['display_name']}: {t['content']}" for t in queued_turns])
 
             contents_for_api_call =[]
 
-            user_tz = profile_data.get("timezone", "UTC")
             final_user_parts = []
             turn_warnings =[]
 
             custom_emoji = profile_data.get("placeholder_emoji") or PLACEHOLDER_EMOJI
 
-            # --- EDIT ORIGINAL RESPONSE ---
             # `incoming` is passed explicitly: this round's turns are only appended to
             # unified_log once the reply lands, so the card would otherwise show the
             # previous round's speakers while answering this one.
             #
             # Before link reading and the web search, not after: the search names itself
-            # on this placeholder when it runs long. GlobalChatPlayView rebuilds the card
+            # on this placeholder when it runs long. GlobalChatCard.play redraws the card
             # once this returns, so a failure in either still leaves a working card.
-            placeholder_embed = build_global_chat_embed(
-                self.cog, host_user_id, profile_name, session_data,
-                description=self._placeholder(custom_emoji), incoming=queued_turns,
-                colour=discord.Colour.dark_grey())
+            placeholder = {"incoming": queued_turns, "colour": discord.Colour.dark_grey()}
+            await draw(description=self._placeholder(custom_emoji), **placeholder)
 
-            # The view is left alone: it is the card's Cancel.
-            await interaction.edit_original_response(embed=placeholder_embed)
-            placeholder_msg = await interaction.original_response()
-            # What the steps before the reply tick on.
-            card_status = {"custom_emoji": custom_emoji, "placeholder_msg": placeholder_msg,
-                           "message_type": "embed", "started": t1_start_mono}
+            async def draw_status(text):
+                await draw(description=text, **placeholder)
+
+            # What the steps before the reply tick on: the heartbeat writes through `draw`.
+            card_status = {"custom_emoji": custom_emoji, "draw": draw_status,
+                           "message_type": "card", "started": t1_start_mono}
+
+            # Each turn as a session's message is made: its text files read in, and a tag
+            # for each file the character is shown. A logged turn being regenerated is
+            # made already, and carries the media its round sent.
+            user_turns = await self._await_with_status(
+                self._global_chat_turns(queued_turns), STATUS_READING, interaction.channel, None, card_status)
+            round_media, media_note = self._round_media(
+                [(None, None, t.get("media") or ()) for t in user_turns], emojis=False)
+            round_media = await animated_parts(round_media)
 
             url_mode = profile_data.get('url_mode', 'off')
             if 'url_mode' not in profile_data:
@@ -332,10 +425,10 @@ class GlobalChatMixin:
                         final_user_parts.append(g_ctx)
                         global_rag_sources.extend(g_srcs)
 
-            for turn in queued_turns:
-                user_hash = _get_user_hash(turn["user_id"])
-                user_line = _format_history_entry(turn["display_name"], turn["timestamp"], turn["content"], user_tz, entity_id=user_hash)
-                final_user_parts.append(user_line)
+            final_user_parts.extend(speaker_line(t, user_tz) for t in user_turns)
+            if media_note:
+                final_user_parts.append(media_note)
+            final_user_parts.extend(labelled(round_media))
             if turn_context:
                 final_user_parts.append(turn_context)
 
@@ -361,8 +454,7 @@ class GlobalChatMixin:
                 safety_settings=SAFETY_SETTINGS,
                 policy={"policy_guild_id": interaction.guild_id, "conversation": True})
             chat_participant_names = [app_name] + [t['display_name'] for t in queued_turns]
-            state_container = {"custom_emoji": custom_emoji, "placeholder_msg": placeholder_msg,
-                               "message_type": "embed", "started": t1_start_mono}
+            state_container = dict(card_status)
 
             # The session reply's own path -- primary, fallback race, the warnings -- on
             # the host's key. It used to be a copy of it with the fallback retried by hand,
@@ -376,7 +468,7 @@ class GlobalChatMixin:
                     system_instruction=system_instruction, primary_model=primary_model,
                     fallback_model_name=fallback_model_name, history=contents_for_api_call,
                     gen_config=reply_gen_config(profile_data, temp, top_p, top_k),
-                    msg_a_id=placeholder_msg.id, app_name=app_name, app_avatar=app_avatar,
+                    msg_a_id=None, app_name=app_name, app_avatar=app_avatar,
                     state_container=state_container, participant_names=chat_participant_names,
                     log_context="global_chat", functions=functions, conversation=True,
                     function_context=fn_ctx)
@@ -391,9 +483,7 @@ class GlobalChatMixin:
             turn_warnings.extend(reply.warnings)
 
             if reply.blocked:
-                err_embed = placeholder_msg.embeds[0]
-                err_embed.description = reply.text
-                await placeholder_msg.edit(embed=err_embed)
+                await draw(description=reply.text, **placeholder)
 
                 if state_container.get('sending_task'):
                     state_container['sending_task'].cancel()
@@ -405,46 +495,43 @@ class GlobalChatMixin:
 
             on_landed()
 
-            response_text = reply.text
-            sources_text_list = _format_citation_subtext(_merge_sources(global_rag_sources, reply.sources))
-            if sources_text_list:
-                response_text += "\n\n" + "\n".join(sources_text_list)
+            # Kept apart from the reply: the card fits the reply around them, and the
+            # character is not handed its own footnotes back in every later round.
+            sources_text = "\n".join(_format_citation_subtext(_merge_sources(global_rag_sources, reply.sources)))
 
             if len(session_data.unified_log) > STM_LIMIT_MAX * 2:
                 session_data.unified_log = session_data.unified_log[-(STM_LIMIT_MAX * 2):]
 
             # --- Turn Logging ---
-            for turn in queued_turns:
-                user_turn_id = str(uuid.uuid4())
-                session_data.unified_log.append({
-                    "turn_id": user_turn_id, "role": "user", "content": turn["content"], "timestamp": turn["timestamp"], "user_id": turn["user_id"], "display_name": turn["display_name"]
-                })
+            if replacing:
+                # The round's own turns are logged already: only its reply is swapped.
+                session_data.unified_log = [t for t in session_data.unified_log
+                                            if t.get("turn_id") != replacing.get("turn_id")]
+            else:
+                for turn in user_turns:
+                    session_data.unified_log.append({"turn_id": str(uuid.uuid4()), "role": "user", **turn})
 
             model_turn_id = str(uuid.uuid4())
             timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
             model_log = {
-                "turn_id": model_turn_id, "role": "model", "content": response_text, "timestamp": timestamp
+                "turn_id": model_turn_id, "role": "model", "content": reply.text, "timestamp": timestamp
             }
-            
-            session_data.unified_log.append(model_log)
+            if sources_text:
+                model_log["sources"] = sources_text
 
-            text_for_embed = response_text
+            session_data.unified_log.append(model_log)
 
             await self._safe_delete_placeholder(interaction.channel, state_container.get('msg_b_id'))
             state_container['msg_b_id'] = None
 
             await self._update_sending_placeholder(interaction.channel, 'webhook', None, state_container, t1_start_mono)
 
-            # Same builder the view uses, so the refresh that follows in play_callback
-            # redraws an identical card instead of flipping colour and footer.
-            embed = build_global_chat_embed(
-                self.cog, host_user_id, profile_name, session_data,
-                description=text_for_embed, incoming=queued_turns, replied_at=turn_posted_at(model_log))
-
             if state_container.get('sending_task'):
                 state_container['sending_task'].cancel()
 
-            await placeholder_msg.edit(embed=embed)
+            # As the log now says, so the redraw that follows in GlobalChatCard.play draws
+            # the same card instead of flipping colour and status.
+            await draw()
             await self._dispatch_warnings(interaction.channel, 'webhook', None, turn_warnings, host_user_id, profile_name)
 
             t2_end_mono = time.monotonic()

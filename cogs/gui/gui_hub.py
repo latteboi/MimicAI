@@ -8,6 +8,7 @@ from collections import Counter
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from ..utils.helpers import default_profile_avatar_url
+from ..utils.discord_cdn import is_discord_attachment
 from .base_components import (BlockedGuard, TimeoutCleanupMixin,
                               add_button, add_select, build_confirm_view,
                               build_pagination_controls, build_tab_nav_bar, bulk_select_options,
@@ -203,6 +204,26 @@ class HubStatsView(HubBaseView):
 LIBRARY_SORTS = {"borrowed": "Most Borrowed", "new": "Newest", "updated": "Recently Updated"}
 
 
+def _spread(entries: List[dict], per_page: int) -> List[dict]:
+    """`entries` in their order, save that a page shows each creator once while others are
+    waiting: seven listed in one evening take a place on each of seven pages, not the first
+    two whole. Out of other creators, a page fills with what is left, in order."""
+    pages: List[List[dict]] = []
+    after: Dict[int, int] = {}   # creator -> the first page without one of theirs
+    room = 0                     # every page before this one is full
+    for e in entries:
+        p = max(room, after.get(e['owner_id'], 0))
+        while p < len(pages) and len(pages[p]) == per_page:
+            p += 1
+        if p == len(pages):
+            pages.append([])
+        pages[p].append(e)
+        after[e['owner_id']] = p + 1
+        while room < len(pages) and len(pages[room]) == per_page:
+            room += 1
+    return [e for page in pages for e in page]
+
+
 class HubPublicLibraryView(HubBaseView):
     """The Public Library: a page of cards, each a listing's words beside its picture with its
     own Borrow button underneath (Edit Intro on your own, greyed once borrowed). A card reads
@@ -234,6 +255,10 @@ class HubPublicLibraryView(HubBaseView):
         self.all_public = entries
         self.filtered_list = ([p for p in entries if self._matches(p, self.search)]
                               if self.search else entries)
+        # Newest and Recently Updated spread one creator's batch across pages. Most Borrowed
+        # does not: a creator whose listings are borrowed most has earned the page.
+        if self.sort != "borrowed":
+            self.filtered_list = _spread(self.filtered_list, self.PER_PAGE)
         #: Listings per creator, counted over the whole Library, not a search's results.
         self._shelf = Counter(p['owner_id'] for p in entries)
 
@@ -287,8 +312,9 @@ class HubPublicLibraryView(HubBaseView):
         pid, owner_id, name = p_info.get('original_pid'), p_info['owner_id'], p_info['profile_name']
         listing = self.cog.library._listing(owner_id, pid) if pid else {}
         avatar = listing.get("avatar") or ""
-        # A link Discord will not draw refuses the whole message, not just its card.
-        if not avatar.startswith(("https://", "http://")):
+        # A link Discord will not draw refuses the whole message, not just its card; one to
+        # another site can show a picture nobody rated (`unkept_avatar`).
+        if not is_discord_attachment(avatar):
             avatar = default_profile_avatar_url(name)
         owner = (self._owners[owner_id] if owner_id in self._owners
                  else getattr(self.cog.bot.get_user(owner_id), "name", None))
@@ -303,7 +329,8 @@ class HubPublicLibraryView(HubBaseView):
         # Updated is when its rating last landed, and listing it was one: only a later one says more.
         dates = [*([f"Listed <t:{listed}:R>"] if listed else []),
                  *([f"Updated <t:{updated}:R>"] if updated > listed else [])]
-        lines = (f"### {discord.utils.escape_markdown(listing.get('display_name') or name)}",
+        # The name its verdict saw before today's: a rename waits on its re-check as an edit does.
+        lines = (f"### {discord.utils.escape_markdown(listing.get('display_name') or listing.get('name') or name)}",
                  listing.get("intro") or "",
                  "-# " + " · ".join(byline),
                  "-# " + " · ".join(dates) if dates else "")

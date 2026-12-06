@@ -150,6 +150,9 @@ class AddTrainingExampleModal(ui.Modal, title="Add Profile Training Example"):
         # add_new_training_example checks the limit itself, before the embedding call.
         s,m=await self.cog.memory_manager.add_new_training_example(self.profile_owner_id, self.profile_name, self.user_input_field.value, self.chatbot_response_field.value, self.guild_id)
         await i.followup.send(embed=text_embed(m),ephemeral=True)
+        # Training examples are rated text (`_moderated_surface`). Deferred: gui_profiles imports this module.
+        from .gui_profiles import maybe_prompt_rating_after_edit
+        await maybe_prompt_rating_after_edit(self.cog, i, self.profile_owner_id, self.profile_name)
     async def on_error(self, i: discord.Interaction, e: Exception):
         await report_form_error(i, 'AddTrainExModal', e, 'Oops!')
 
@@ -171,6 +174,9 @@ class EditTrainingExampleModal(ui.Modal, title="Edit Profile Training Example"):
         await i.response.defer(ephemeral=True,thinking=True)
         s,m=await self.cog.memory_manager.update_training_example(self.profile_owner_id, self.profile_name, self.example_id, self.user_input_field.value, self.chatbot_response_field.value, self.guild_id)
         await i.followup.send(embed=text_embed(m),ephemeral=True)
+        # Training examples are rated text (`_moderated_surface`). Deferred: gui_profiles imports this module.
+        from .gui_profiles import maybe_prompt_rating_after_edit
+        await maybe_prompt_rating_after_edit(self.cog, i, self.profile_owner_id, self.profile_name)
 
     async def on_error(self, i: discord.Interaction, e: Exception):
         await report_form_error(i, 'EditTrainingExampleModal', e, 'An error occurred with the edit form.')
@@ -679,7 +685,7 @@ class DataManageView(BlockedGuard, ui.View):
             await i.response.edit_message(content=None,
                                           view=None, embed=dismissible(text_embed(f"Deleted {gone} item(s)." if gone else "Nothing was found to delete.")))
             await self._rerender()
-            if self.mode in ('lore', 'examples') and gone:
+            if self.mode != 'ltm' and gone:  # lore, fixed and training examples are rated text
                 from .gui_profiles import maybe_prompt_rating_after_edit
                 await maybe_prompt_rating_after_edit(self.cog, i, self.user_id, self.profile_name)
         await interaction.response.send_message(embed=text_embed(prompt), view=build_confirm_view(f"Delete {len(ids)}", confirm, interaction),

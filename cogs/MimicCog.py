@@ -22,7 +22,7 @@ from .utils.memory_tuning import low_memory
 from .utils.signatures import unsign
 from .listeners.event_listeners import EventListeners
 from .gui.base_components import (INTO_V2, ActionTextInputModal, DropdownContentView, build_confirm_view,
-                                  add_topgg_links, cast_refusal, refuse_uninformed,
+                                  add_topgg_links, cast_refusal, closed_embed, refuse_uninformed,
                                   refuse_unregistered, text_embed,
                                   send_status, settle_status, update_status)
 from .gui.gui_help import GUIDE_PROFILE, HelpView, guide_refusal
@@ -34,7 +34,8 @@ from .gui.gui_generate import GeneratedProfileView
 from .gui.gui_hub import HubPublicLibraryView
 from .gui.gui_start import open_generate
 from .gui.gui_sessions import (
-    GlobalChatPlayView, GlobalChatHistoryView, WhisperHistoryView, SessionSwapListView,
+    GlobalChatButton, GlobalChatCard, GlobalChatHistoryView, GLOBAL_CHAT_CANNOT_POST,
+    WhisperHistoryView, SessionSwapListView, whisper_box, whisper_pairs,
     SessionView, SessionConfigView, SessionAuditView, GenerationTraceView, last_user_message_id
 )
 from .gui.gui_settings import (SettingsAPIView, SettingsHomeView, ParentPresenceView,
@@ -61,7 +62,7 @@ from .services.transfer_service import TransferService
 from .gui.profile_dashboard import ProfileDashboard
 from .managers.session_manager import (NEW_SESSION_COMPACTION, SessionManager, feature_allowed,
                                        feature_refusal)
-from .managers.session_state import GlobalChatSession, Session, session_from_blueprint
+from .managers.session_state import Session, session_from_blueprint
 from .managers.memory_manager import MemoryManager
 from .managers.server_manager import ServerManager
 from .managers.child_bot_manager import ChildBotManager
@@ -94,7 +95,6 @@ import time
 import math
 import platform
 from collections import OrderedDict
-import pathlib
 from .utils.constants import SAFETY_SETTINGS
 from .utils.helpers import (_scrub_response_text, resolve_thinking_params,
                             suppress_link_previews, voice_sample_mime_type, check_portrait_upload)
@@ -143,6 +143,22 @@ def _feature_closed(key: str):
         return not feature_allowed(cog.multi_profile_channels.get(interaction.channel_id), key,
                                    is_guild_admin(interaction.user))
     return refused
+
+
+def _global_chat_refused(cog, interaction: discord.Interaction) -> bool:
+    """`/profile global_chat`'s refusals that cost nothing to ask: a profile the caller does
+    not hold, and a host the card could not answer for. Its rating's is not asked here:
+    settling a rating hashes the persona."""
+    ns = interaction.namespace
+    name = (ns.profile_name or "").lower().strip()
+    if not name or ns.refresh or ns.suspend:
+        return False
+    index = cog.profile_manager._get_user_index(interaction.user.id)
+    borrowed = name in index.get("borrowed", {})
+    if not borrowed and name not in index.get("personal", {}):
+        return True
+    config = cog.profile_manager._get_profile_config(interaction.user.id, name, borrowed) or {}
+    return cog.generation_service.global_chat_keys(interaction.user.id, interaction.guild_id, config)[2] is not None
 
 
 def _no_table_here(cog, interaction: discord.Interaction) -> bool:
@@ -239,7 +255,9 @@ class MimicCog(EventListeners, commands.Cog):
         self.server_manager._load_global_prompts()
         self.server_manager._load_system_models()
 
-        self.persona_modal_sections_order = ['backstory', 'personality_traits', 'likes', 'dislikes', 'appearance'] 
+        # Prompt order of the persona sections. `appearance` is edited in AppearanceModal,
+        # the rest in EditUserProfilePersonaModal (5 fields, Discord's cap).
+        self.persona_modal_sections_order = ['character', 'backstory', 'personality_traits', 'likes', 'dislikes', 'appearance']
         
         # Sized for the number of *distinct users and servers active at once*, not for
         # a single-server install. Every miss here is a synchronous read on the event
@@ -450,6 +468,8 @@ class MimicCog(EventListeners, commands.Cog):
             allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True),
         )
         self.bot.tree.add_command(self.delete_ctx_menu)
+        # Global Chat's buttons are found by custom_id, so every card answers after a restart.
+        self.bot.add_dynamic_items(GlobalChatButton)
         self.bot.tree.interaction_check = self.boot_gate
 
     profile_group = app_commands.Group(name="profile", description="Manage your personal bot profiles (persona, instructions).")
@@ -890,9 +910,7 @@ class MimicCog(EventListeners, commands.Cog):
             add_to = self.persona_content.add_fixed_examples if examples else self.persona_content.add_lore_entries
             message = await asyncio.to_thread(add_to, user_id, profile_name, found)
         await settle_status(interaction, message)
-        # Training examples are outside the rated text (`_moderated_surface`).
-        if not training:
-            await maybe_prompt_rating_after_edit(self, interaction, user_id, profile_name)
+        await maybe_prompt_rating_after_edit(self, interaction, user_id, profile_name)
 
     async def _import_card(self, interaction: discord.Interaction, file: discord.Attachment):
         """`/import` of a character card: read it, sort it into a draft, and show the draft
@@ -2491,52 +2509,21 @@ class MimicCog(EventListeners, commands.Cog):
             return
         await interaction.followup.send(embed=text_embed("Deleted, with the rest of that reply."), ephemeral=True)
 
-    @profile_group.command(name="global_chat", description="Have a persistent, private conversation with a profile.")
-    @app_commands.checks.cooldown(5, 60.0, key=lambda i: i.user.id)
+    @profile_group.command(name="global_chat",
+                           description="Talk with one profile. The conversation follows you between servers.")
+    @cooldown_unless_refused(5, 60.0, _global_chat_refused)
     @app_commands.autocomplete(profile_name=EventListeners.master_autocomplete)
     @app_commands.describe(
-        profile_name="The profile to chat with. Leave blank to view private history.",
-        refresh="Set to True to clear your conversation history with this profile.",
-        suspend="Set to True to permanently delete ALL global chat histories for every profile."
+        profile_name="The profile to talk with. Leave blank to browse your Global Chat histories.",
+        refresh="True to delete your Global Chat history with this profile. Asks first.",
+        suspend="True to delete your Global Chat history with every profile. Asks first."
     )
     async def global_chat_slash(self, interaction: discord.Interaction, profile_name: Optional[str] = None, refresh: Optional[bool] = False, suspend: Optional[bool] = False):
         user_id = interaction.user.id
-        
-        if suspend:
-            await interaction.response.defer(ephemeral=True)
-
-            try:
-                keys_to_del = [k for k in self.global_chat_sessions.keys() if isinstance(k, tuple) and len(k) == 3 and k[0] == 'global' and k[1] == user_id]
-                for k in keys_to_del:
-                    self.global_chat_sessions.pop(k, None)
-                    self.session_last_accessed.pop(k, None)
-
-                dir_path = pathlib.Path(self.USERS_DIR) / str(user_id) / "profiles"
-                if dir_path.is_dir():
-                    for p_dir in dir_path.iterdir():
-                        if p_dir.is_dir():
-                            gc_file = p_dir / "global_chat.json.gz"
-                            if gc_file.exists():
-                                try: gc_file.unlink()
-                                except: pass
-            except Exception as e:
-                print(f"Error suspending global chat for {user_id}: {e}")
-
-            await interaction.followup.send(embed=text_embed("✅ All global conversation histories have been permanently deleted."), ephemeral=True)
-            return
-
         profile_name_lower = profile_name.lower().strip() if profile_name else None
 
-        if refresh and profile_name_lower:
-            await interaction.response.defer(ephemeral=True)
-            session_key = ('global', user_id, profile_name_lower)
-            
-            self.global_chat_sessions.pop(session_key, None)
-            self.session_last_accessed.pop(session_key, None)
-
-            await self.session_manager._delete_session_from_disk(session_key, 'global_chat')
-            
-            await interaction.followup.send(embed=text_embed(f"Your global chat history with '{profile_name_lower}' has been cleared."), ephemeral=True)
+        if suspend or (refresh and profile_name_lower):
+            await self._confirm_global_chat_delete(interaction, None if suspend else profile_name_lower)
             return
 
         if not profile_name_lower:
@@ -2581,8 +2568,8 @@ class MimicCog(EventListeners, commands.Cog):
         # and a poor one -- it forced users to publish a profile they only wanted for
         # themselves. The rating is the vetting, so it is what gets checked -- settled
         # first, so an edit no prompt caught is not opened on the verdict before it. Not
-        # waited on: this answers inside Discord's three seconds, so a re-check of a shared
-        # profile leaves its verdict standing until it lands, as a session start does.
+        # waited on: this answers inside Discord's three seconds, so a profile whose re-check
+        # has not landed is refused until it does.
         allowed, deny_reason = await self.content_rating.settled_capability(
             user_id, profile_name_lower, "global_chat")
         if not allowed:
@@ -2600,22 +2587,48 @@ class MimicCog(EventListeners, commands.Cog):
             await interaction.response.send_message(embed=text_embed(block), ephemeral=True)
             return
 
-        await interaction.response.defer(ephemeral=False)
+        await interaction.response.defer(ephemeral=True)
 
-        model_cache_key = ('global', user_id, profile_name_lower)
-        session_data = self.global_chat_sessions.get(model_cache_key)
-        if not session_data:
-            session_data = await self.session_manager._load_session_from_disk(model_cache_key, 'global_chat')
-            if not session_data:
-                session_data = GlobalChatSession()
-            self.global_chat_sessions[model_cache_key] = session_data
+        # Posted by the bot, not as this command's reply: an interaction's token lasts
+        # fifteen minutes, and the card is redrawn for as long as anyone uses it.
+        card = GlobalChatCard(self, user_id, self.profile_manager._get_pid_from_name(user_id, profile_name_lower))
+        if not await card.post(interaction.channel):
+            await interaction.followup.send(embed=text_embed(GLOBAL_CHAT_CANNOT_POST), ephemeral=True)
+            return
+        try:
+            await interaction.delete_original_response()
+        except discord.HTTPException:
+            pass
 
-        view = GlobalChatPlayView(self, interaction, user_id, profile_name_lower)
-        await view.initialize()
-        # The card's replies are in its embed, so its signature is the message's whole
-        # content: every later edit rewrites the embed alone, and the token stays.
-        token = self.profile_manager.signed(interaction.channel, (user_id, profile_name_lower), "")
-        await interaction.followup.send(content=token or None, embed=view.get_embed(), view=view)
+    async def _confirm_global_chat_delete(self, interaction: discord.Interaction, profile_name: Optional[str]):
+        """`refresh` (one profile's history) and `suspend` (every one) behind a confirmation:
+        both delete for good. Through `_delete_session_from_disk`, which also drops a queued
+        flush that would write the file back, and per profile the user holds, so no
+        directory is walked on the event loop."""
+        user_id = interaction.user.id
+        if profile_name:
+            names = [profile_name]
+            warning = text_embed(f"Your conversation with **{profile_name}** is deleted for good. "
+                                 f"The profile itself is kept.", title="Delete this Global Chat history?")
+        else:
+            index = self.profile_manager._get_user_index(user_id)
+            names = [*index.get("personal", {}), *index.get("borrowed", {})]
+            warning = text_embed("Your conversation with each of your profiles is deleted for good. "
+                                 "The profiles themselves are kept.", title="Delete every Global Chat history?")
+
+        async def confirm(i: discord.Interaction):
+            await i.response.defer()
+            for name in names:
+                key = ('global', user_id, name)
+                self.global_chat_sessions.pop(key, None)
+                self.session_last_accessed.pop(key, None)
+                await self.session_manager._delete_session_from_disk(key, 'global_chat')
+            await i.edit_original_response(embed=closed_embed(
+                "Deleted", f"Your Global Chat history with **{profile_name}** is gone." if profile_name
+                else "Every Global Chat history of yours is gone."), view=None)
+
+        await interaction.response.send_message(
+            embed=warning, view=build_confirm_view("Delete", confirm, interaction), ephemeral=True)
 
     @app_commands.command(name="viewavatar", description="Displays the avatar of a specified user.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
@@ -3195,8 +3208,9 @@ class MimicCog(EventListeners, commands.Cog):
             return
 
         # Sending only: reading back your own whispers stays open whatever this says.
-        if profile and not feature_allowed(session, "whispers", is_guild_admin(interaction.user)):
-            await interaction.response.send_message(embed=text_embed(feature_refusal(session, "whispers")), ephemeral=True)
+        refusal = self._whisper_refusal(session, interaction) if profile else None
+        if refusal:
+            await interaction.response.send_message(embed=text_embed(refusal), ephemeral=True)
             return
 
         target_participant = None
@@ -3225,11 +3239,6 @@ class MimicCog(EventListeners, commands.Cog):
                 )
                 return
 
-        block = self._session_key_block(interaction.guild, interaction.user.id) if profile else None
-        if block:
-            await interaction.response.send_message(embed=text_embed(block), ephemeral=True)
-            return
-
         if profile and message:
             await interaction.response.defer(ephemeral=True, thinking=True)
             await self.generation_service._execute_whisper(interaction, target_participant, message)
@@ -3238,49 +3247,36 @@ class MimicCog(EventListeners, commands.Cog):
                 await modal_interaction.response.defer(ephemeral=True, thinking=True)
                 await self.generation_service._execute_whisper(modal_interaction, target_participant, message_text)
 
-            modal = ActionTextInputModal(
-                title=f"Whisper to {target_participant['profile_name']}",
-                label="Whisper Message",
-                placeholder="Enter your private message...",
-                on_submit_callback=modal_callback
-            )
-            await interaction.response.send_modal(modal)
+            await interaction.response.send_modal(whisper_box(target_participant['profile_name'], modal_callback))
         elif not profile and not message:
             await interaction.response.defer(ephemeral=True)
             await self._show_whisper_history(interaction)
         else:
             await interaction.response.send_message(embed=text_embed("To send a whisper, you must provide both a profile and a message. To view history, provide neither."), ephemeral=True)
 
+    def _whisper_refusal(self, session, interaction: discord.Interaction) -> Optional[str]:
+        """Why `interaction.user` may not whisper in `session`, or None: its Whispers access
+        (Config -> Features), then the key it would run on. `/whisper` and Whisper History's
+        Whisper to... ask the same."""
+        if not feature_allowed(session, "whispers", is_guild_admin(interaction.user)):
+            return feature_refusal(session, "whispers")
+        return self._session_key_block(interaction.guild, interaction.user.id)
+
     async def _show_whisper_history(self, interaction: discord.Interaction):
         session = self.multi_profile_channels.get(interaction.channel_id)
-        if not session: 
+        if not session:
             await interaction.followup.send(embed=text_embed("Session not found."), ephemeral=True)
             return
 
         if not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(interaction.channel_id, session.config.type)
 
-        user_id = interaction.user.id
-        
-        # [FIXED] Changed whisperer_id to speaker_pid to match the new unified_log format
-        whisper_turns = {turn['turn_id']: turn for turn in session.unified_log if turn.get("type") == "whisper" and turn.get("speaker_pid") == str(user_id)}
-        
-        paired_whispers = []
-        log = session.unified_log
-        for i, turn in enumerate(log):
-            if turn.get("turn_id") in whisper_turns:
-                # Search forward from the whisper to find the first corresponding private response
-                for j in range(i + 1, len(log)):
-                    next_turn = log[j]
-                    if next_turn.get("type") == "private_response" and turn.get("target_pid") == next_turn.get("speaker_pid"):
-                        paired_whispers.append((turn, next_turn))
-                        break # Found the pair, stop searching for this whisper
-
-        if not paired_whispers:
+        view = WhisperHistoryView(self, interaction, whisper_pairs(session.unified_log, interaction.user.id))
+        # Opened with nothing to read as well, as the place to whisper from, unless whispers
+        # are closed to this member: then there is nothing here for them.
+        if not view.all_whispers and not view.can_whisper:
             await interaction.followup.send(embed=text_embed("You have no whisper history in this session."), ephemeral=True)
             return
-
-        view = WhisperHistoryView(self, interaction, paired_whispers)
         await interaction.followup.send(embed=view._get_current_embed(), view=view, ephemeral=True)
 
     @app_commands.command(name="mod", description="Moderation Dashboard (Bot Owner Only).")

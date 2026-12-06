@@ -1018,6 +1018,12 @@ class EventListeners:
                 await interaction.edit_original_response(content=None, embed=text_embed(content), view=None)
             except discord.HTTPException:
                 pass
+            if success:
+                # Training examples are rated text. Past the /train interaction's fifteen
+                # minutes the prompt cannot be sent, and the stale rating is settled when the
+                # profile is next opened or offered (`resolve_stale_rating`).
+                from ..gui.gui_profiles import maybe_prompt_rating_after_edit
+                await maybe_prompt_rating_after_edit(self, interaction, entry["owner_id"], entry["profile_name"])
 
         ch = self.bot.get_channel(channel_id)
         if ch:

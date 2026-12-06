@@ -40,6 +40,12 @@ def _attachment_path(url: Optional[str]) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def is_discord_attachment(url: Any) -> bool:
+    """Whether `url` is a file posted on Discord. Its picture never changes under the same
+    link, as another site's can, so a rating of it stays true (`unkept_avatar`)."""
+    return isinstance(url, str) and _attachment_path(url) is not None
+
+
 def is_web_url(url: Any) -> bool:
     """Whether Discord will take `url` as an image link. Anything else is a 400 on the whole
     message or embed carrying it, not a missing picture."""
