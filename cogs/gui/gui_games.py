@@ -48,11 +48,11 @@ from typing import TYPE_CHECKING, Dict, List, Optional
 import discord
 from discord import ui
 
-from .base_components import BlockedGuard, add_button, add_select
+from .base_components import PanelView, add_button, add_select, closed_panel
 from ..services.games import dice, eights
 from ..services.games.eights import COLOURS, Card, Move
 from ..services.games.table import NAMES
-from .base_components import dismissible, text_embed
+from .base_components import text_embed
 
 if TYPE_CHECKING:
     from ..MimicCog import MimicCog
@@ -201,7 +201,7 @@ def build_lobby_embed(cog: "MimicCog", lobby: "Lobby") -> discord.Embed:
     return embed
 
 
-class LobbyView(BlockedGuard, ui.View):
+class LobbyView(PanelView):
     """The forming table's three controls: Start, Sit Down, and the lock.
 
     Deliberately not timed out, for the same reason `TableView` is not: a lobby that
@@ -218,6 +218,10 @@ class LobbyView(BlockedGuard, ui.View):
         super().__init__(timeout=None)
         self.cog = cog
         self.channel_id = channel_id
+        add_button(self, "Start", self.start, style=discord.ButtonStyle.primary)
+        add_button(self, "Sit Down", self.sit, style=discord.ButtonStyle.success)
+        self.lock = add_button(self, None, self.toggle_lock, emoji="🔒",
+                               style=discord.ButtonStyle.danger)
         self._sync()
 
     def _lobby(self) -> Optional["Lobby"]:
@@ -233,18 +237,16 @@ class LobbyView(BlockedGuard, ui.View):
 
     async def _repaint(self, interaction: discord.Interaction, lobby: "Lobby") -> None:
         self._sync()
-        await interaction.response.edit_message(
-            embed=build_lobby_embed(self.cog, lobby), view=self)
+        await interaction.response.edit_message(view=self.framed(build_lobby_embed(self.cog, lobby)))
 
     async def _gone(self, interaction: discord.Interaction) -> None:
         """The lobby went away under a click -- started, stopped, or purged."""
-        for item in self.children:
+        for item in self.controls:
             item.disabled = True
         await interaction.response.edit_message(
-            content=None, embed=text_embed("This table is no longer forming."), view=self)
+            view=self.framed(text_embed("This table is no longer forming.")))
 
-    @ui.button(label="Start", style=discord.ButtonStyle.primary)
-    async def start(self, interaction: discord.Interaction, _button: ui.Button):
+    async def start(self, interaction: discord.Interaction):
         lobby = self._lobby()
         if lobby is None:
             await self._gone(interaction)
@@ -270,8 +272,7 @@ class LobbyView(BlockedGuard, ui.View):
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             pass
 
-    @ui.button(label="Sit Down", style=discord.ButtonStyle.success)
-    async def sit(self, interaction: discord.Interaction, _button: ui.Button):
+    async def sit(self, interaction: discord.Interaction):
         lobby = self._lobby()
         if lobby is None:
             await self._gone(interaction)
@@ -299,8 +300,7 @@ class LobbyView(BlockedGuard, ui.View):
         lobby.humans[user_id] = getattr(interaction.user, "display_name", "Player")
         await self._repaint(interaction, lobby)
 
-    @ui.button(emoji="🔒", style=discord.ButtonStyle.danger)
-    async def lock(self, interaction: discord.Interaction, _button: ui.Button):
+    async def toggle_lock(self, interaction: discord.Interaction):
         lobby = self._lobby()
         if lobby is None:
             await self._gone(interaction)
@@ -313,7 +313,7 @@ class LobbyView(BlockedGuard, ui.View):
         await self._repaint(interaction, lobby)
 
 
-class ColourChoiceView(BlockedGuard, ui.View):
+class ColourChoiceView(PanelView):
     """Second step of playing a wild. The colour arrives with the move, so the engine
     never needs a `choosing_colour` phase.
 
@@ -340,7 +340,7 @@ class ColourChoiceView(BlockedGuard, ui.View):
         await self.hand_view.redraw(interaction)
 
 
-class HandView(BlockedGuard, ui.View):
+class HandView(PanelView):
     """A seat's private controls. Rebuilt per interaction, but always onto the *same*
     message -- see the module docstring for why that is safe past fifteen minutes."""
 
@@ -471,14 +471,11 @@ class HandView(BlockedGuard, ui.View):
         opened the panel and works however long the game has been running.
         """
         if self.game.state.phase != "playing":
-            await interaction.response.edit_message(
-                content=None, embed=dismissible(text_embed("That game has finished.")), view=None)
+            await interaction.response.edit_message(view=closed_panel("That game has finished."))
             return
         view = type(self)(self.cog, self.game, self.seat_id,
                           colour_filter=self.colour_filter)
-        embed = view.build_embed()
-        await interaction.response.edit_message(
-            content=None, embeds=[*([text_embed(note)] if note else []), embed], view=view)
+        await interaction.response.edit_message(view=view.framed(view.build_embed(), note=note))
         self._rebind(interaction, view)
 
     def _not_your_turn(self) -> bool:
@@ -518,7 +515,7 @@ class HandView(BlockedGuard, ui.View):
         if eights.is_wild(card):
             colours = ColourChoiceView(self, card)
             await interaction.response.edit_message(
-                content=None, embed=text_embed(f"Playing {card_text(card)} — choose a colour:"), view=colours)
+                view=colours.framed(text_embed(f"Playing {card_text(card)} — choose a colour:")))
             self._rebind(interaction, colours)
             return
         await self.submit(interaction, Move("play", card))
@@ -577,7 +574,7 @@ def build_cup_embed(game: "Game", seat_id: str) -> discord.Embed:
     return embed
 
 
-class FaceChoiceView(BlockedGuard, ui.View):
+class FaceChoiceView(PanelView):
     """Second step of a bid: the faces the chosen quantity allows. Swapped onto the panel,
     as `ColourChoiceView` is for a wild."""
 
@@ -638,7 +635,7 @@ class DiceView(HandView):
             return
         faces_view = FaceChoiceView(self, quantity, faces)
         await interaction.response.edit_message(
-            content=None, embed=text_embed(f"Bid {quantity} of which face?"), view=faces_view)
+            view=faces_view.framed(text_embed(f"Bid {quantity} of which face?")))
         self._rebind(interaction, faces_view)
 
     async def _on_liar(self, interaction: discord.Interaction) -> None:
@@ -653,7 +650,7 @@ def panel_for(cog: "MimicCog", game: "Game", seat_id: str):
 
 # --------------------------------------------------------------------------- table
 
-class TableView(BlockedGuard, ui.View):
+class TableView(PanelView):
     """The one public control, attached to the table message.
 
     Anyone may click it; what comes back depends on whether they hold a seat. That is
@@ -665,11 +662,11 @@ class TableView(BlockedGuard, ui.View):
         super().__init__(timeout=None)
         self.cog = cog
         self.channel_id = channel_id
-        if kind == "dice":
-            self.open_hand.label, self.open_hand.emoji = "Your dice", "🎲"
+        dice_ = kind == "dice"
+        self.open_hand = add_button(self, "Your dice" if dice_ else "Your hand", self._open_hand,
+                                    emoji="🎲" if dice_ else "🃏", style=discord.ButtonStyle.primary)
 
-    @ui.button(label="Your hand", emoji="🃏", style=discord.ButtonStyle.primary)
-    async def open_hand(self, interaction: discord.Interaction, _button: ui.Button):
+    async def _open_hand(self, interaction: discord.Interaction):
         game = self.cog.active_games.get(self.channel_id)
         if not game or game.state.phase != "playing":
             await interaction.response.send_message(
@@ -688,5 +685,5 @@ class TableView(BlockedGuard, ui.View):
         # keeps the invariant at one open panel per seat however often it is pressed.
         await self.cog.game_service.close_panel(game, seat_id)
         embed, view = panel_for(self.cog, game, seat_id)
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(embed), ephemeral=True)
         self.cog.game_service.bind_panel(game, seat_id, interaction, view=view)

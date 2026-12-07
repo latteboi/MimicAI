@@ -17,14 +17,15 @@ if TYPE_CHECKING:
     from .gui_profiles import ProfileManageView
     from .gui_slot_models import TrainingAnalysisView
 
-from .base_components import (PAGE_NAV_VALUES, BaseBulkProfileView, BlockedGuard, PageJumpModal, add_button,
-                              add_select, build_confirm_view, paged_nav_options, report_form_error)
+from .base_components import (PAGE_NAV_VALUES, BaseBulkProfileView, PageJumpModal, PanelView,
+                              add_button, add_select, build_confirm_view, closed_panel, paged_nav_options,
+                              redraw_select, report_form_error)
 from .gui_data_policy import DataPolicyView, add_data_policy_fields
 from ..utils import data_policy
 from ..utils.data_policy import may_set_data_policy
 from ..managers import ignored_users
 from ..managers.ignored_users import IGNORED
-from .base_components import dismissible, text_embed
+from .base_components import text_embed
 
 class EditLtmModal(ui.Modal, title="Edit Long-Term Memory"):
     summary_field = ui.TextInput(label="Memory Summary", style=discord.TextStyle.paragraph, required=True, max_length=2000)
@@ -286,7 +287,7 @@ def _code(text: str) -> str:
     """A code block, with any backtick swapped for its look-alike so none can close it early."""
     return "```\n" + text.replace("`", "ˋ") + "\n```"
 
-class DataManageView(BlockedGuard, ui.View):
+class DataManageView(PanelView):
     """A profile's long-term memories, training examples, fixed examples or lorebook: a page
     of five, or one opened.
 
@@ -535,7 +536,7 @@ class DataManageView(BlockedGuard, ui.View):
                 # which imports this module.
                 from .gui_slot_models import TrainingAnalysisView
                 view = TrainingAnalysisView(self.cog, self)
-                await i.response.edit_message(embed=view.embed(), view=view)
+                await i.response.edit_message(view=view.framed(view.embed()))
             add_button(self, "Analyse", analyse_cb, style=discord.ButtonStyle.blurple, row=4)
         if self.parent_manage_view:
             add_button(self, "Done", self.back_callback, row=4, emoji="✅")
@@ -552,13 +553,13 @@ class DataManageView(BlockedGuard, ui.View):
         embed = self._embed(items)
         self._build_components(items)
         if interaction.response.is_done():
-            await interaction.edit_original_response(embed=embed, view=self)
+            await interaction.edit_original_response(view=self.framed(embed))
         else:
-            await interaction.response.edit_message(embed=embed, view=self)
+            await interaction.response.edit_message(view=self.framed(embed))
 
     async def start(self):
-        # A message of its own: the dashboard's is Components V2, which takes no embed, and
-        # this screen's Analyse goes on into the model pickers.
+        # A message of its own: this screen's Analyse goes on into the model pickers, and
+        # Done closes it under the dashboard.
         if not self.original_interaction.response.is_done():
             await self.original_interaction.response.defer(ephemeral=True, thinking=True)
         await self._reload()
@@ -682,14 +683,15 @@ class DataManageView(BlockedGuard, ui.View):
                 gone = await mm.delete_ltms(self.user_id, self.profile_name, self.server_id, ids)
             else:
                 gone = await mm.delete_training_examples(self.user_id, self.profile_name, ids)
-            await i.response.edit_message(content=None,
-                                          view=None, embed=dismissible(text_embed(f"Deleted {gone} item(s)." if gone else "Nothing was found to delete.")))
+            await i.response.edit_message(view=closed_panel(
+                f"Deleted {gone} item(s)." if gone else "Nothing was found to delete."))
             await self._rerender()
             if self.mode != 'ltm' and gone:  # lore, fixed and training examples are rated text
                 from .gui_profiles import maybe_prompt_rating_after_edit
                 await maybe_prompt_rating_after_edit(self.cog, i, self.user_id, self.profile_name)
-        await interaction.response.send_message(embed=text_embed(prompt), view=build_confirm_view(f"Delete {len(ids)}", confirm, interaction),
-                                                ephemeral=True)
+        await interaction.response.send_message(
+            view=build_confirm_view(f"Delete {len(ids)}", confirm, interaction).framed(text_embed(prompt)),
+            ephemeral=True)
 
     async def delete_callback(self, interaction: discord.Interaction):
         if self.open_id:
@@ -791,7 +793,7 @@ class AnalyseExamplesModal(ui.Modal, title="Analyse Training Examples"):
             from .gui_profiles import maybe_prompt_rating_after_edit
             await maybe_prompt_rating_after_edit(view.cog, interaction, view.user_id, view.profile_name)
 
-class StyleGuideView(BlockedGuard, ui.View):
+class StyleGuideView(PanelView):
     """Training -> Style Guide: what Analyse wrote, shown and never edited -- hand-written
     style is what AI Instructions is for. Off keeps the guide without sending it. The guide
     is moderated text and the switch is not, so only a new or cleared guide asks for a rating."""
@@ -842,9 +844,9 @@ class StyleGuideView(BlockedGuard, ui.View):
         add_button(self, "Clear", self._clear, style=discord.ButtonStyle.danger, disabled=not guide)
         add_button(self, "Done", self._back, row=1, emoji="✅")
         if interaction.response.is_done():
-            await interaction.edit_original_response(embed=embed, view=self)
+            await interaction.edit_original_response(view=self.framed(embed))
         else:
-            await interaction.response.edit_message(embed=embed, view=self)
+            await interaction.response.edit_message(view=self.framed(embed))
 
     async def _toggle(self, i: discord.Interaction):
         await asyncio.to_thread(self._write, style_guide_enabled=not self.on)
@@ -862,7 +864,7 @@ class StyleGuideView(BlockedGuard, ui.View):
         # imports this module. Its Back returns here through `_show`.
         from .gui_slot_models import TrainingAnalysisView
         view = TrainingAnalysisView(self.cog, self)
-        await i.response.edit_message(embed=view.embed(), view=view)
+        await i.response.edit_message(view=view.framed(view.embed()))
 
     async def _back(self, i: discord.Interaction):
         self.stop()
@@ -879,44 +881,70 @@ FORGET_ME_PROMPT = (
     "This can't be undone.")
 
 
-class PrivacyDashboardView(BlockedGuard, ui.View):
-    # Open to a blocked user. Export and deletion are theirs whatever their standing --
-    # Privacy Policy §5 promises it -- and neither button reaches a model. The server's
-    # data policy is read-only here; the bot owner's button opens its own screen, which is
-    # not exempt.
+class PrivacyDashboardView(PanelView):
+    """/data: what the bot holds and does with your messages, over one dropdown of choices.
+
+    Open to a blocked user. Export and deletion are theirs whatever their standing --
+    Privacy Policy §5 promises it -- and no choice reaches a model. The server's data
+    policy is read-only here; the bot owner's choice opens its own screen, which is not
+    exempt.
+    """
+    strip_on_timeout = True
     block_exempt = True
 
-    def __init__(self, cog: 'MimicCog', user_id: int, guild: Optional[discord.Guild] = None):
+    def __init__(self, cog: 'MimicCog', user_id: int, guild: Optional[discord.Guild] = None,
+                 original_interaction: Optional[discord.Interaction] = None):
         super().__init__(timeout=300)
         self.cog = cog
         self.user_id = user_id
         #: The server /data was run in, whose data policy a self-hosted instance shows.
         #: None in a DM.
         self.guild = guild
+        #: The /data command: a choice answered by a form or a new message clears its pick
+        #: through it, and the dropdown comes off through it once the screen times out.
+        self.original_interaction = original_interaction
         self.ignored = user_id in IGNORED
-        add_button(self, "Read My Messages Again" if self.ignored else "Ignore My Messages",
-                   self.toggle_ignored, row=1, emoji="👁️" if self.ignored else "🙈")
-        add_button(self, "Erase Memories of Me", self.forget_me, row=1, emoji="🧹")
-        if guild is not None and may_set_data_policy(user_id):
-            add_button(self, "Change Data Policy", self.open_data_policy, row=1, emoji="🛡️")
+        self._build()
+
+    def _build(self):
+        # Labels are the ones Privacy.md and the help text name.
+        choices = [
+            (self.export_data, "Request Data Export",
+             "A zip of your profiles, memories, keys, settings and voice recordings."),
+            (self.toggle_ignored, "Read My Messages Again", "Characters can answer what you post again.")
+            if self.ignored else
+            (self.toggle_ignored, "Ignore My Messages", "The bot stops reading what you post, in every server."),
+            (self.forget_me, "Erase Memories of Me",
+             "Erase what characters remember from conversations you spoke in."),
+        ]
+        if self.guild is not None and may_set_data_policy(self.user_id):
+            choices.append((self.open_data_policy, "Change Data Policy",
+                            "Whether this server's messages may reach AI providers that train on them."))
+        choices.append((self.delete_account, "Delete My Account",
+                        "Erase your profiles, memories, keys and settings. This can't be undone."))
+        self._choices = {fn.__name__: fn for fn, _label, _about in choices}
+        self.clear_items()
+        add_select(self, [discord.SelectOption(label=label, value=fn.__name__, description=about)
+                          for fn, label, about in choices],
+                   self._choose, placeholder="What would you like to do?")
+
+    async def _choose(self, interaction: discord.Interaction):
+        choice = self._choices.get(interaction.data["values"][0])
+        if choice is not None:
+            await choice(interaction)
+            await redraw_select(interaction, self.original_interaction, self)
 
     def embed(self) -> discord.Embed:
-        e = discord.Embed(
-            title="Privacy & Data Dashboard",
-            description="Request a full export of your data or permanently delete your account and all associated profiles, memories, and settings.",
-            color=discord.Color.red()
-        )
-        e.description += (
-            "\n\n**Your messages are ignored.** The bot reads nothing you post, edit or react with, "
+        e = discord.Embed(title="Your Data", colour=discord.Colour.blurple())
+        e.description = (
+            "**Your messages are ignored.** The bot reads nothing you post, edit or react with, "
             "in any server: no session logs it, no character answers or remembers it, and replies "
             "to you do not quote it. Commands and buttons still work." if self.ignored else
-            "\n\n**Your messages** are read in channels with a running session, so characters can "
-            "answer you. **Ignore My Messages** stops that everywhere; commands and buttons still "
+            "**Your messages** are read in channels with a running session, so characters can "
+            "answer you. Ignore My Messages stops that everywhere; commands and buttons still "
             "work. Only your Discord ID is stored for it, and Delete My Account leaves it, so the "
             "bot never starts reading you again by itself. Messages already logged stay until their "
             "log is purged or you delete them in Discord.")
-        e.description += ("\n\n**Erase Memories of Me** erases every memory a character wrote from "
-                          "a conversation you spoke in, whoever owns the character.")
         # Shown only where someone can change it: on the official bot both routes stay
         # closed for good, so there is nothing to read.
         if self.guild is not None and data_policy.SELF_HOSTED:
@@ -929,8 +957,9 @@ class PrivacyDashboardView(BlockedGuard, ui.View):
 
     async def toggle_ignored(self, interaction: discord.Interaction):
         await ignored_users.set_ignored(self.user_id, not self.ignored)
-        view = PrivacyDashboardView(self.cog, self.user_id, self.guild)
-        await interaction.response.edit_message(embed=view.embed(), view=view)
+        self.ignored = self.user_id in IGNORED
+        self._build()
+        await interaction.response.edit_message(view=self.framed(self.embed()))
 
     async def forget_me(self, interaction: discord.Interaction):
         async def confirm(i: discord.Interaction):
@@ -939,10 +968,11 @@ class PrivacyDashboardView(BlockedGuard, ui.View):
             text = (f"Erased **{memories}** {'memory' if memories == 1 else 'memories'} from "
                     f"**{profiles}** {'character' if profiles == 1 else 'characters'}." if memories else
                     "No character holds a memory written from your messages.")
-            await i.edit_original_response(embed=dismissible(text_embed(text)), view=None)
+            await i.edit_original_response(view=closed_panel(text))
 
-        await interaction.response.send_message(embed=text_embed(FORGET_ME_PROMPT, title="Erase memories of you?"),
-                                                view=build_confirm_view("Erase", confirm, interaction), ephemeral=True)
+        await interaction.response.send_message(
+            view=build_confirm_view("Erase", confirm, interaction).framed(
+                text_embed(FORGET_ME_PROMPT, title="Erase memories of you?")), ephemeral=True)
 
     async def open_data_policy(self, interaction: discord.Interaction):
         if not may_set_data_policy(interaction.user.id):
@@ -951,21 +981,20 @@ class PrivacyDashboardView(BlockedGuard, ui.View):
             return
 
         def back():
-            dashboard = PrivacyDashboardView(self.cog, self.user_id, self.guild)
-            return dashboard.embed(), dashboard
+            dashboard = PrivacyDashboardView(self.cog, self.user_id, self.guild, self.original_interaction)
+            return dashboard.framed(dashboard.embed())
 
         view = DataPolicyView(self.cog, self.guild, self.user_id, on_back=back)
-        await interaction.response.edit_message(embed=view.embed(), view=view)
+        # Stopped, or its timeout would strip the controls off the screen replacing it.
+        self.stop()
+        await interaction.response.edit_message(view=view.framed(view.embed()))
 
-    @ui.button(label="Request Data Export", style=discord.ButtonStyle.blurple, emoji="📥")
-    async def export_data(self, interaction: discord.Interaction, button: ui.Button):
+    async def export_data(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         await self.cog.transfer._execute_privacy_export(self.user_id, interaction)
 
-    @ui.button(label="Delete My Account", style=discord.ButtonStyle.danger, emoji="⚠️")
-    async def delete_account(self, interaction: discord.Interaction, button: ui.Button):
-        modal = AccountDeleteModal(self.cog, self.user_id)
-        await interaction.response.send_modal(modal)
+    async def delete_account(self, interaction: discord.Interaction):
+        await interaction.response.send_modal(AccountDeleteModal(self.cog, self.user_id))
 
 class AccountDeleteModal(ui.Modal, title="Permanently Delete Account"):
     confirm_input = ui.TextInput(label="Type 'DELETE' to confirm", placeholder="DELETE", required=True, max_length=6)

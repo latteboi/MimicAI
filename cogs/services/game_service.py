@@ -278,9 +278,10 @@ class GameService:
         # refused by `_table_blocked` rather than posting a second lobby.
         self.cog.pending_lobbies[channel_id] = lobby
         try:
+            # No pings: names are text in Components V2, where an embed's never pinged.
             lobby.message = await interaction.channel.send(
-                embed=build_lobby_embed(self.cog, lobby),
-                view=LobbyView(self.cog, channel_id))
+                view=LobbyView(self.cog, channel_id).framed(build_lobby_embed(self.cog, lobby)),
+                allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             self.cog.pending_lobbies.pop(channel_id, None)
             return "I could not post the table in this channel."
@@ -516,8 +517,7 @@ class GameService:
         try:
             from ..gui.gui_games import panel_for
             embed, view = panel_for(self.cog, game, seat_id)
-            await panel.interaction.edit_original_response(
-                content=None, embed=embed, view=view)
+            await panel.interaction.edit_original_response(view=view.framed(embed))
             if panel.view is not None and panel.view is not view:
                 try:
                     panel.view.stop()
@@ -1065,42 +1065,44 @@ class GameService:
         embed = table_view.build_embed(game, final=final, note=note)
         # The table carries one public button, and only when somebody could use it.
         # An all-profile table has no private hands to open.
-        view = None
+        from ..gui.base_components import panel
         if not final and any(s.kind == "human" for s in game.seats):
             from ..gui.gui_games import TableView
-            view = TableView(self.cog, game.channel_id, game.kind)
+            view = TableView(self.cog, game.channel_id, game.kind).framed(embed)
+        else:
+            view = panel(embed)
 
         buried = (game.message_id is not None
                   and getattr(channel, "last_message_id", None) not in (None, game.message_id))
 
         try:
             if game.message_id is None:
-                await self._post_table(channel, game, embed, view)
+                await self._post_table(channel, game, view)
             elif buried and not final:
                 # Delete first. Posting first would leave two tables visible for a beat
                 # and, if the delete then failed, permanently.
                 await self._drop_table(channel, game)
-                await self._post_table(channel, game, embed, view)
+                await self._post_table(channel, game, view)
             else:
                 message = game.message or await channel.fetch_message(game.message_id)
                 game.message = message
-                await message.edit(embed=embed, view=view)
+                await message.edit(view=view)
         except discord.NotFound:
             # Someone deleted the table, most likely a purge. Post a fresh one unless
             # this was the closing frame.
             game.message_id, game.message = None, None
             if not final:
                 try:
-                    await self._post_table(channel, game, embed, view)
+                    await self._post_table(channel, game, view)
                 except discord.HTTPException:
                     pass
         except discord.HTTPException:
             pass
 
-    async def _post_table(self, channel, game: Game, embed, view) -> None:
+    async def _post_table(self, channel, game: Game, view) -> None:
         """Send a fresh table and adopt it. The id is stored before this returns, which
         is what lets `nudge_table` recognise the repost's own gateway echo."""
-        sent = await channel.send(embed=embed, view=view)
+        sent = await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
         game.message = sent
         game.message_id = sent.id
         game._last_repost = time.monotonic()

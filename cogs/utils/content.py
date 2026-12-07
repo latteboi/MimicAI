@@ -632,7 +632,7 @@ HELP_CATEGORIES = {
     },
     "8. Getting Help and Fixing Things": {
         "Help Mode and /help": (
-            "**`/help`** opens the help dashboard, visible only to you:\n"
+            "**`/help`** opens the help dashboard, visible only to you. Its dropdown has:\n"
             "• **Docs** is this manual.\n"
             "• **Ask MimicGuide** answers one technical question from this documentation. Nobody else sees the answer.\n"
             "• **MimicGuide here** adds **MimicGuide**, a built-in system profile, to this channel's session so you can ask "
@@ -884,18 +884,20 @@ PERMISSION_EFFECTS = {
     "create_public_threads": ("Create Public Threads", "Branch from Here can't open its thread"),
 }
 
-#: `/start`'s Home, once nothing is left to set up here: one line per control, in the order
-#: they are drawn. A line whose button is not drawn (the subscription where it isn't sold) is
-#: left out; one that is greyed says why after it.
+#: `/start`'s Home, once nothing is left to set up here: the intro, then (label, description)
+#: for each choice in its dropdown, in order. A choice not offered (the subscription where it
+#: isn't sold) is left out; Session where it can't be used says why in place of its description.
 WIZARD_HOME = {
     "intro": "Just talk in the channel: there's no command for it. Everything else starts here.",
-    "character": "🎭 **Manage a character** · persona, models, appearance and more",
-    "session": "🎬 **Session** · this channel's cast, and how they reply",
-    "library": "🏛️ **Library** · borrow a character, or publish yours",
-    "settings": "⚙️ **Settings** · API keys, your defaults and About Me",
-    "subscription": "⭐ **Subscription** · your tier, allowance and billing",
-    "help": "❓ **Help** · the manual, MimicGuide and support tickets",
-    "vote": "-# Enjoying MimicAI? A vote or a review on Top.gg helps others find it.",
+    "character": ("Manage a character", "Persona, models, appearance and more"),
+    "session": ("Session", "This channel's cast, and how they reply"),
+    "library": ("Library", "Borrow a character, or publish yours"),
+    "settings": ("Settings", "API keys, your defaults and About Me"),
+    "subscription": ("Subscription", "Your tier, allowance and billing"),
+    "tour": ("Using it", "Talking to characters, memory, pictures and voice, and fixing problems"),
+    "help": ("Help", "The manual, MimicGuide and support tickets"),
+    "setup": ("Setup", "Go back over the setup steps"),
+    "vote": "Enjoying MimicAI? A [vote]({vote}) or a [review]({review}) on Top.gg helps others find it.",
 }
 
 #: The second track: things worth knowing once setup is finished. Not steps -- none of
@@ -1497,12 +1499,12 @@ DEFAULT_HELP_DOCS = {
         "Operator control: The documentation corpus is editable at `/mod` -> Docs, and re-embeds when saved.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'Ask MimicGuide says documentation vectors are not loaded.' Fix: The bot operator has no Google or OpenRouter API key configured. Embedding the documentation requires one.\n"
-        "- Symptom: 'MimicGuide here is greyed out.' Fix: The line under it says why: you are in a DM, you are not an administrator and the channel is not set to Open casting, or the server has no API key for MimicGuide to answer on.\n"
+        "- Symptom: 'MimicGuide here says Not here.' Fix: The rest of its line in the dropdown says why: you are in a DM, you are not an administrator and the channel is not set to Open casting, or the server has no API key for MimicGuide to answer on.\n"
         "- Symptom: 'A Help Mode profile answers technical questions when I wanted roleplay.' Fix: Turn Help Mode off for that profile. It only triggers on questions that match the documentation, but a roleplay scenario about the bot itself can match."
     ),
     "features/support_tickets.txt": (
         "Command: `/help` -> Tickets (the bot owner sees Inbox instead)\n"
-        "Concept: A support ticket writes to the people who run this bot from inside Discord, without a support server. Replies come back to the same place, and the Tickets button counts tickets with something new. Nothing is sent by DM: open `/help` to read replies.\n"
+        "Concept: A support ticket writes to the people who run this bot from inside Discord, without a support server. Replies come back to the same place, and `/help` says how many of your tickets have something new. Nothing is sent by DM: open `/help` to read replies.\n"
         "Opening one: `/help` -> Tickets -> New Ticket. Choose what it is about (Something's broken, Setup and API keys, Content rating, Report a message, Idea or request, Something else), write the message, and optionally paste a link to a character's reply that went wrong (right-click the message -> Copy Message Link); that reply's generation trace is attached for the bot owner.\n"
         "Limits: An account is needed (`/start`), except for Report a message, the one kind offered without one. Up to 3 tickets open at once, up to 30 messages in one ticket, 2,000 characters a message, and one new ticket every 10 minutes; a refused or failed one does not count.\n"
         "Closing and keeping: You or the bot owner can close a ticket; a closed one cannot be reopened, so open a new one if there is more to say. A closed ticket is deleted 30 days later, and opening an eleventh deletes your oldest closed one. Tickets are in your `/data` export and are deleted with your account.\n"

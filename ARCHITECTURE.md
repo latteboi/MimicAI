@@ -419,7 +419,8 @@ channel. Its shape:
    Who speaks is rolled before the wait. Messages arriving mid-round are drained
    again at each handoff, after a typing-only `_settle_round(handoff=True)` that waits for
    anyone the round answers who began typing while the last seat wrote. Every drain goes through `withdraw_cancelled_triggers`, which drops
-   reactions pulled back and messages deleted while they waited; a round left with nothing
+   reactions pulled back and messages deleted while they waited, and keeps what it took in
+   `runtime.in_hand` so `/cancel` can log those messages unanswered (`log_unanswered`); a round left with nothing
    ends there. The round's messages are exempt from STM only up to
    `ROUND_EXEMPT_USER_TURNS` / `ROUND_EXEMPT_USER_CHARS` (`bound_reserved_tail`), and each
    character is sent the newest `ROUND_MEDIA_MAX` attachments (`_round_media`).

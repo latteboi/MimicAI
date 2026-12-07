@@ -22,7 +22,7 @@ launch the real dashboard -- `HubPublicLibraryView`, `/profile generate`,
 `thinking=True`. On a component interaction that sends a new message rather than
 updating this one, so those views' `edit_original_response` lands on the new message
 and the wizard survives underneath to be refreshed. Home, once nothing is left to set up
-where it was run, is more of the same launchers: no screen of its own.
+where it was run, is one dropdown of the same launchers: no screen of its own.
 
 Prose lives in `content.WIZARD_COPY`, and depth is not repeated: each step names a
 `HELP_CATEGORIES` page, and the Guide button opens the guide browser on it.
@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..utils.constants import (BOT_PERMISSIONS, CAST_POLICY_OPEN, CHILD_BOT_PERMISSIONS,
                                DEFAULT_CAST_POLICY, MODEL_PROVIDERS, PROVIDER_CHOICES,
-                               PROVIDER_SUBSCRIPTION, SUBSCRIPTION_SLOT, defaultConfig)
+                               PROVIDER_SUBSCRIPTION, SUBSCRIPTION_SLOT, TOPGG_LINKS, defaultConfig)
 from ..utils import openrouter_signin
 from ..utils.user_defaults import offered_providers
 from ..managers.subscriptions import ACTIVE, tier_name
@@ -44,9 +44,9 @@ from ..utils.data_policy import is_paid_gemini_slot, training_opt_in
 from ..utils.content import (HELP_CATEGORIES, LEGAL_DOCUMENTS, LEGAL_EFFECTIVE_DATE, PERMISSION_EFFECTS,
                              SERVER_KEY_UNASSIGNED, WIZARD_COPY, WIZARD_HOME, WIZARD_TOUR,
                              server_key_pitch)
-from .base_components import (PAGE_NAV_VALUES, BlockedGuard, DropdownContentView, PageJumpModal,
-                              TimeoutCleanupMixin, add_button, add_select, add_topgg_links,
-                              paged_nav_options, refuse_unregistered)
+from .base_components import (INTO_V2, PAGE_NAV_VALUES, DropdownContentView, PageJumpModal, PanelView,
+                              add_button, add_select, paged_nav_options, panel, redraw_select,
+                              refuse_unregistered)
 from .gui_generate import unsaved_draft
 from .gui_settings import (SLOT_PROVIDER, KeyScopeMixin, OverrideConfirmView, SettingsAPIView,
                            SettingsHomeView, SubmitAPIKeyModal, SubscribeView, _fit_list)
@@ -65,7 +65,7 @@ KEY_PAGES = {"openrouter": "https://openrouter.ai/settings/keys",
 WATCH_SECONDS = 5
 #: `step_key` for Home, picked by its button: no step is focused.
 HOME = "home"
-#: Characters per page of Home's dropdown: 25 options, less the three page controls.
+#: Characters per page of Home's character list: 25 options, less the three page controls.
 _HOME_PAGE = 22
 
 
@@ -410,10 +410,10 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
     return state
 
 
-class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View):
-    timeout_message = "Setup closed. Run `/start` again — it picks up where you left off."
+class StartWizardView(KeyScopeMixin, PanelView):
     # Every key added here is Personal; the picker under the key step is for servers.
     _OFFER_PERSONAL = False
+    strip_on_timeout = True
 
     def __init__(self, cog: "MimicCog", interaction: discord.Interaction,
                  state: Dict[str, Any]):
@@ -422,6 +422,7 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
         self.original_interaction = interaction
         self.user_id = interaction.user.id
         self.state = state
+        #: "setup" (a step, or Home), "characters" (Home's character list) or "tour".
         self.screen = "setup"
         # The step picked from the dropdown; None follows the first one not done.
         self.step_key: Optional[str] = None
@@ -523,8 +524,7 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
             # Nothing is taken from another key unasked. The ticks fall back to what is
             # saved on the repaint, and the prompt applies them if confirmed.
             await interaction.followup.send(
-                embed=text_embed(OverrideConfirmView.prompt(conflicts)),
-                view=OverrideConfirmView(self, self.selected_slot, scopes), ephemeral=True)
+                view=OverrideConfirmView(self, self.selected_slot, scopes).ask(conflicts), ephemeral=True)
             return
         self._apply_assignments(self.selected_slot, scopes)
 
@@ -535,24 +535,24 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
         if not s["in_guild"]:
             admins = len(self.admin_guilds)
             admin_line = f"admin of **{admins}**" if admins else "not an admin anywhere yet"
-            return (f"📍 **You're in** a direct message with me\n"
-                    f"👤 **You** are in {len(self.cog.bot.guilds)} server(s) I'm in, {admin_line}\n\n"
+            return (f"**You're in** a direct message with me\n"
+                    f"**You** are in {len(self.cog.bot.guilds)} server(s) I'm in, {admin_line}\n\n"
                     "Adding a character to a channel happens in a server: run `/start` there "
                     "when you reach it.")
 
         guild, channel = s["guild"], s["channel"]
-        where = f"📍 **You're in** #{getattr(channel, 'name', 'this channel')} · **{guild.name}**\n"
+        where = f"**You're in** #{getattr(channel, 'name', 'this channel')} on **{guild.name}**\n"
         # A subscription is assigned to a server like any key, so where it is sold it is named.
         what = "subscription or API key" if s.get("sells") else "API key"
         if s["server_has_key"]:
-            key_line = f"🔑 **This server** has a {what} assigned"
+            key_line = f"**This server** has a {what} assigned"
             if s["server_key_held"]:
                 key_line += " (its free-tier Google key is not used here)"
         elif s["server_key_held"]:
-            key_line = ("🔑 **This server**'s only key is a free-tier Google key, which is not "
-                        "used for server messages — nothing here can generate")
+            key_line = ("**This server**'s only key is a free-tier Google key, which is not "
+                        "used for server messages, so nothing here can generate")
         else:
-            key_line = f"🔑 **This server** has no {what} assigned yet — nothing here can generate"
+            key_line = f"**This server** has no {what} assigned yet, so nothing here can generate"
         if s["missing_perms"] or s["child_gaps"]:
             key_line += "\n" + _permission_warning(s["missing_perms"], s["child_gaps"])
 
@@ -561,17 +561,17 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
             pitch = ("" if s["server_has_key"]
                      else "\n\n" + (SERVER_KEY_UNASSIGNED.format(server=guild.name)
                                     if s.get("usable_slot") else server_key_pitch(s.get("sells"))))
-            return f"{where}🛡️ **Your role** Server administrator\n{key_line}{pitch}"
-        role = "👤 **Your role** Member (not an administrator)\n"
+            return f"{where}**Your role** Server administrator\n{key_line}{pitch}"
+        role = "**Your role** Member (not an administrator)\n"
         # Who may seat a character, said on the step that seats one, and on Home until one is.
         if (self.focus.key != "seat") if self.focus else s["seated"]:
             return f"{where}{role}{key_line}"
         if s["can_cast"]:
-            note = ("This channel is on **Open casting** (anyone may add characters) — you "
+            note = ("This channel is on **Open casting** (anyone may add characters), so you "
                     "can add them here yourself.")
         else:
             note = ("Only admins can add characters to this channel.\n\n"
-                    "💡 **Want somewhere to test freely?** Make your own server — it's free "
+                    "**Want somewhere to test freely?** Make your own server. It's free "
                     "and takes about thirty seconds (**+** in your server list → *Create My "
                     "Own*). You'll be its admin, and `/invite` adds me to it. Your profiles "
                     "come with you: they belong to you, not to a server.")
@@ -584,11 +584,13 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
             return "🔒" if step.in_context(self.state) else "↗️"
         return "⬜"
 
-    def _checklist(self) -> str:
+    def _checklist(self, left_only: bool = False) -> str:
         lines = []
         focus = self.focus
         for number, step in enumerate(WIZARD_STEPS, start=1):
             mark = self._mark(step)
+            if left_only and mark == "✅":
+                continue
             if mark == "✅":
                 detail = step.done_detail(self.state) if step.done_detail else ""
             elif mark != "⬜":
@@ -617,16 +619,17 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
     def embed(self) -> discord.Embed:
         if self.screen == "tour":
             return discord.Embed(title=self.tour_page, description=WIZARD_TOUR[self.tour_page],
-                                 color=discord.Color.blurple()
-                                 ).set_author(name="MimicAI · Using it")
+                                 color=discord.Color.blurple()).set_footer(text="Using it")
 
         focus = self.focus
         if focus is None:
-            e = discord.Embed(title="MimicAI Home", description=self._banner(),
+            e = discord.Embed(title="MimicAI Home", description=f"{self._banner()}\n\n{WIZARD_HOME['intro']}",
                               color=discord.Color.green())
-            e.add_field(name="Your setup", value=self._checklist(), inline=False)
-            e.add_field(name="Where to?", value=self._home_text(), inline=False)
-            return e
+            # Only what is left: a step that can't be taken here, with why, or one skipped by Home.
+            if not all(self._done(s) for s in WIZARD_STEPS):
+                e.add_field(name="Still to do", value=self._checklist(left_only=True), inline=False)
+            vote, review = (url for _label, url in TOPGG_LINKS)
+            return e.set_footer(text=WIZARD_HOME["vote"].format(vote=vote, review=review))
         done = sum(1 for s in WIZARD_STEPS if self._done(s))
         e = discord.Embed(title="Getting Started", description=self._banner(),
                           color=(discord.Color.green() if done == len(WIZARD_STEPS)
@@ -640,18 +643,14 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
     def _offers_subscription(self) -> bool:
         return bool(self.state.get("sells") or self.state.get("subscribed"))
 
-    def _home_text(self) -> str:
-        session = WIZARD_HOME["session"]
-        if not _SEAT.available(self.state):
-            session += f" · *{_SEAT.blocker(self.state)}*"
-        lines = [WIZARD_HOME["intro"], WIZARD_HOME["character"], session,
-                 WIZARD_HOME["library"], WIZARD_HOME["settings"]]
-        if self._offers_subscription():
-            lines.append(WIZARD_HOME["subscription"])
-        return "\n".join(lines + [WIZARD_HOME["help"], WIZARD_HOME["vote"]])
-
     def render(self) -> Dict[str, Any]:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {**INTO_V2, "view": self.framed(self.embed())}
+
+    async def on_timeout(self):
+        # The words stay and the controls go (PanelView), with how to pick up again.
+        e = self.embed()
+        self.framed(e.set_footer(text="Setup closed. Run `/start` again: it picks up where you left off."))
+        await super().on_timeout()
 
     # --- view -------------------------------------------------------------
 
@@ -659,22 +658,26 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
         self.clear_items()
         if self.screen == "tour":
             self._build_tour()
+        elif self.screen == "characters" and self._home_names():  # none left: Home, not an empty list
+            self._build_characters()
         else:
             self._build_setup()
 
     def _build_setup(self):
         focus = self.focus
-        if focus is not None:
-            done = self._done(focus)
-            if focus.available(self.state) and (
-                    not done or (focus.repeatable and self.step_key == focus.key)):
-                for button in self._action_buttons(focus):
-                    self.add_item(button)
-            if done and self.step_key and self._next_incomplete() is not None:
-                add_button(self, "Next step ▸", self._act_next,
-                           style=discord.ButtonStyle.primary, row=0)
-            if focus.key == "key" and self.selected_slot and self.admin_guilds:
-                self._add_scope_select(row=1, placeholder="Use this key in servers you run...")
+        if focus is None:
+            self._build_home()
+            return
+        done = self._done(focus)
+        if focus.available(self.state) and (
+                not done or (focus.repeatable and self.step_key == focus.key)):
+            for button in self._action_buttons(focus):
+                self.add_item(button)
+        if done and self.step_key and self._next_incomplete() is not None:
+            add_button(self, "Next step ▸", self._act_next,
+                       style=discord.ButtonStyle.primary, row=0)
+        if focus.key == "key" and self.selected_slot and self.admin_guilds:
+            self._add_scope_select(row=1, placeholder="Use this key in servers you run...")
 
         options = []
         for number, step in enumerate(WIZARD_STEPS, start=1):
@@ -686,17 +689,10 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
 
         add_button(self, "🔄 Refresh", self._act_refresh, style=discord.ButtonStyle.secondary,
                    row=3)
+        add_button(self, "📖 Guide", self._act_guide, style=discord.ButtonStyle.secondary, row=3)
         # Not before: what there is to do once it talks is noise while it cannot.
-        if focus is None:
-            self._build_home()
-            add_button(self, "❓ Help", self._act_help, row=3)
-            add_button(self, "Using it ▸", self._act_tour, style=discord.ButtonStyle.primary,
-                       row=3)
-            add_topgg_links(self, row=4)
-        else:
-            add_button(self, "📖 Guide", self._act_guide, style=discord.ButtonStyle.secondary, row=3)
-            if self._settled():
-                add_button(self, "🏠 Home", self._act_home, row=3)
+        if self._settled():
+            add_button(self, "🏠 Home", self._act_home, row=3)
 
     def _home_names(self) -> List[Tuple[str, str]]:
         """(name, kind) for each character Home's dropdown offers, from the state's own read."""
@@ -704,16 +700,29 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
                 + [(n, "Borrowed") for n in self.state["borrowed"]])
 
     def _build_home(self):
-        """Home's controls. Each opens the screen its command opens, as a new message."""
-        add_button(self, "Session", self._act_cast, emoji="🎬", row=0,
-                   disabled=not _SEAT.available(self.state))
-        add_button(self, "Library", self._act_library, emoji="🏛️", row=0)
-        add_button(self, "Settings", self._act_settings, emoji="⚙️", row=0)
-        if self._offers_subscription():
-            add_button(self, "Subscription", self._act_subscribe, emoji="⭐", row=0)
+        """Home: one dropdown. A choice opens the screen its command opens, as a new message,
+        bar the three that turn this one: the character list, Using it and Setup."""
+        acts = {"character": self._act_characters, "session": self._act_cast,
+                "library": self._act_library, "settings": self._act_settings,
+                "subscription": self._act_subscribe, "tour": self._act_tour,
+                "help": self._act_help, "setup": self._act_setup}
+        if not self._home_names():
+            del acts["character"]
+        if not self._offers_subscription():
+            del acts["subscription"]
+        self._home_acts = acts
+        options = []
+        for key in acts:
+            label, about = WIZARD_HOME[key]
+            # Listed with why, never hidden: an option can't be greyed. Picking it says it in full.
+            if key == "session" and not _SEAT.available(self.state):
+                about = f"Not here: {_SEAT.blocker(self.state)}"
+            options.append(discord.SelectOption(label=label, value=key, description=about[:100]))
+        add_select(self, options, self._act_go, placeholder="What would you like to do?", row=0)
+
+    def _build_characters(self):
+        """Home's Manage a character: the dropdown becomes your characters, paged."""
         names = self._home_names()
-        if not names:
-            return
         pages = -(-len(names) // _HOME_PAGE)
         self.home_page = max(0, min(self.home_page, pages - 1))
         start = self.home_page * _HOME_PAGE
@@ -721,27 +730,17 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
         options = paged_nav_options(self.home_page, pages, nav_suffix=" of characters") + [
             discord.SelectOption(label=name[:100], value=f"p:{name}", description=kind)
             for name, kind in names[start:start + _HOME_PAGE]]
-        add_select(self, options, self._act_manage, placeholder="🎭 Manage a character...", row=1)
+        add_select(self, options, self._act_manage, placeholder="Which character?", row=0)
+        add_button(self, "Back", self._act_back, row=1)
 
     def _build_tour(self):
         options = [discord.SelectOption(label=page, value=page,
                                         default=(page == self.tour_page))
                    for page in WIZARD_TOUR]
         select = ui.Select(placeholder="Choose a topic...", options=options, row=0)
-
-        async def pick(interaction: discord.Interaction):
-            self.tour_page = select.values[0]
-            self._build_view()
-            await interaction.response.edit_message(**self.render())
-
-        select.callback = pick
+        select.callback = lambda interaction: self._show(interaction, tour_page=select.values[0])
         self.add_item(select)
-
-        async def go_back(interaction: discord.Interaction):
-            self.screen, self.step_key = "setup", None
-            self._build_view()
-            await interaction.response.edit_message(**self.render())
-        add_button(self, "◂ Setup", go_back, style=discord.ButtonStyle.primary, row=1)
+        add_button(self, "Back", self._act_back, style=discord.ButtonStyle.primary, row=1)
 
         add_button(self, "📖 Guide", self._act_guide, style=discord.ButtonStyle.secondary, row=1)
 
@@ -828,24 +827,41 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
     # deferred_channel_message rather than a message update, so the view it opens edits
     # a NEW ephemeral message and this one is still on screen to refresh afterwards.
 
-    async def _act_pick_step(self, interaction: discord.Interaction):
-        self.step_key = interaction.data["values"][0]
+    async def _show(self, interaction: discord.Interaction, **changes):
+        """Set what is on screen and redraw this message in place."""
+        for name, value in changes.items():
+            setattr(self, name, value)
         self._build_view()
         await interaction.response.edit_message(**self.render())
 
+    async def _act_pick_step(self, interaction: discord.Interaction):
+        await self._show(interaction, step_key=interaction.data["values"][0])
+
     async def _act_next(self, interaction: discord.Interaction):
-        self.step_key = None
-        self._build_view()
-        await interaction.response.edit_message(**self.render())
+        await self._show(interaction, step_key=None)
+
+    async def _act_go(self, interaction: discord.Interaction):
+        """Home's dropdown. A choice answered in a new message or a form clears its pick, or
+        picking it again would send nothing."""
+        act = self._home_acts.get(interaction.data["values"][0], self._act_refresh)
+        await act(interaction)
+        await redraw_select(interaction, self.original_interaction, self)
+
+    async def _act_characters(self, interaction: discord.Interaction):
+        await self._show(interaction, screen="characters")
+
+    async def _act_back(self, interaction: discord.Interaction):
+        await self._show(interaction, screen="setup")
+
+    async def _act_setup(self, interaction: discord.Interaction):
+        await self._show(interaction, step_key=WIZARD_STEPS[0].key)
 
     async def _act_refresh(self, interaction: discord.Interaction):
         await interaction.response.defer()
         await self._repaint()
 
     async def _act_home(self, interaction: discord.Interaction):
-        self.step_key = HOME
-        self._build_view()
-        await interaction.response.edit_message(**self.render())
+        await self._show(interaction, step_key=HOME)
 
     async def _act_settings(self, interaction: discord.Interaction):
         if await refuse_unregistered(self.cog, interaction):
@@ -862,16 +878,12 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
         prev_page, jump_page, next_page = PAGE_NAV_VALUES
         if value == jump_page:
             async def jump(inner: discord.Interaction, page: int):
-                self.home_page = page
-                self._build_view()
-                await inner.response.edit_message(**self.render())
+                await self._show(inner, home_page=page)
             pages = -(-len(self._home_names()) // _HOME_PAGE)
             await interaction.response.send_modal(PageJumpModal(pages, jump, zero_indexed=True))
             return
         if value in (prev_page, next_page):
-            self.home_page += -1 if value == prev_page else 1
-            self._build_view()
-            await interaction.response.edit_message(**self.render())
+            await self._show(interaction, home_page=self.home_page + (-1 if value == prev_page else 1))
             return
         # `/profile manage`'s own path: a character deleted since this was drawn is offered
         # its closest matches, not an error.
@@ -880,18 +892,17 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
             await self.cog._manage_profile(interaction, value.removeprefix("p:"), deferral)
         finally:
             await deferral
+        await redraw_select(interaction, self.original_interaction, self)
 
     async def _act_tour(self, interaction: discord.Interaction):
-        self.screen = "tour"
-        self._build_view()
-        await interaction.response.edit_message(**self.render())
+        await self._show(interaction, screen="tour")
 
     async def _act_guide(self, interaction: discord.Interaction):
         focus = self.focus if self.screen == "setup" else None
         category, page = focus.help_ref if focus else (None, None)
         view = DropdownContentView(HELP_CATEGORIES, "MimicAI Help & Documentation",
                                    start_category=category, start_page=page)
-        await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.render(), ephemeral=True)
 
     async def _act_use_here(self, interaction: discord.Interaction):
         """A key you already hold, made this server's: one added before it was automatic."""
@@ -961,8 +972,12 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
         # by a button, and a view can outlive both the permissions of the person holding
         # it and the channel's policy -- so it is re-probed at the point of use rather
         # than trusted from when the message was drawn.
-        if not self.state["in_guild"] or not (
-                self.state["is_admin"]
+        if not self.state["in_guild"]:
+            await interaction.response.send_message(embed=text_embed(
+                "Sessions run in server channels. Run `/start` in one to add a character there."),
+                ephemeral=True)
+            return
+        if not (self.state["is_admin"]
                 or self.cog.session_manager.cast_policy_for_channel(
                     self.state["guild"].id, self.original_interaction.channel_id
                 ) == CAST_POLICY_OPEN):
@@ -984,18 +999,17 @@ class StartWizardView(BlockedGuard, TimeoutCleanupMixin, KeyScopeMixin, ui.View)
     async def update_display(self):
         """Paints onto the command interaction's own deferred response.
 
-        Not a followup: TimeoutCleanupMixin strips this view through
+        Not a followup: the timeout strips this view's controls through
         `original_interaction.edit_original_response`, so the view has to *be* the
         original response or the timeout tidies away an empty placeholder and leaves
-        the wizard sitting there with dead buttons -- the exact failure that mixin
-        exists to prevent.
+        the wizard sitting there with dead controls.
         """
         await self.original_interaction.edit_original_response(**self.render())
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: ui.Item):
         print(f"Error in StartWizardView: {type(error).__name__}({error})")
         try:
-            message = "Something went wrong there. Press 🔄 Refresh and try again."
+            message = "Something went wrong there. Try again, or run `/start` again."
             if interaction.response.is_done():
                 await interaction.followup.send(embed=text_embed(message), ephemeral=True)
             else:
@@ -1054,12 +1068,14 @@ async def open_generate(cog: 'MimicCog', interaction: discord.Interaction):
         await interaction.response.send_modal(NewProfileModal(cog))
         return
     title = draft.draft.get("display_name") or draft.profile_name
-    await interaction.response.send_message(embed=text_embed(
+    await interaction.response.send_message(view=ResumeDraftView(cog, interaction, draft).framed(text_embed(
         f"📝 **You have an unsaved draft:** {title}, to be saved as `{draft.profile_name}`.\n"
-        "Reopen it, or start a new character."), view=ResumeDraftView(cog, interaction, draft), ephemeral=True)
+        "Reopen it, or start a new character.")), ephemeral=True)
 
 
-class ResumeDraftView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class ResumeDraftView(PanelView):
+    strip_on_timeout = True
+
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, draft):
         super().__init__(timeout=120)
         self.cog = cog
@@ -1070,8 +1086,8 @@ class ResumeDraftView(BlockedGuard, TimeoutCleanupMixin, ui.View):
 
     async def reopen(self, interaction: discord.Interaction):
         if self.draft.is_finished() or self.draft.saved:
-            await interaction.response.edit_message(embed=text_embed(
-                "That draft was saved, discarded or has expired."), view=None)
+            await interaction.response.edit_message(view=panel(text_embed(
+                "That draft was saved, discarded or has expired.")))
             return
         await self.draft.reopen(interaction)
         if self.draft.is_finished():

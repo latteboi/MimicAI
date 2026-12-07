@@ -1976,6 +1976,8 @@ class SessionManager:
             surviving.append(trigger)
         if cancelled:
             cancelled.clear()
+        # Every drain passes here, so this is where /cancel's record of them is kept.
+        session.runtime.in_hand.extend(surviving)
         return surviving
 
     @staticmethod

@@ -16,7 +16,7 @@ from .reply import ReplyText, reply_gen_config
 from ...gui.gui_sessions import WhisperActionView, WhisperCancelView
 from ...managers.session_manager import feature_allowed, feature_refusal, intern_turn
 from ...managers.session_history import build_history_for_participant, compaction_enabled, reader_clock, timestamps_shown
-from ...gui.base_components import dismissible, text_embed
+from ...gui.base_components import closed_panel, dismissible, panel, text_embed
 from ...managers.session_state import Session
 
 
@@ -77,8 +77,8 @@ class WhisperMixin:
             # notice is then edited into the placeholder rather than replaced, so this costs
             # no extra message when the channel was busy and none at all when it was not.
             if session.runtime.busy():
-                waiting_msg = await interaction.followup.send(embed=text_embed(WHISPER_WAITING_NOTICE), view=cancel,
-                                                              ephemeral=True, wait=True)
+                waiting_msg = await interaction.followup.send(
+                    view=cancel.framed(text_embed(WHISPER_WAITING_NOTICE)), ephemeral=True, wait=True)
 
             if not await self.cog.session_manager._wait_for_session_flags(
                 session, SESSION_BUSY_FLAGS, WHISPER_BUSY_WAIT_TIMEOUT_SECONDS
@@ -86,7 +86,7 @@ class WhisperMixin:
                 timed_out = (f"The session is still busy after {int(WHISPER_BUSY_WAIT_TIMEOUT_SECONDS)}s. "
                              "Your whisper was not sent \u2014 try again in a moment.")
                 if waiting_msg:
-                    await waiting_msg.edit(content=None, embed=text_embed(timed_out), view=None)
+                    await waiting_msg.edit(view=panel(text_embed(timed_out)))
                 else:
                     await interaction.followup.send(embed=text_embed(timed_out), ephemeral=True)
                 return
@@ -107,14 +107,15 @@ class WhisperMixin:
     async def _whisper_reply(self, interaction: discord.Interaction, session: Session,
                              target_participant: Dict, p_settings: Dict, history,
                              placeholder_msg, custom_emoji: str, display_name: str, avatar_url,
-                             log_context: str) -> ReplyText:
+                             log_context: str, draw=None) -> ReplyText:
         """One whispered reply, made the way a session reply is: `_attempt_reply`'s primary
         and fallback race, then `_reply_text`'s text, sources and warnings.
 
         Whispers used to build one model and call it: no fallback at all, though they read
         one, and a block reason of their own wording. Private by construction still -- the
-        placeholder is the whisperer's ephemeral embed, and the caller puts the warnings in
-        it rather than in the channel.
+        placeholder is the whisperer's ephemeral card, and the caller puts the warnings in
+        it rather than in the channel. `draw(text)` draws a tick on that card: it is
+        Components V2, which the heartbeat cannot edit as an embed.
         """
         owner_id, profile_name = target_participant['owner_id'], target_participant['profile_name']
         refusal = self.cog.content_rating.placement_refusal(owner_id, profile_name, interaction.channel)
@@ -138,7 +139,7 @@ class WhisperMixin:
         names = [interaction.user.name, *(p['profile_name'] for p in session.profiles),
                  *self._participant_names(session)]
         state_container = {"custom_emoji": custom_emoji, "placeholder_msg": placeholder_msg,
-                           "message_type": "embed"}
+                           "message_type": "embed", "draw": draw}
         try:
             attempt = await self._attempt_reply(
                 channel=interaction.channel,
@@ -253,26 +254,31 @@ class WhisperMixin:
         contents_for_api_call = self._whisper_history(
             session, session.unified_log, bot_pid, p_settings, whisper_turn)
 
-        placeholder_embed = self._whisper_embed(interaction, self._placeholder(custom_emoji), display_name, avatar_url,
-                                                whisper_message, interaction.created_at)
+        def card(text: str) -> discord.Embed:
+            return self._whisper_embed(interaction, text, display_name, avatar_url,
+                                       whisper_message, interaction.created_at)
+
+        placeholder_embed = card(self._placeholder(custom_emoji))
         if waiting_msg is not None:
-            placeholder_msg = await waiting_msg.edit(content=None, embed=placeholder_embed)
+            placeholder_msg = await waiting_msg.edit(view=cancel.framed(placeholder_embed))
         else:
-            placeholder_msg = await interaction.followup.send(embed=placeholder_embed, view=cancel, ephemeral=True, wait=True)
+            placeholder_msg = await interaction.followup.send(view=cancel.framed(placeholder_embed),
+                                                              ephemeral=True, wait=True)
+
+        async def draw(text: str):
+            await placeholder_msg.edit(view=cancel.framed(card(text)))
 
         try:
             reply = await self._whisper_reply(
                 interaction, session, target_participant, p_settings, contents_for_api_call,
-                placeholder_msg, custom_emoji, display_name, avatar_url, "whisper")
+                placeholder_msg, custom_emoji, display_name, avatar_url, "whisper", draw)
         except asyncio.CancelledError:
             return
         cancel.task = None  # Landed: from here it is logged, and Cancel is too late.
 
         if reply.blocked:
             # Nothing is logged: the character said nothing, and the whisper is theirs to send again.
-            await placeholder_msg.edit(embed=self._whisper_embed(
-                interaction, self._whisper_display(reply), display_name, avatar_url, whisper_message,
-                interaction.created_at), view=None)
+            await placeholder_msg.edit(view=panel(card(self._whisper_display(reply))))
             return
 
         # Recorded with its citations, as a session turn is; the warnings are shown, never
@@ -318,10 +324,7 @@ class WhisperMixin:
         # raised AttributeError inside the callback and surfaced as "This interaction
         # failed" -- which is why Delete and Regenerate did nothing at all.
         view = WhisperActionView(self.cog, interaction, whisper_turn_id, response_turn_id, target_participant, whisper_message)
-        resp_msg = await placeholder_msg.edit(
-            embed=self._whisper_embed(interaction, self._whisper_display(reply, now), display_name, avatar_url,
-                                      whisper_message, interaction.created_at),
-            view=view)
+        resp_msg = await placeholder_msg.edit(view=view.framed(card(self._whisper_display(reply, now))))
 
         # Inject the message ID back into the log turn
         if resp_msg:
@@ -329,11 +332,11 @@ class WhisperMixin:
             await self.cog.session_manager.flush_session((interaction.channel_id, None, None), session_type)
 
     async def _execute_whisper_regeneration(self, interaction: discord.Interaction, whisper_turn_id: str, response_turn_id: str, target_participant: Dict, whisper_message: str,
-                                            keep: Optional[discord.ui.View] = None):
+                                            keep):
         """Gate, claim, run, release -- the same contract as _execute_whisper.
 
-        `keep` is the screen it was pressed on, when that is not a whisper card (Whisper
-        History): the new reply is drawn on it with its controls, and Cancel brings it back.
+        `keep` is the screen it was pressed on, a whisper card's actions or Whisper History:
+        the new reply is drawn on it with its controls, and Cancel brings back what it showed.
 
         This is a component interaction, so the 3-second response deadline is what decides
         the shape: the waiting notice has to *be* the response, and the placeholder then
@@ -354,13 +357,12 @@ class WhisperMixin:
             return
 
         # Cancelled, the card goes back to the reply it was showing, its buttons with it.
-        cancel = WhisperCancelView(self.cog, interaction.message.embeds[0], keep or WhisperActionView(
-            self.cog, interaction, whisper_turn_id, response_turn_id, target_participant, whisper_message))
+        cancel = WhisperCancelView(self.cog, keep._shown_embed, keep)
         session.runtime.whisper_waiting += 1
         answered = False
         try:
             if session.runtime.busy():
-                await interaction.response.edit_message(content=None, embed=text_embed(WHISPER_WAITING_NOTICE), view=cancel)
+                await interaction.response.edit_message(view=cancel.framed(text_embed(WHISPER_WAITING_NOTICE)))
                 answered = True
 
             if not await self.cog.session_manager._wait_for_session_flags(
@@ -369,7 +371,7 @@ class WhisperMixin:
                 timed_out = (f"The session is still busy after {int(WHISPER_BUSY_WAIT_TIMEOUT_SECONDS)}s. "
                              "Nothing was regenerated \u2014 try again in a moment.")
                 if answered:
-                    await interaction.edit_original_response(content=None, embed=dismissible(text_embed(timed_out)), view=None)
+                    await interaction.edit_original_response(view=closed_panel(timed_out))
                 else:
                     await interaction.response.send_message(embed=text_embed(timed_out), ephemeral=True)
                 return
@@ -398,21 +400,26 @@ class WhisperMixin:
         # When the whisper was sent, not this press: from the log, which the card was drawn from.
         whispered_at = next((turn_posted_at(t) for t in session.unified_log
                              if t.get("turn_id") == whisper_turn_id), None)
-        placeholder_embed = self._whisper_embed(interaction, self._placeholder(custom_emoji), display_name, avatar_url,
-                                                whisper_message, whispered_at)
+        def card(text: str) -> discord.Embed:
+            return self._whisper_embed(interaction, text, display_name, avatar_url, whisper_message, whispered_at)
+
+        placeholder_embed = card(self._placeholder(custom_emoji))
         if answered:
             # The waiting notice already consumed the interaction response.
-            await interaction.edit_original_response(content=None, embed=placeholder_embed, view=cancel)
+            await interaction.edit_original_response(view=cancel.framed(placeholder_embed))
         else:
-            await interaction.response.edit_message(embed=placeholder_embed, view=cancel)
+            await interaction.response.edit_message(view=cancel.framed(placeholder_embed))
         placeholder_msg = await interaction.original_response()
+
+        async def draw(text: str):
+            await interaction.edit_original_response(view=cancel.framed(card(text)))
 
         # Reconstruct context for AI
         log = session.unified_log
         indices = {t.get("turn_id"): i for i, t in enumerate(log)
                    if t.get("turn_id") in (whisper_turn_id, response_turn_id)}
         if response_turn_id not in indices:
-            await interaction.edit_original_response(embed=dismissible(text_embed("Original response not found in log.")), view=None)
+            await interaction.edit_original_response(view=closed_panel("Original response not found in log."))
             return
         # The log as it stood when the whisper was sent, and the whisper as it was logged.
         cut = indices.get(whisper_turn_id, indices[response_turn_id])
@@ -424,16 +431,15 @@ class WhisperMixin:
         try:
             reply = await self._whisper_reply(
                 interaction, session, target_participant, p_settings, participant_history,
-                placeholder_msg, custom_emoji, display_name, avatar_url, "whisper_regen")
+                placeholder_msg, custom_emoji, display_name, avatar_url, "whisper_regen", draw)
         except asyncio.CancelledError:
             return
         cancel.task = None  # Landed: from here it is logged, and Cancel is too late.
 
         if reply.blocked:
             # The old reply stays in the log; this one only says why it was not replaced.
-            await interaction.edit_original_response(embed=self._whisper_embed(
-                interaction, ("Regeneration failed.\n\n" + self._whisper_display(reply))[:4096],
-                display_name, avatar_url, whisper_message, whispered_at), view=cancel.restore_view)
+            await interaction.edit_original_response(view=cancel.restore_view.framed(
+                card(("Regeneration failed.\n\n" + self._whisper_display(reply))[:4096])))
             return
 
         response_text = reply.text
@@ -463,6 +469,4 @@ class WhisperMixin:
         # its entire body is gated on is_hydrated, so the log never got released.
 
         await interaction.edit_original_response(
-            embed=self._whisper_embed(interaction, self._whisper_display(reply, replied_at), display_name,
-                                      avatar_url, whisper_message, whispered_at),
-            view=cancel.restore_view)
+            view=cancel.restore_view.framed(card(self._whisper_display(reply, replied_at))))

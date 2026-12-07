@@ -27,7 +27,7 @@ from .storage_manager import IOManager
 from .session_manager import NEW_SESSION_COMPACTION
 from .session_state import Session
 from .session_history import build_history_for_participant, compaction_enabled, timestamps_shown
-from ..gui.base_components import refuse_unregistered, text_embed
+from ..gui.base_components import PanelView, refuse_unregistered, text_embed
 
 MAX_EMOJI_SIZE_BYTES = 256 * 1024  # Discord's limit on an uploaded emoji, app or guild.
 # The placeholder to fall back to when a custom one cannot be made to render on a child.
@@ -305,7 +305,7 @@ class ChildBotManager:
             embed.add_field(name="Profile Name", value=str(profile_name) if profile_name else "Unknown", inline=True)
 
             if owner_id and interaction.user.id == int(owner_id):
-                class InProcessPresenceView(discord.ui.View):
+                class InProcessPresenceView(PanelView):
                     def __init__(view_self, b_id):
                         super().__init__(timeout=120)
                         view_self.b_id = b_id
@@ -381,7 +381,7 @@ class ChildBotManager:
                         await self.handle_child_bot_presence({"bot_id": view_self.b_id, "presence": {"activity_type": None, "activity_text": None, "activity_url": None}})
                         await i.response.send_message(embed=text_embed("Activity cleared."), ephemeral=True)
 
-                await interaction.response.send_message(embed=embed, view=InProcessPresenceView(bot_id), ephemeral=True)
+                await interaction.response.send_message(view=InProcessPresenceView(bot_id).framed(embed), ephemeral=True)
             else:
                 await interaction.response.send_message(embed=embed, ephemeral=True)
 

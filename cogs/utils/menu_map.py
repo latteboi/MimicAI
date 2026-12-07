@@ -59,6 +59,11 @@ _STATIC_DASHBOARDS = [
                 "Step 5 Say something to it: no button; just talk in the channel",
                 "Refresh re-probes; Guide opens the manual (/help → Docs) at the current step's page",
             ]),
+            ("Home (once nothing is left to set up where you ran it)", [
+                "One dropdown, What would you like to do?: Manage a character (then pick which), "
+                "Session (this channel's cast editor; where you can't use it, it says why), Library, "
+                "Settings, Subscription (where sold), Using it, Help, and Setup (back to the steps)",
+            ]),
             ("Using it (once setup is done)", [
                 "Just talk to it; Other ways to talk; Memory; Pictures and voice; "
                 "When something is wrong",
@@ -68,12 +73,12 @@ _STATIC_DASHBOARDS = [
     (
         "`/help` (anywhere; answers only you)",
         [
-            ("Home", [
+            ("Home (one dropdown, What would you like to do?; above it, how many tickets have something new)", [
                 "Docs: the manual, browsed by category and page",
                 "Ask MimicGuide: a form for one question, answered from the docs, only to you",
                 "MimicGuide here / Remove MimicGuide: the guide into this channel's session or out; "
-                "administrators, or anyone under Open casting; servers only, greyed with the reason",
-                "Tickets (n new): your support tickets; without an account, only Report a message",
+                "administrators, or anyone under Open casting; servers only; where you can't, its line says why",
+                "Tickets: your support tickets; without an account, only Report a message",
             ]),
             ("Tickets", [
                 "Your tickets, a bell on any with something new; a dropdown opens one",
@@ -90,7 +95,9 @@ _STATIC_DASHBOARDS = [
     (
         "`/settings` (anywhere; answers only you)",
         [
-            ("Home", ["Integration summary: key slots, server assignments (and child bots, for the bot owner)"]),
+            ("Home", ["Integration summary: key slots, server assignments (and child bots, for the bot owner)",
+                      "What would you like to do? dropdown: About Me, API Keys, Override Defaults "
+                      "(and Child Bots, for the bot owner). Each screen has Back, to Home"]),
             ("API Keys", [
                 "Four key slots: Google Gemini 1-2, OpenRouter 1-2",
                 "Submit Key / Edit Key / Delete Key on the selected slot",

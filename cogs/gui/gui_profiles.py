@@ -34,10 +34,11 @@ if TYPE_CHECKING:
 
 from .base_components import (
     BlockedGuard,
-    BaseBulkProfileView, ConfigModal, ActionTextInputModal, TimeoutCleanupMixin,
+    BaseBulkProfileView, ConfigModal, ActionTextInputModal,
     ReportErrorMixin, add_button, add_select, redraw_select, build_pagination_controls, report_form_error,
     build_confirm_view, invalidate_model_cache, PageJumpModal, paged_nav_options,
-    refuse_unregistered, add_topgg_links, PanelView, closed_panel, fit_texts, INTO_V2,
+    refuse_unregistered, add_topgg_links, PanelView, closed_panel, fit_texts, INTO_V2, V2_TEXT_LIMIT,
+    panel,
 )
 from ..services.api.openrouter_catalogue import (
     AUTHOR_PREFIX, BROWSE_CHEAPEST, BROWSE_POPULAR, BROWSE_TRENDING,
@@ -558,7 +559,7 @@ def _bulk_sub(view_factory: str):
     """
     async def run(wizard, interaction):
         sub = globals()[view_factory](wizard)
-        await interaction.response.edit_message(embed=sub.embed(), view=sub)
+        await interaction.response.edit_message(view=sub.framed(sub.embed()))
     return run
 
 
@@ -1618,8 +1619,7 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
     async def close_child(self, interaction: discord.Interaction):
         """Done on a screen with a message of its own (memories, training, lore, the style
         guide): it closes, and the dashboard above shows what was changed there."""
-        await interaction.response.edit_message(
-            content=None, embed=dismissible(text_embed("Back on the dashboard above.")), view=None)
+        await interaction.response.edit_message(view=closed_panel("Back on the dashboard above."))
         try:
             await self._refresh_dashboard()
         except discord.HTTPException:
@@ -1696,17 +1696,17 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
     async def _act_view_guidance(self, interaction: discord.Interaction):
         view = GuidanceView(self.cog, interaction,
                             self.cog.profile_manager._get_profile_prompts(self.user_id, self.profile_name) or {})
-        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(view.embed()), ephemeral=True)
 
     async def _act_models(self, interaction: discord.Interaction, profile: Dict[str, Any]):
         view = SingleProfileModelView(self.cog, self.original_interaction, self.profile_name,
                                       is_borrowed=self.is_borrowed, user_id=self.user_id)
-        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(view.embed()), ephemeral=True)
 
     async def _act_thinking(self, interaction: discord.Interaction, profile: Dict[str, Any]):
         view = SingleProfileThinkingView(self.cog, self.original_interaction, self.profile_name,
                                          is_borrowed=self.is_borrowed, user_id=self.user_id)
-        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(view.embed()), ephemeral=True)
 
     async def _act_image_output(self, interaction: discord.Interaction, profile: Dict[str, Any]):
         await self._open_media_options(interaction, "image")
@@ -1722,7 +1722,7 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         view = SingleProfileMediaOptionsView(self.cog, self.original_interaction, self.profile_name,
                                              mode, is_borrowed=self.is_borrowed, user_id=self.user_id,
                                              voice_samples=samples)
-        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(view.embed()), ephemeral=True)
 
     async def _act_manage_ltm(self, interaction: discord.Interaction, profile: Dict[str, Any]):
         view = DataManageView(self.cog, interaction, self.profile_name, self.is_borrowed,
@@ -1833,7 +1833,7 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
                 # Stopped first: this dashboard's timeout would otherwise overwrite the
                 # message, and with it the copy's dashboard if that was opened here.
                 self.stop()
-                await self.original_interaction.edit_original_response(view=OpenDashboardPanel(
+                await self.original_interaction.edit_original_response(view=OpenDashboardView(
                     self.cog, self.original_interaction, new_name, f"Duplicated to '{new_name}'."))
             else:
                 await self._close(f"Duplicate failed: {msg}")
@@ -1863,8 +1863,8 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
             )
             
             if success:
-                await i.followup.send(embed=text_embed(f"✅ {msg}"), ephemeral=True,
-                                      view=OpenDashboardView(self.cog, i, target_name))
+                await i.followup.send(ephemeral=True, view=OpenDashboardView(
+                    self.cog, i, target_name).framed(text_embed(f"✅ {msg}")))
             else:
                 await i.followup.send(embed=text_embed(f"❌ **Conversion Failed:** {msg}"), ephemeral=True)
 
@@ -1902,14 +1902,14 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
                        f"from **Library Intro** on this tab.\n{PUBLISHED_REVIEW_LINE}" if listed
                        else f"**{self.profile_name}** was not published. {reason or ''}".strip())
             if listed:
-                extra["view"] = add_topgg_links(ui.View(timeout=None))
-        await interaction.followup.send(embed=text_embed(message), ephemeral=True, **extra)
+                extra["view"] = add_topgg_links(PanelView(timeout=None)).framed(text_embed(message))
+        await interaction.followup.send(**(extra or {"embed": text_embed(message)}), ephemeral=True)
         self._build_view()
         await self._refresh_dashboard(interaction)
 
     async def _handle_borrowers(self, interaction):
         view = BorrowersView(self.cog, interaction, self.user_id, self.profile_name)
-        await interaction.response.send_message(embed=view.build_embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(view.build_embed()), ephemeral=True)
 
     async def _handle_delete(self, interaction):
         async def confirm_delete(i: discord.Interaction):
@@ -1917,11 +1917,13 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
             if await self.cog.profile_manager.delete_profiles(self.user_id, [self.profile_name]):
                 await self._close(f"Profile '{self.profile_name}' deleted.")
         confirm_view = build_confirm_view("Confirm Deletion", confirm_delete, interaction)
-        await interaction.response.send_message(embed=text_embed(f"Delete profile '{self.profile_name}'?"), view=confirm_view, ephemeral=True)
+        await interaction.response.send_message(
+            view=confirm_view.framed(text_embed(f"Delete profile '{self.profile_name}'?")), ephemeral=True)
 
     async def _handle_timezone(self, interaction, profile, is_borrowed):
         view = SingleProfileTimezoneView(self.cog, self, profile, is_borrowed)
-        await interaction.response.send_message(embed=text_embed(view._get_header_content()), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(text_embed(view._get_header_content())),
+                                                ephemeral=True)
 
     async def _close(self, text: str):
         """The dashboard closed for good, saying why: a V2 message takes no embed again."""
@@ -1933,19 +1935,23 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         except: pass
 
 
-class OpenDashboardView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class OpenDashboardView(PanelView):
     """Open Dashboard under a newly created profile's confirmation, opening it in that message's place.
 
     `original_interaction` is whichever one owns the confirmation, so the expiry takes
-    the button off the right message.
+    the button off the right message. `text` is the confirmation, where the caller has it.
     """
+    strip_on_timeout = True
 
-    def __init__(self, cog: 'MimicCog', original_interaction: discord.Interaction, profile_name: str):
+    def __init__(self, cog: 'MimicCog', original_interaction: discord.Interaction, profile_name: str,
+                 text: Optional[str] = None):
         super().__init__(timeout=600)
         self.cog = cog
         self.original_interaction = original_interaction
         self.profile_name = profile_name
         add_button(self, "Open Dashboard", self.open_dashboard, style=discord.ButtonStyle.blurple)
+        if text is not None:
+            self.framed(text_embed(text))
 
     async def open_dashboard(self, interaction: discord.Interaction):
         self.stop()
@@ -1953,24 +1959,10 @@ class OpenDashboardView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         await self.cog._open_profile_manage(interaction, self.profile_name, repaint=True)
 
 
-class OpenDashboardPanel(PanelView):
-    """`OpenDashboardView` where a dashboard was: that message is V2 for good."""
-
-    open_dashboard = OpenDashboardView.open_dashboard
-
-    def __init__(self, cog: 'MimicCog', original_interaction: discord.Interaction, profile_name: str,
-                 text: str):
-        super().__init__(timeout=600)
-        self.cog = cog
-        self.original_interaction = original_interaction
-        self.profile_name = profile_name
-        add_button(self, "Open Dashboard", self.open_dashboard, style=discord.ButtonStyle.blurple)
-        self.framed(text_embed(text))
-
-
-class GuidanceView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class GuidanceView(PanelView):
     """MimicAI's Guidance: one page per Instructions box. The text is resolved as the prompt
     builder resolves it, so a /mod override is what shows."""
+    strip_on_timeout = True
 
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, ticked: Dict[str, Any]):
         super().__init__(timeout=300)
@@ -1989,12 +1981,13 @@ class GuidanceView(BlockedGuard, TimeoutCleanupMixin, ui.View):
     async def _turn(self, interaction: discord.Interaction, delta: int):
         self.current_page += delta
         self._build()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.embed()))
 
     def embed(self) -> discord.Embed:
         title, does, text = self.pages[self.current_page]
-        if len(text) > 3800:  # only a long /mod override; an embed holds 4,096
-            text = text[:3799] + "…"
+        room = V2_TEXT_LIMIT - 20 - len(title) - len(does)  # the page, as a V2 message holds it
+        if len(text) > room:  # only a long /mod override
+            text = text[:room - 1] + "…"
         # ??? has neither, and its page says no more than its name.
         return text_embed(f"{does}\n```\n{text}\n```" if does else "???", title=title)
 
@@ -2006,6 +1999,7 @@ class TokenAdviceView(PanelView):
     Its dropdown is the dashboard's own (`dropdown_callback`), so a setting opened from
     here runs exactly as it does from its tab, and returns to the dashboard as it would.
     """
+    strip_on_timeout = True
 
     def __init__(self, parent: 'ProfileManageView'):
         super().__init__(timeout=300)
@@ -2081,6 +2075,7 @@ class ProfileFunctionView(PanelView):
     with Reset bonds on the next row) -- which is the cap, not a margin. A fourth toggle on
     one screen, or a toggle added beside three choices, needs this to wrap first.
     """
+    strip_on_timeout = True
 
     def __init__(self, parent: 'ProfileManageView', action: '_Action'):
         super().__init__(timeout=300)
@@ -2739,7 +2734,7 @@ class MediaOptionsMixin:
         return options, f"Choose a voice ({len(offered)} on this model)..."
 
 
-class SingleProfileMediaOptionsView(BlockedGuard, MediaOptionsMixin, ui.View):
+class SingleProfileMediaOptionsView(MediaOptionsMixin, PanelView):
     """Image output settings and TTS voice for one profile, written as they are chosen.
 
     One view over both subjects rather than two near-identical ones: they differ only
@@ -2781,7 +2776,7 @@ class SingleProfileMediaOptionsView(BlockedGuard, MediaOptionsMixin, ui.View):
             self.user_id, self.profile_name, data, self.is_borrowed)
 
     def _render(self) -> Dict[str, Any]:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     def embed(self) -> discord.Embed:
         """The same copy `_feedback` built, in the frame every other screen uses.
@@ -3034,7 +3029,7 @@ class SingleProfileMediaOptionsView(BlockedGuard, MediaOptionsMixin, ui.View):
                 await modal_interaction.response.send_message(
                     embed=text_embed("❌ Language is a code like `en-GB` or `ja-JP`, or blank."), ephemeral=True)
                 return
-            await modal_interaction.response.edit_message(content=None, embed=text_embed(pending), view=None)
+            await modal_interaction.response.edit_message(view=panel(text_embed(pending)))
             try:
                 note = await run(self._google_speech_model(modal_interaction), values)
             except Exception as e:
@@ -3264,7 +3259,7 @@ class ModelPickerMixin(ReportErrorMixin):
         rebuild through here is what stops one overwriting the other's message body
         with the wrong shape.
         """
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     class GenericModelSelect(ui.Select):
         def __init__(self, placeholder: str, options: list, row: int, target_config_key: str):
@@ -3767,7 +3762,7 @@ class ModelPickerMixin(ReportErrorMixin):
 
 
 
-class SingleProfileModelView(BlockedGuard, ModelPickerMixin, ui.View):
+class SingleProfileModelView(ModelPickerMixin, PanelView):
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, profile_name: str, is_borrowed: Optional[bool] = None, user_id: Optional[int] = None):
         super().__init__(timeout=300)
         self.cog = cog
@@ -3975,7 +3970,7 @@ class SingleProfileModelView(BlockedGuard, ModelPickerMixin, ui.View):
         self._add_hosts_button(row=row, view_cls=OpenRouterHostView, lit=lit)
 
 
-class OpenRouterHostView(BlockedGuard, ui.View):
+class OpenRouterHostView(PanelView):
     """Which OpenRouter endpoint each model on one Models tab is sent to.
 
     An endpoint is a host at a tier -- Gemini 3.8 Flash lists AI Studio and Vertex at
@@ -4010,7 +4005,7 @@ class OpenRouterHostView(BlockedGuard, ui.View):
         self._build_view()
 
     def _render(self) -> Dict[str, Any]:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     # --- where the single-profile screen and the bulk one differ ---------------------
 
@@ -4421,7 +4416,7 @@ class _SlotThinkingBudgetModal(ui.Modal):
         await interaction.response.edit_message(**self.picker._render())
 
 
-class SingleProfileThinkingView(BlockedGuard, ThinkingPickerMixin, ui.View):
+class SingleProfileThinkingView(ThinkingPickerMixin, PanelView):
     """Per-slot, per-role thinking for one profile, written as it is chosen.
 
     Reachable from two places on purpose: `Thinking Parameters` on the Params tab,
@@ -4470,7 +4465,7 @@ class SingleProfileThinkingView(BlockedGuard, ThinkingPickerMixin, ui.View):
         invalidate_model_cache(self.cog, self.user_id)
 
     def _render(self) -> Dict[str, Any]:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     def display_slot_model(self, role: str) -> str:
         raw = self._slot_model(self.slot, role)
@@ -4566,7 +4561,7 @@ def _keep_wizard_alive(wizard) -> None:
             pass
 
 
-class _BulkSubView(BlockedGuard, ReportErrorMixin, ui.View):
+class _BulkSubView(ReportErrorMixin, PanelView):
     """A wizard step that borrows the wizard's message instead of opening its own.
 
     Every step of the bulk flow used to be a fresh `followup.send(ephemeral=True)`,
@@ -4625,7 +4620,7 @@ class _BulkSubView(BlockedGuard, ReportErrorMixin, ui.View):
 
     async def refresh(self, interaction: discord.Interaction):
         self._build_view()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.embed()))
 
 
 
@@ -4721,7 +4716,7 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
             self.models_state[key] = value
 
     def _picker_render(self) -> Dict[str, Any]:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     @classmethod
     def _clean(cls, val) -> str:
@@ -4938,7 +4933,7 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
             self.staged[key] = value
 
     def _render(self) -> Dict[str, Any]:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     def embed(self) -> discord.Embed:
         e = discord.Embed(title="Thinking / Reasoning", colour=discord.Colour.blurple())
@@ -5033,7 +5028,7 @@ class _MediaOptionsApplyView(MediaOptionsMixin, _BulkSubView):
         self.staged[key] = value
 
     def _render(self) -> Dict[str, Any]:
-        return {"embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     def _stage_row(self, row: int, label: str):
         self._add_back(row)
@@ -5158,7 +5153,7 @@ class VoiceApplyView(_MediaOptionsApplyView):
         self._stage_row(1, "Stage Voice")
 
 
-class VoiceSampleConsentView(BlockedGuard, ui.View):
+class VoiceSampleConsentView(PanelView):
     """The one step between a voice sample being uploaded and being kept.
 
     A cloned voice can put words in a real person's mouth, so the upload is not stored until
@@ -5230,9 +5225,9 @@ class VoiceSampleConsentView(BlockedGuard, ui.View):
         self._build_view()
         self.stop()
         if interaction.response.is_done():
-            await interaction.edit_original_response(embed=self.embed(), view=self)
+            await interaction.edit_original_response(view=self.framed(self.embed()))
         else:
-            await interaction.response.edit_message(embed=self.embed(), view=self)
+            await interaction.response.edit_message(view=self.framed(self.embed()))
 
     async def _confirm(self, interaction: discord.Interaction):
         # Deferred: reading the upload back from Discord can outlast the three seconds an
@@ -5515,7 +5510,7 @@ def build_timezone_options(page: int, current: Optional[str]) -> List[discord.Se
     return options
 
 
-class _TimezonePickerView(BlockedGuard, ui.View):
+class _TimezonePickerView(PanelView):
     """Shared body of the timezone pickers: the paged select, the jump, the modal.
 
     Three of these existed as separate views that differed only in where the current
@@ -5563,7 +5558,7 @@ class _TimezonePickerView(BlockedGuard, ui.View):
     async def _turn_page(self, i: discord.Interaction, delta: int):
         self.current_page = min(TIMEZONE_TOTAL_PAGES - 1, max(0, self.current_page + delta))
         self._build_view()
-        await i.response.edit_message(content=None, embed=text_embed(self._get_header_content()), view=self)
+        await i.response.edit_message(view=self.framed(text_embed(self._get_header_content())))
 
     async def select_callback(self, interaction: discord.Interaction):
         choice = interaction.data['values'][0]
@@ -5576,7 +5571,7 @@ class _TimezonePickerView(BlockedGuard, ui.View):
             self.current_page = int(choice.split("_")[1])
             self._build_view()
             await interaction.response.edit_message(
-                content=None, embed=text_embed(self._get_header_content()), view=self)
+                view=self.framed(text_embed(self._get_header_content())))
             return
 
         _, canonical_tz = _resolve_zoneinfo(choice)
@@ -5609,8 +5604,7 @@ class UserTimezoneView(_TimezonePickerView):
 
         self.parent_about_view._build_view()
         await self.parent_about_view.update_display()
-        await interaction.response.edit_message(
-            content=None, embed=dismissible(text_embed(f"✅ Your timezone is now **{canonical_tz}**.")), view=None)
+        await interaction.response.edit_message(view=closed_panel(f"✅ Your timezone is now **{canonical_tz}**."))
 
 
 class SingleProfileTimezoneView(_TimezonePickerView):
@@ -5637,8 +5631,7 @@ class SingleProfileTimezoneView(_TimezonePickerView):
         invalidate_model_cache(self.cog, owner_id, name)
 
         await self.parent_manage_view._refresh_dashboard(interaction)
-        await interaction.response.edit_message(
-            content=None, embed=dismissible(text_embed(f"✅ Timezone set to **{canonical_tz}**.")), view=None)
+        await interaction.response.edit_message(view=closed_panel(f"✅ Timezone set to **{canonical_tz}**."))
 
 
 class CustomTimezoneModal(ui.Modal, title="Enter Custom Timezone"):
@@ -5823,8 +5816,7 @@ class BulkResetView(_BulkSubView):
         await interaction.response.defer()
         targets = self._targets()
         if not self.reset_choice or not targets:
-            await interaction.edit_original_response(
-                content=None, embed=dismissible(text_embed("Nothing to reset.")), view=None)
+            await interaction.edit_original_response(view=closed_panel("Nothing to reset."))
             return
 
         if self.reset_choice == "reset_examples":
@@ -5832,9 +5824,8 @@ class BulkResetView(_BulkSubView):
         else:
             message = await self.cog.memory_manager.bulk_reset_ltm(self.user_id, targets)
 
-        await interaction.edit_original_response(
-            content=None, embed=dismissible(discord.Embed(description=f"✅ {message}",
-                                              colour=discord.Colour.green())), view=None)
+        await interaction.edit_original_response(view=panel(dismissible(discord.Embed(
+            description=f"✅ {message}", colour=discord.Colour.green()))))
 
 
 class BulkDeleteView(_BulkSubView):
@@ -5873,15 +5864,11 @@ class BulkDeleteView(_BulkSubView):
         await interaction.response.defer()
         names = sorted(self.wizard.selected_profiles)
         if not names:
-            await interaction.edit_original_response(
-                content=None, embed=dismissible(text_embed("No profiles selected.")), view=None)
+            await interaction.edit_original_response(view=closed_panel("No profiles selected."))
             return
         deleted = await self.cog.profile_manager.delete_profiles(self.user_id, names)
-        await interaction.edit_original_response(
-            content=None,
-            embed=dismissible(discord.Embed(description=f"✅ Deleted {deleted} profile(s).",
-                                colour=discord.Colour.green())),
-            view=None)
+        await interaction.edit_original_response(view=panel(dismissible(discord.Embed(
+            description=f"✅ Deleted {deleted} profile(s).", colour=discord.Colour.green()))))
 
 
 class AppearanceModal(ui.Modal):
@@ -6237,7 +6224,7 @@ class _ActionStagingHost:
         if interaction.response.is_done():
             try:
                 await self.original_interaction.edit_original_response(
-                    embed=self.embed(), view=self)
+                    view=self.framed(self.embed()))
             except discord.HTTPException:
                 # Sub-views keep this view's timer alive, so it can outlive the fifteen
                 # minutes the slash command's token lasts. Say so rather than leaving the
@@ -6250,7 +6237,7 @@ class _ActionStagingHost:
             except discord.HTTPException:
                 pass
         else:
-            await interaction.response.edit_message(embed=self.embed(), view=self)
+            await interaction.response.edit_message(view=self.framed(self.embed()))
 
     async def _bulk_error_response(self, interaction: discord.Interaction):
         async def modal_callback(i: discord.Interaction, new_val: str):
@@ -6722,20 +6709,19 @@ class BulkManageView(_ActionStagingHost, BaseBulkProfileView):
     def _add_cancel(self, row: int):
         async def callback(interaction: discord.Interaction):
             self.stop()
-            await interaction.response.edit_message(
-                embed=dismissible(discord.Embed(description="Cancelled. Nothing was changed.",
-                                    colour=discord.Colour.greyple())), view=None)
+            await interaction.response.edit_message(view=panel(dismissible(discord.Embed(
+                description="Cancelled. Nothing was changed.", colour=discord.Colour.greyple()))))
         add_button(self, "Cancel", callback, style=discord.ButtonStyle.secondary, row=row)
 
     # --- Navigation --------------------------------------------------------
 
     async def _edit(self, interaction: discord.Interaction):
         """The hook BaseBulkProfileView's own callbacks re-render through."""
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.embed()))
 
     async def refresh(self, interaction: discord.Interaction):
         self._build_view()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.embed()))
 
     _EXPIRED_NOTICE = ("This bulk panel has expired, so that change could not be added to "
                        "it. Nothing was written — run `/profile bulk manage` again.")
@@ -6746,7 +6732,7 @@ class BulkManageView(_ActionStagingHost, BaseBulkProfileView):
                 f"nothing is written until Apply")
 
     async def start(self, interaction: discord.Interaction):
-        await interaction.response.send_message(embed=self.embed(), view=self, ephemeral=True)
+        await interaction.response.send_message(view=self.framed(self.embed()), ephemeral=True)
 
     def _pick_scope(self, scope: str):
         async def callback(interaction: discord.Interaction):
@@ -6849,16 +6835,14 @@ class BulkManageView(_ActionStagingHost, BaseBulkProfileView):
         if notes:
             e.add_field(name="Skipped", value="\n".join(notes)[:1024], inline=False)
 
-        await interaction.edit_original_response(embed=dismissible(e), view=None)
+        await interaction.edit_original_response(view=panel(dismissible(e)))
 
     async def on_timeout(self):
         try:
-            await self.original_interaction.edit_original_response(
-                embed=dismissible(discord.Embed(
-                    description=("This bulk session timed out and nothing was written. Run "
-                                 "`/profile bulk manage` again to start over."),
-                    colour=discord.Colour.greyple())),
-                view=None)
+            await self.original_interaction.edit_original_response(view=panel(dismissible(discord.Embed(
+                description=("This bulk session timed out and nothing was written. Run "
+                             "`/profile bulk manage` again to start over."),
+                colour=discord.Colour.greyple()))))
         except Exception:
             pass
 
@@ -6910,6 +6894,7 @@ class ContentSafetyView(PanelView):
     CONTENT_RATING_CAPABILITIES table the gates read, so the page cannot describe a
     rule the code does not implement.
     """
+    strip_on_timeout = True
 
     def __init__(self, cog: 'MimicCog', original_interaction: discord.Interaction,
                  profile_name: str, is_borrowed: bool, target_user_id: Optional[int] = None,
@@ -7280,7 +7265,7 @@ class ContentSafetyView(PanelView):
         await self._await_verdict(i)
 
 
-class PostEditRatingView(BlockedGuard, ui.View):
+class PostEditRatingView(PanelView):
     """The ephemeral choice shown after an edit makes a profile's rating out of date.
 
     There are two sensible responses: stop claiming a verdict that no longer describes
@@ -7315,10 +7300,11 @@ class PostEditRatingView(BlockedGuard, ui.View):
         self.rechecks = bool(listed or borrowers) or verdict == CONTENT_RATING_ADULT
         #: Still Editing was pressed, here or on the prompt this one replaced.
         self.holding = holding
-        if holding:
-            self.remove_item(self.still_editing)
-        if verdict == CONTENT_RATING_ADULT:
-            self.remove_item(self.unrate)
+        add_button(self, "Re-check Rating", self.recheck, style=discord.ButtonStyle.success)
+        if verdict != CONTENT_RATING_ADULT:
+            add_button(self, "Set to Unrated", self.unrate)
+        self._still_editing = None if holding else add_button(
+            self, "Still Editing", self.still_editing, style=discord.ButtonStyle.primary)
         #: The prompt's own message, for rewriting it when nobody presses anything.
         self.message: Optional[discord.WebhookMessage] = None
 
@@ -7385,16 +7371,14 @@ class PostEditRatingView(BlockedGuard, ui.View):
         self._release()
         if self.message is not None:
             try:
-                await self.message.edit(embed=dismissible(self._outcome_embed(text)), view=None)
+                await self.message.edit(view=panel(dismissible(self._outcome_embed(text))))
             except Exception:
                 pass  # expired or dismissed; there is nothing left to tell
 
-    @ui.button(label="Re-check Rating", style=discord.ButtonStyle.success)
-    async def recheck(self, i: discord.Interaction, _: ui.Button):
+    async def recheck(self, i: discord.Interaction):
         self.stop()
-        await i.response.edit_message(
-            embed=self._outcome_embed(f"Re-checking the rating for **{self.profile_name}**…"),
-            view=None)
+        await i.response.edit_message(view=panel(
+            self._outcome_embed(f"Re-checking the rating for **{self.profile_name}**…")))
         try:
             self.cog.content_rating.schedule_content_classification(self.user_id, self.profile_name)
             finished = await self.cog.content_rating.await_classification(self.user_id, self.profile_name)
@@ -7423,10 +7407,9 @@ class PostEditRatingView(BlockedGuard, ui.View):
                     text += " It has been taken out of the Public Library."
         finally:
             self._release()
-        await i.edit_original_response(embed=dismissible(self._outcome_embed(text)), view=None)
+        await i.edit_original_response(view=panel(dismissible(self._outcome_embed(text))))
 
-    @ui.button(label="Set to Unrated", style=discord.ButtonStyle.secondary)
-    async def unrate(self, i: discord.Interaction, _: ui.Button):
+    async def unrate(self, i: discord.Interaction):
         if self.key in self.cog.pending_classifications:
             # Its verdict would land on top of Unrated and undo this.
             await i.response.send_message(
@@ -7440,20 +7423,17 @@ class PostEditRatingView(BlockedGuard, ui.View):
                 self.cog.content_rating.drop_to_unrated, self.user_id, self.profile_name)
         finally:
             self._release()
-        await i.edit_original_response(
-            embed=dismissible(self._outcome_embed(f"**{self.profile_name}** is now **Unrated**. "
-                                      + self._unrated_consequences(done=True))),
-            view=None)
+        await i.edit_original_response(view=panel(dismissible(self._outcome_embed(
+            f"**{self.profile_name}** is now **Unrated**. " + self._unrated_consequences(done=True)))))
 
-    @ui.button(label="Still Editing", style=discord.ButtonStyle.primary)
-    async def still_editing(self, i: discord.Interaction, button: ui.Button):
+    async def still_editing(self, i: discord.Interaction):
         # The hold passes to each later edit's prompt (`maybe_prompt_rating_after_edit`):
         # a fresh message every time, since this one can be edited only within Discord's
         # fifteen minutes of the edit that sent it.
         self.holding = True
         self.timeout = self.HOLD_SECONDS
-        self.remove_item(button)
-        await i.response.edit_message(embed=self.build_embed(), view=self)
+        self.remove_item(self._still_editing)
+        await i.response.edit_message(view=self.framed(self.build_embed()))
 
     async def on_timeout(self):
         self._release()
@@ -7499,7 +7479,7 @@ async def maybe_prompt_rating_after_edit(cog, interaction: discord.Interaction,
             await previous.close("Replaced by the prompt for your latest edit.")
 
         view.message = await interaction.followup.send(
-            embed=view.build_embed(), view=view, ephemeral=True, wait=True)
+            view=view.framed(view.build_embed()), ephemeral=True, wait=True)
     except Exception as e:
         # Never cost the user their edit. The rating stays stale and
         # resolve_stale_rating settles it the next time the profile is opened.

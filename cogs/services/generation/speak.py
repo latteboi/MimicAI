@@ -20,7 +20,7 @@ from ...managers.session_manager import intern_turn
 from ...managers.session_history import build_history_for_participant, compaction_enabled, timestamps_shown
 from ...utils.signatures import unsign
 from . import tool_loop
-from ...gui.base_components import text_embed
+from ...gui.base_components import INTO_V2, text_embed
 from ...managers.session_state import Session
 
 
@@ -81,7 +81,7 @@ class SpeakAsMixin:
             return
 
         view = SpeakPreviewView(self.cog, interaction_to_respond, ctx, message, rewritten, fidelity)
-        await placeholder.edit(embed=view.build_embed(), view=view)
+        await placeholder.edit(**INTO_V2, view=view.framed(view.build_embed()))
 
     # --- Resolution -----------------------------------------------------------
 
@@ -197,11 +197,13 @@ class SpeakAsMixin:
 
     # --- In-character rewrite -------------------------------------------------
 
-    async def _rewrite_in_character(self, ctx: Dict[str, Any], source_text: str, fidelity: str, placeholder_msg: Optional[discord.Message] = None):
+    async def _rewrite_in_character(self, ctx: Dict[str, Any], source_text: str, fidelity: str,
+                                    placeholder_msg: Optional[discord.Message] = None, draw=None):
         """Re-voice `source_text` as the character. Returns (text, error_message).
 
         `placeholder_msg` is the ephemeral card to tick while the model works. Absent,
-        the generation runs exactly as before and nothing is edited.
+        the generation runs exactly as before and nothing is edited. `draw`, when the card
+        is Components V2 (the preview's Reroll), draws each tick in place of an embed edit.
 
         The prompt is the one the profile would get for an ordinary turn --
         _construct_system_instructions unchanged, history from
@@ -275,6 +277,7 @@ class SpeakAsMixin:
         state_container = {
             "custom_emoji": ctx.get("placeholder_emoji") or PLACEHOLDER_EMOJI,
             "placeholder_msg": placeholder_msg,
+            **({"draw": draw} if draw else {}),
         }
 
         async def _attempt(model_name, is_fallback):

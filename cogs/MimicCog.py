@@ -21,8 +21,9 @@ from .utils.character_card import (CardError, card_portrait, prompt_text, profil
 from .utils.memory_tuning import low_memory
 from .utils.signatures import unsign
 from .listeners.event_listeners import EventListeners
-from .gui.base_components import (INTO_V2, ActionTextInputModal, DropdownContentView, build_confirm_view,
-                                  add_topgg_links, cast_refusal, closed_embed, refuse_uninformed,
+from .gui.base_components import (INTO_V2, ActionTextInputModal, DropdownContentView, PanelView,
+                                  build_confirm_view, add_topgg_links, cast_refusal, closed_embed, panel,
+                                  refuse_uninformed,
                                   refuse_unregistered, text_embed,
                                   send_status, settle_status, update_status)
 from .gui.gui_help import GUIDE_PROFILE, HelpView, guide_refusal
@@ -504,16 +505,20 @@ class MimicCog(EventListeners, commands.Cog):
                 await interaction.followup.send(embed=text_embed(f"A system profile with the name '{profile_name}' already exists."), ephemeral=True)
                 return
             new_profile = self.profile_manager._get_or_create_system_profile(profile_name)
-            await interaction.followup.send(embed=text_embed(f"Successfully created new System Profile '{profile_name}'.\nOpen its dashboard below, or later with `/profile manage profile_name:{profile_name}`."),
-                                            ephemeral=True, view=OpenDashboardView(self, interaction, profile_name))
+            await interaction.followup.send(ephemeral=True, view=OpenDashboardView(
+                self, interaction, profile_name,
+                text=f"Successfully created new System Profile '{profile_name}'.\nOpen its dashboard below, "
+                     f"or later with `/profile manage profile_name:{profile_name}`."))
             return
 
         refusal = self._create_blank_profile(interaction.user.id, profile_name)
         if refusal:
             await interaction.followup.send(embed=text_embed(refusal), ephemeral=True)
             return
-        await interaction.followup.send(embed=text_embed(f"Successfully created new profile '{profile_name}'.\nOpen its dashboard below, or later with `/profile manage profile_name:{profile_name}`."),
-                                        ephemeral=True, view=OpenDashboardView(self, interaction, profile_name))
+        await interaction.followup.send(ephemeral=True, view=OpenDashboardView(
+            self, interaction, profile_name,
+            text=f"Successfully created new profile '{profile_name}'.\nOpen its dashboard below, "
+                 f"or later with `/profile manage profile_name:{profile_name}`."))
 
     def _blank_profile_refusal(self, user_id: int, profile_name: str) -> Optional[str]:
         """Why `user_id` may not create `profile_name` (already lowercased), or None."""
@@ -816,7 +821,9 @@ class MimicCog(EventListeners, commands.Cog):
     @app_commands.checks.cooldown(1, 60.0, key=lambda i: i.user.id)
     async def export_command(self, interaction: discord.Interaction):
         view = BulkExportView(self, interaction.user.id)
-        await interaction.response.send_message(embed=text_embed("Select profiles and components to export.\n\n*The file will contain encrypted data. Tampered files cannot be imported.*", title="📤 Profile Export"), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(text_embed(
+            "Select profiles and components to export.\n\n*The file will contain encrypted data. "
+            "Tampered files cannot be imported.*", title="📤 Profile Export")), ephemeral=True)
 
     @app_commands.command(name="import", description="Import a MimicAI export, or a character card (PNG, CHARX or JSON).")
     @cooldown_unless_refused(1, 30.0, _unregistered)
@@ -994,8 +1001,8 @@ class MimicCog(EventListeners, commands.Cog):
         # `get_guild`, not `interaction.guild`: only a server the bot is in has a data
         # policy to show.
         guild = self.bot.get_guild(interaction.guild_id) if interaction.guild_id else None
-        view = PrivacyDashboardView(self, interaction.user.id, guild)
-        await interaction.followup.send(embed=view.embed(), view=view, ephemeral=True)
+        view = PrivacyDashboardView(self, interaction.user.id, guild, interaction)
+        await interaction.followup.send(view=view.framed(view.embed()), ephemeral=True)
 
     @app_commands.command(name="whoami", description="Displays information about this bot's identity.")
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: i.user.id)
@@ -1015,7 +1022,7 @@ class MimicCog(EventListeners, commands.Cog):
 
         if is_owner:
             view = ParentPresenceView(self)
-            await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+            await interaction.response.send_message(view=view.framed(embed), ephemeral=True)
         else:
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -1061,7 +1068,7 @@ class MimicCog(EventListeners, commands.Cog):
         view = VoiceSampleConsentView(self, interaction.user.id, profile_name, sample, mime_type, transcript,
                                       slot=slot, replaces=replaces, consent=consent,
                                       consent_mime_type=consent_mime_type, guild_id=interaction.guild_id)
-        await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(view.embed()), ephemeral=True)
 
     @profile_group.command(name="hub", description="The Public Library, plus sharing, publishing and your stats.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
@@ -1264,7 +1271,7 @@ class MimicCog(EventListeners, commands.Cog):
                 return
             
             view = SessionSwapListView(self, interaction, session)
-            await interaction.followup.send(embed=view.embed, view=view, ephemeral=True)
+            await interaction.followup.send(view=view.framed(view.embed), ephemeral=True)
             return
 
         # If no session exists, we must have a profile name to start one
@@ -1500,7 +1507,7 @@ class MimicCog(EventListeners, commands.Cog):
             
         await interaction.response.defer(ephemeral=True)
         view = SessionAuditView(self, interaction, session, interaction.channel_id)
-        await interaction.followup.send(embed=view._build_embed(), view=view, ephemeral=True)
+        await interaction.followup.send(view=view.framed(view._build_embed()), ephemeral=True)
 
     @session_group.command(name="view", description="View details of the current session and its participants.")
     @app_commands.checks.cooldown(5, 10.0, key=lambda i: i.user.id)
@@ -1525,7 +1532,7 @@ class MimicCog(EventListeners, commands.Cog):
             return
 
         view = SessionView(self, interaction, session)
-        await interaction.response.send_message(embed=view.embed, view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.framed(view.embed), ephemeral=True)
 
     play_group = app_commands.Group(name="play", description="Table games with this channel's cast.", guild_only=True)
 
@@ -1746,7 +1753,7 @@ class MimicCog(EventListeners, commands.Cog):
             await send_status(interaction, status)
             await run(interaction)
             return
-        await interaction.response.send_message(embed=warning, view=build_confirm_view(label, confirm, interaction),
+        await interaction.response.send_message(view=build_confirm_view(label, confirm, interaction).framed(warning),
                                                 ephemeral=True)
 
     async def _refresh_now(self, interaction: discord.Interaction):
@@ -1912,16 +1919,22 @@ class MimicCog(EventListeners, commands.Cog):
         # otherwise be picked up by the next one -- people spam messages while waiting,
         # cancel, and watch the reply they cancelled arrive a message later. This is what
         # cancel_channel_operations has always done; /cancel used to stop half way.
-        dropped = 0
+        #
+        # What was drained, and what the worker held when it was cancelled, are logged below
+        # as messages nobody answers: dropping the *round* must not drop what people said. The
+        # snapshot is taken before any await -- the worker's `finally` clears `in_hand`.
+        drained = []
         q = session.runtime.task_queue
         if q:
             while not q.empty():
                 try:
-                    q.get_nowait()
+                    drained.append(q.get_nowait())
                     q.task_done()
-                    dropped += 1
                 except (asyncio.QueueEmpty, ValueError):
                     break
+        held = self.session_manager.withdraw_cancelled_triggers(session, [*session.runtime.in_hand, *drained])
+        session.runtime.in_hand.clear()
+        dropped = len(drained)
         self.session_manager.forget_queued_reactions(session)
 
         for p in session.profiles:
@@ -1936,9 +1949,17 @@ class MimicCog(EventListeners, commands.Cog):
         # restores its own message as it unwinds.
         note = " The original messages are being restored." if live_regens else ""
         if dropped:
-            note += f" {dropped} queued trigger{'s' if dropped != 1 else ''} dropped."
+            note += (f" {dropped} queued trigger{'s' if dropped != 1 else ''} cleared. "
+                     "Any messages among them stay in the history, unanswered.")
         await interaction.response.send_message(
             embed=text_embed(f"Cancelled {summary} for this channel.{note}"), ephemeral=True)
+        # After the reply: the intake can fetch a quoted message or an attachment, and Discord
+        # wants an answer within three seconds.
+        try:
+            await self.generation_service.log_unanswered(
+                session, session.config.type, interaction.channel_id, held)
+        except Exception as e:
+            print(f"Logging the messages left by /cancel in {interaction.channel_id} failed: {e}")
 
     @app_commands.command(name="shutdown", description="Gracefully shuts down this bot instance (Bot Owner Only).")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
@@ -1950,7 +1971,8 @@ class MimicCog(EventListeners, commands.Cog):
             return
 
         view = ShutdownConfirmView(self)
-        await interaction.response.send_message(embed=text_embed("Are you sure you want to shut down this bot instance?"), view=view, ephemeral=True)
+        await interaction.response.send_message(
+            view=view.framed(text_embed("Are you sure you want to shut down this bot instance?")), ephemeral=True)
 
     @app_commands.command(name="suspend", description="Suspends the bot in this channel, clearing the session (Admin Only).")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
@@ -2355,7 +2377,7 @@ class MimicCog(EventListeners, commands.Cog):
         prompt_id = last_user_message_id(unified_log, idx)
         prompt_url = message.channel.get_partial_message(prompt_id).jump_url if prompt_id else None
         view = GenerationTraceView(self, interaction, target_turn, prompt_url, signature)
-        await interaction.followup.send(embed=view.build_embed(), view=view, ephemeral=True)
+        await interaction.followup.send(view=view.framed(view.build_embed()), ephemeral=True)
 
     # Not `cooldown_unless_refused`: a context menu has no `binding` for it to hand the
     # refusal. A refused branch spends a use, as it does in the menus beside it.
@@ -2533,7 +2555,7 @@ class MimicCog(EventListeners, commands.Cog):
             if not view.available_profiles:
                 await interaction.followup.send(embed=text_embed("You have no active global chat histories."), ephemeral=True)
             else:
-                await interaction.followup.send(embed=view.get_embed(), view=view, ephemeral=True)
+                await interaction.followup.send(view=view.framed(view.get_embed()), ephemeral=True)
             return
 
         index = self.profile_manager._get_user_index(user_id)
@@ -2623,12 +2645,12 @@ class MimicCog(EventListeners, commands.Cog):
                 self.global_chat_sessions.pop(key, None)
                 self.session_last_accessed.pop(key, None)
                 await self.session_manager._delete_session_from_disk(key, 'global_chat')
-            await i.edit_original_response(embed=closed_embed(
+            await i.edit_original_response(view=panel(closed_embed(
                 "Deleted", f"Your Global Chat history with **{profile_name}** is gone." if profile_name
-                else "Every Global Chat history of yours is gone."), view=None)
+                else "Every Global Chat history of yours is gone.")))
 
         await interaction.response.send_message(
-            embed=warning, view=build_confirm_view("Delete", confirm, interaction), ephemeral=True)
+            view=build_confirm_view("Delete", confirm, interaction).framed(warning), ephemeral=True)
 
     @app_commands.command(name="viewavatar", description="Displays the avatar of a specified user.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
@@ -2668,7 +2690,7 @@ class MimicCog(EventListeners, commands.Cog):
             return
         view = DropdownContentView(notes, "MimicAI News", links=TOPGG_LINKS,
                                    footer="Enjoying MimicAI? A vote or a review helps others find it.")
-        await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
+        await interaction.response.send_message(view=view.render(), ephemeral=True)
 
     @app_commands.command(name="thanks", description="Support MimicAI: Ko-fi, vote or review on Top.gg.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
@@ -2688,10 +2710,10 @@ class MimicCog(EventListeners, commands.Cog):
                 + (f"{vote}\n" if vote else "")
                 + "-# Nothing here unlocks a feature or a limit. Thank you for being here."),
             color=discord.Color.blurple())
-        view = ui.View(timeout=None)
+        view = PanelView(timeout=None)
         view.add_item(ui.Button(label="Ko-fi", url=KOFI_URL))
         add_topgg_links(view)
-        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+        await interaction.followup.send(view=view.framed(embed), ephemeral=True)
 
     async def _vote_status(self, user_id: int) -> Optional[str]:
         """Where this user's Top.gg vote stands, as a line for `/thanks`, or None.
@@ -2938,7 +2960,7 @@ class MimicCog(EventListeners, commands.Cog):
             links=[("View on mimic-ai.org", "https://mimic-ai.org/#"
                     + ("terms" if "Terms of Service" in documents else "privacy"))])
         view.block_exempt = True
-        await interaction.followup.send(embed=view.get_embed(), view=view, ephemeral=True)
+        await interaction.followup.send(view=view.render(), ephemeral=True)
 
     @app_commands.command(name="invite", description="Get the link that adds MimicAI to a server.")
     @app_commands.checks.cooldown(1, 10.0, key=lambda i: i.user.id)
@@ -2979,27 +3001,26 @@ class MimicCog(EventListeners, commands.Cog):
         flags = [PERMISSION_EFFECTS[flag][0] for flag, on in BOT_PERMISSIONS if on]
         embed.add_field(name=f"Asks for {len(flags)} permissions, never Administrator",
                         value="-# " + " · ".join(flags), inline=False)
-        view = ui.View(timeout=None)
+        view = PanelView(timeout=None)
         view.add_item(ui.Button(label="Add to Server",
                                 url=invite_url(self.bot.user.id, BOT_PERMISSIONS)))
         # Whoever runs /invite is about to recommend the bot: the listing is the other half.
         add_topgg_links(view)
-        await interaction.response.send_message(embed=embed, view=view)
+        await interaction.response.send_message(view=view.framed(embed))
 
         # A child bot's link is otherwise shown once, when it is linked, and /start can only
         # say one is missing from a server. Its owner's alone, so never in the public reply.
         mine = [(bid, b) for bid, b in self.child_bots.items()
                 if b.get('owner_id') == interaction.user.id][:25]
         if mine:
-            kids = ui.View(timeout=None)
+            kids = PanelView(timeout=None)
             for bid, b in mine:
                 client = self.child_bot_manager.clients.get(bid)
                 name = client.user.name if client and client.user else b.get('profile_name', bid)
                 kids.add_item(ui.Button(label=f"Add {name}"[:80],
                                         url=invite_url(bid, CHILD_BOT_PERMISSIONS)))
             await interaction.followup.send(
-                embed=text_embed("Your child bots join a server on links of their own."),
-                view=kids, ephemeral=True)
+                view=kids.framed(text_embed("Your child bots join a server on links of their own.")), ephemeral=True)
 
     # Not DM-only: every screen here answers ephemerally, and a key is typed into a
     # modal, which nobody but its submitter sees wherever it is opened.
@@ -3277,7 +3298,7 @@ class MimicCog(EventListeners, commands.Cog):
         if not view.all_whispers and not view.can_whisper:
             await interaction.followup.send(embed=text_embed("You have no whisper history in this session."), ephemeral=True)
             return
-        await interaction.followup.send(embed=view._get_current_embed(), view=view, ephemeral=True)
+        await interaction.followup.send(view=view.framed(view._get_current_embed()), ephemeral=True)
 
     @app_commands.command(name="mod", description="Moderation Dashboard (Bot Owner Only).")
     @app_commands.dm_only()

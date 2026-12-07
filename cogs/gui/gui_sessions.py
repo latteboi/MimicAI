@@ -15,7 +15,8 @@ from ..utils.helpers import (_estimate_text_tokens, _get_user_hash, _yield_messa
                              _SPEAKER_NAME, _resolve_zoneinfo, default_profile_avatar_url)
 from ..utils.data_policy import may_pick_training_models
 from ..utils import follow_ups
-from .base_components import (BlockedGuard, PageJumpModal, SELECT_ALL, SELECT_PAGE, add_button,
+from .base_components import (BlockedGuard, PageJumpModal, PanelView, SELECT_ALL, SELECT_PAGE, add_button,
+                              closed_panel, panel,
                               paged_nav_options, send_status, settle_status, update_status,
                               add_select, build_pagination_controls,
                               bulk_select_options, match_names, refuse_uninformed,
@@ -32,7 +33,7 @@ from ..services.generation.global_chat import (_incoming_from_log, build_global_
                                                build_global_chat_embed)
 from ..utils.token_advice import FOOTER as TOKEN_ADVICE_FOOTER, LARGE, cast_costs, quiet_label, session_advice
 from ..services.generation.tool_loop import functions_for
-from .base_components import ActionTextInputModal, TimeoutCleanupMixin, dismissible, text_embed
+from .base_components import ActionTextInputModal, text_embed
 from .gui_settings import _fit_list
 from ..managers.session_state import GlobalChatSession, Session
 
@@ -95,13 +96,13 @@ class GlobalChatInputModal(ui.Modal, title="Draft Your Reply"):
         embed = queue_view.get_embed()
 
         if self.is_edit:
-            await interaction.response.edit_message(embed=embed, view=queue_view)
+            await interaction.response.edit_message(view=queue_view.framed(embed))
         else:
-            await interaction.response.send_message(embed=embed, view=queue_view, ephemeral=True)
+            await interaction.response.send_message(view=queue_view.framed(embed), ephemeral=True)
         self.card.settle(session_data, interaction)
         await self.card.redraw()
 
-class GlobalChatQueueView(BlockedGuard, ui.View):
+class GlobalChatQueueView(PanelView):
     def __init__(self, cog, card: "GlobalChatCard", user_id):
         # Timed out, unlike the card: one of these is sent with every queued reply, and a
         # view that never times out is held by discord.py until the process ends.
@@ -109,6 +110,8 @@ class GlobalChatQueueView(BlockedGuard, ui.View):
         self.cog = cog
         self.card = card
         self.user_id = user_id
+        add_button(self, "Edit Reply", self.edit_btn, style=discord.ButtonStyle.primary)
+        add_button(self, "Delete Reply", self.del_btn, style=discord.ButtonStyle.danger)
 
     def get_embed(self):
         session_data = self.cog.global_chat_sessions.get(self.card.session_key) or GlobalChatSession()
@@ -132,8 +135,7 @@ class GlobalChatQueueView(BlockedGuard, ui.View):
         embed.description = script_text
         return embed
 
-    @ui.button(label="Edit Reply", style=discord.ButtonStyle.primary)
-    async def edit_btn(self, interaction: discord.Interaction, button: ui.Button):
+    async def edit_btn(self, interaction: discord.Interaction):
         session_data = self.cog.global_chat_sessions.get(self.card.session_key)
         if not session_data or self.user_id not in session_data.pending_queue:
             await interaction.response.send_message(embed=text_embed("This turn has already been played or removed."), ephemeral=True)
@@ -146,15 +148,14 @@ class GlobalChatQueueView(BlockedGuard, ui.View):
         session_data.writers[self.user_id] = time.monotonic()
         await self.card.redraw()
 
-    @ui.button(label="Delete Reply", style=discord.ButtonStyle.danger)
-    async def del_btn(self, interaction: discord.Interaction, button: ui.Button):
+    async def del_btn(self, interaction: discord.Interaction):
         session_data = self.cog.global_chat_sessions.get(self.card.session_key)
         changed = bool(session_data and self.user_id in session_data.pending_queue)
         if changed:
             del session_data.pending_queue[self.user_id]
             session_data.writers.pop(self.user_id, None)
 
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.get_embed()))
         if changed:
             await self.card.redraw()
 
@@ -612,7 +613,7 @@ class CustomModelModal(ui.Modal, title="Enter Custom Model ID"):
         # model entry and was swallowed by Modal.on_error as a logged traceback.
         await interaction.response.edit_message(**self.parent_view._picker_render())
 
-class GlobalChatHistoryView(BlockedGuard, ui.View):
+class GlobalChatHistoryView(PanelView):
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, user_id: int, initial_profile: Optional[str] = None):
         super().__init__(timeout=600)
         self.cog = cog
@@ -742,17 +743,17 @@ class GlobalChatHistoryView(BlockedGuard, ui.View):
         self.selected_profile = interaction.data['values'][0]
         await self._load_current_session()
         self._build_view()
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.get_embed()))
 
     async def jump_callback(self, interaction: discord.Interaction):
         self.current_page = int(interaction.data['values'][0])
         self._build_view()
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.get_embed()))
 
     async def _turn(self, interaction: discord.Interaction, delta: int):
         self.current_page += delta
         self._build_view()
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.get_embed()))
 
     async def delete_callback(self, interaction: discord.Interaction):
         await interaction.response.defer()
@@ -785,13 +786,12 @@ class GlobalChatHistoryView(BlockedGuard, ui.View):
                     self.selected_profile = self.available_profiles[0]
                     await self._load_current_session()
                     self._build_view()
-                    await interaction.edit_original_response(
-                        content=None, embeds=[text_embed("Round deleted. Switching to next available profile."),
-                                              self.get_embed()], view=self)
+                    await interaction.edit_original_response(view=self.framed(
+                        self.get_embed(), note="Round deleted. Switching to next available profile."))
                 else:
-                    await interaction.edit_original_response(content=None, embed=dismissible(text_embed("History cleared and session deleted.")), view=None)
+                    await interaction.edit_original_response(view=closed_panel("History cleared and session deleted."))
             else:
-                await interaction.edit_original_response(embed=self.get_embed(), view=self)
+                await interaction.edit_original_response(view=self.framed(self.get_embed()))
         else:
             await interaction.followup.send(embed=text_embed("Failed to delete round."), ephemeral=True)
 
@@ -833,11 +833,12 @@ async def forget_whisper(cog, channel_id: int, turn_ids: set) -> Optional[str]:
     return None
 
 
-class WhisperHistoryView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class WhisperHistoryView(PanelView):
     """`/whisper` with nothing typed: your whispers in this session, each with its reply,
     and a list of the cast to whisper to. Each page is drawn as the whisper card was
     (`WhisperMixin._whisper_embed`), so the two cannot drift apart again: the copy here
     named only your own profiles, and called everyone else's "Unknown Profile"."""
+    strip_on_timeout = True
 
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, all_whispers: List[Tuple[Dict, Dict]]):
         super().__init__(timeout=600)
@@ -934,7 +935,7 @@ class WhisperHistoryView(BlockedGuard, TimeoutCleanupMixin, ui.View):
             async def turn(i, delta):
                 self.current_page += delta
                 self._build_view()
-                await i.response.edit_message(embed=self._get_current_embed(), view=self)
+                await i.response.edit_message(view=self.framed(self._get_current_embed()))
 
             build_pagination_controls(self, self.current_page, len(self.filtered_whispers), 2, turn)
             add_button(self, "Delete", self.delete_callback, style=discord.ButtonStyle.danger, row=2)
@@ -971,7 +972,7 @@ class WhisperHistoryView(BlockedGuard, TimeoutCleanupMixin, ui.View):
 
     async def _redraw(self, interaction: discord.Interaction):
         self._build_view()
-        await interaction.response.edit_message(embed=self._get_current_embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self._get_current_embed()))
 
     async def refresh(self):
         """Read the whispers again from the session, as they are now."""
@@ -1005,11 +1006,11 @@ class WhisperHistoryView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         failed = await forget_whisper(self.cog, self.channel_id,
                                       {whisper_turn.get("turn_id"), response_turn.get("turn_id")})
         if failed:
-            await interaction.response.edit_message(embed=dismissible(text_embed(failed)), view=None)
+            await interaction.response.edit_message(view=closed_panel(failed))
             return
         # In place, on the whisper after it.
         await self.refresh()
-        await interaction.response.edit_message(embed=self._get_current_embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self._get_current_embed()))
 
     async def regenerate_callback(self, interaction: discord.Interaction):
         whisper_turn, response_turn = self.filtered_whispers[self.current_page]
@@ -1054,7 +1055,7 @@ class WhisperHistoryView(BlockedGuard, TimeoutCleanupMixin, ui.View):
     async def _repaint(self):
         """Drawn again through the command's own token, for a press answered with a box."""
         try:
-            await self.original_interaction.edit_original_response(embed=self._get_current_embed(), view=self)
+            await self.original_interaction.edit_original_response(view=self.framed(self._get_current_embed()))
         except discord.HTTPException:
             pass   # gone, or past the token's fifteen minutes
 
@@ -1107,7 +1108,7 @@ def build_speak_placeholder_embed(cog: 'MimicCog', ctx: Dict[str, Any], source_t
     return embed
 
 
-class SpeakPreviewView(BlockedGuard, ui.View):
+class SpeakPreviewView(PanelView):
     """The approve-before-posting step for `/speak style:in_character`.
 
     A re-voiced line is a roll of the dice, and without a preview every miss is a
@@ -1142,6 +1143,11 @@ class SpeakPreviewView(BlockedGuard, ui.View):
         # Keyed by fidelity, holding (text, take number). Emptied by the edit modal:
         # every entry is a take on a source line that no longer exists.
         self.by_fidelity = {fidelity: (rewritten, 1)}
+        add_button(self, "Send", self.send_button, style=discord.ButtonStyle.success)
+        add_button(self, "Reroll", self.reroll_button, style=discord.ButtonStyle.primary)
+        add_button(self, "Edit", self.edit_button)
+        add_button(self, "Switch fidelity", self.fidelity_button)
+        add_button(self, "Cancel", self.cancel_button, style=discord.ButtonStyle.danger)
 
     def build_embed(self) -> discord.Embed:
         name, avatar = self.cog.generation_service._resolve_appearance_data(
@@ -1162,7 +1168,7 @@ class SpeakPreviewView(BlockedGuard, ui.View):
             self.cog, self.ctx, self.source_text, self.fidelity, self.takes + 1)
 
     def _disable(self):
-        for child in self.children:
+        for child in self.controls:
             child.disabled = True
 
     async def regenerate(self, interaction: discord.Interaction):
@@ -1170,29 +1176,33 @@ class SpeakPreviewView(BlockedGuard, ui.View):
         # call the first take was, and disabled buttons alone leave the previous take
         # sitting there looking like the answer.
         self._disable()
-        await interaction.response.edit_message(
-            content=None, embed=self.build_placeholder_embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.build_placeholder_embed()))
         placeholder = await interaction.original_response()
 
-        rewritten, error = await self.cog.generation_service._rewrite_in_character(
-            self.ctx, self.source_text, self.fidelity, placeholder)
+        async def draw(text: str):
+            # The heartbeat's tick: the card is Components V2, so it is drawn whole.
+            embed = self.build_placeholder_embed()
+            embed.description = text
+            await interaction.edit_original_response(view=self.framed(embed))
 
-        for child in self.children:
+        rewritten, error = await self.cog.generation_service._rewrite_in_character(
+            self.ctx, self.source_text, self.fidelity, placeholder, draw=draw)
+
+        for child in self.controls:
             child.disabled = False
 
         if not rewritten:
             await interaction.edit_original_response(
-                content=None, embeds=[text_embed(f"That take failed.\n-# {error}"), self.build_embed()], view=self)
+                view=self.framed(self.build_embed(), note=f"That take failed.\n-# {error}"))
             return
 
         self.rewritten = rewritten
         self.takes += 1
         self.shown_take = self.takes
         self.by_fidelity[self.fidelity] = (rewritten, self.takes)
-        await interaction.edit_original_response(content=None, embed=self.build_embed(), view=self)
+        await interaction.edit_original_response(view=self.framed(self.build_embed()))
 
-    @ui.button(label="Send", style=discord.ButtonStyle.success)
-    async def send_button(self, interaction: discord.Interaction, button: ui.Button):
+    async def send_button(self, interaction: discord.Interaction):
         self._disable()
         await interaction.response.edit_message(view=self)
 
@@ -1202,24 +1212,19 @@ class SpeakPreviewView(BlockedGuard, ui.View):
             interaction, self.ctx, self.rewritten, style='in_character')
 
         if delivered:
-            await interaction.edit_original_response(
-                content=None, embed=dismissible(text_embed(f"Sent, after {self.takes} take(s).")), view=None)
+            await interaction.edit_original_response(view=closed_panel(f"Sent, after {self.takes} take(s)."))
         else:
-            await interaction.edit_original_response(
-                content=None,
-                embed=dismissible(text_embed("That profile is no longer seated in this channel's session, so nothing was sent.")), view=None)
+            await interaction.edit_original_response(view=closed_panel(
+                "That profile is no longer seated in this channel's session, so nothing was sent."))
         self.stop()
 
-    @ui.button(label="Reroll", style=discord.ButtonStyle.primary)
-    async def reroll_button(self, interaction: discord.Interaction, button: ui.Button):
+    async def reroll_button(self, interaction: discord.Interaction):
         await self.regenerate(interaction)
 
-    @ui.button(label="Edit", style=discord.ButtonStyle.secondary)
-    async def edit_button(self, interaction: discord.Interaction, button: ui.Button):
+    async def edit_button(self, interaction: discord.Interaction):
         await interaction.response.send_modal(SpeakRewriteEditModal(self))
 
-    @ui.button(label="Switch fidelity", style=discord.ButtonStyle.secondary)
-    async def fidelity_button(self, interaction: discord.Interaction, button: ui.Button):
+    async def fidelity_button(self, interaction: discord.Interaction):
         self.fidelity = 'loose' if self.fidelity == 'strict' else 'strict'
 
         stored = self.by_fidelity.get(self.fidelity)
@@ -1227,19 +1232,17 @@ class SpeakPreviewView(BlockedGuard, ui.View):
             # A comparison, not a re-roll: the other reading is already paid for, and
             # generating a third one here would throw away the one being compared to.
             self.rewritten, self.shown_take = stored
-            await interaction.response.edit_message(
-                content=None, embed=self.build_embed(), view=self)
+            await interaction.response.edit_message(view=self.framed(self.build_embed()))
             return
 
         await self.regenerate(interaction)
 
-    @ui.button(label="Cancel", style=discord.ButtonStyle.danger)
-    async def cancel_button(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.edit_message(content=None, embed=dismissible(text_embed("Discarded.")), view=None)
+    async def cancel_button(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=closed_panel("Discarded."))
         self.stop()
 
 
-class WhisperCancelView(BlockedGuard, ui.View):
+class WhisperCancelView(PanelView):
     """Cancel, on a whisper (or its regeneration) still waiting for the channel or the model.
 
     Stops the task that made it. The whisper path sets `task` to None the moment the reply
@@ -1248,16 +1251,16 @@ class WhisperCancelView(BlockedGuard, ui.View):
     that was already there.
     """
 
-    def __init__(self, cog: 'MimicCog', cancelled_embed: discord.Embed, restore_view: Optional[ui.View] = None):
+    def __init__(self, cog: 'MimicCog', cancelled_embed: discord.Embed, restore_view: Optional[PanelView] = None):
         # Longer than the busy wait plus a primary and a fallback timing out in turn.
         super().__init__(timeout=900)
         self.cog = cog
         self.task = asyncio.current_task()
         self.cancelled_embed = cancelled_embed
         self.restore_view = restore_view
+        add_button(self, "Cancel", self.cancel_button, style=discord.ButtonStyle.danger)
 
-    @ui.button(label="Cancel", style=discord.ButtonStyle.danger)
-    async def cancel_button(self, interaction: discord.Interaction, button: ui.Button):
+    async def cancel_button(self, interaction: discord.Interaction):
         task, self.task = self.task, None
         if task is None or task.done():
             await interaction.response.send_message(embed=text_embed("Too late to cancel: it has already answered."), ephemeral=True)
@@ -1267,11 +1270,12 @@ class WhisperCancelView(BlockedGuard, ui.View):
         # Drawn once the task has stopped: a heartbeat edit still in flight would otherwise
         # land on top of this card.
         await asyncio.wait({task}, timeout=10)
-        await interaction.edit_original_response(content=None, embed=self.cancelled_embed, view=self.restore_view)
+        await interaction.edit_original_response(view=(self.restore_view or PanelView(timeout=None))
+                                                 .framed(self.cancelled_embed))
         self.stop()
 
 
-class WhisperActionView(BlockedGuard, ui.View):
+class WhisperActionView(PanelView):
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, whisper_turn_id: str, response_turn_id: str, target_participant: Optional[Dict] = None, whisper_message: Optional[str] = None):
         super().__init__(timeout=300)
         self.cog = cog
@@ -1281,19 +1285,22 @@ class WhisperActionView(BlockedGuard, ui.View):
         self.response_turn_id = response_turn_id
         self.target_participant = target_participant
         self.whisper_message = whisper_message
+        add_button(self, "Delete", self.delete_button, style=discord.ButtonStyle.danger,
+                   custom_id="delete_whisper")
+        add_button(self, "Regenerate", self.regenerate_button, custom_id="regenerate_whisper")
 
-    @ui.button(label="Delete", style=discord.ButtonStyle.danger, custom_id="delete_whisper")
-    async def delete_button(self, interaction: discord.Interaction, button: ui.Button):
+    async def delete_button(self, interaction: discord.Interaction):
         failed = await forget_whisper(self.cog, self.channel_id, {self.whisper_turn_id, self.response_turn_id})
-        await interaction.response.edit_message(content=None, view=None, embed=dismissible(text_embed(
-            failed or "Whisper has been deleted from the profile's memory.")))
+        await interaction.response.edit_message(view=closed_panel(
+            failed or "Whisper has been deleted from the profile's memory."))
 
-    @ui.button(label="Regenerate", style=discord.ButtonStyle.secondary, custom_id="regenerate_whisper")
-    async def regenerate_button(self, interaction: discord.Interaction, button: ui.Button):
+    async def regenerate_button(self, interaction: discord.Interaction):
         if not self.target_participant or not self.whisper_message:
             await interaction.response.send_message(embed=text_embed("Regeneration is only available for recent whispers."), ephemeral=True)
             return
-        await self.cog.generation_service._execute_whisper_regeneration(interaction, self.whisper_turn_id, self.response_turn_id, self.target_participant, self.whisper_message)
+        await self.cog.generation_service._execute_whisper_regeneration(
+            interaction, self.whisper_turn_id, self.response_turn_id, self.target_participant,
+            self.whisper_message, keep=self)
 
 class SessionPromptModal(ui.Modal, title="Set Master Prompt"):
     prompt_input = ui.TextInput(label="Master Prompt / Director's Note", style=discord.TextStyle.paragraph, placeholder="The persistent background instruction to set the scene...", required=False, max_length=1500)
@@ -1669,7 +1676,7 @@ def silent_seats(cog, channel, profiles, indices) -> Dict[int, str]:
     return reasons
 
 
-class _TurnOrderView(BlockedGuard, ui.View):
+class _TurnOrderView(PanelView):
     """A paged turn-order list (`turn_order`) over the channel's live session, re-read on
     every render: the order moves turn by turn, and the dict is replaced by a new session.
     Subclasses build `self.embed` from `self.page` in `render`."""
@@ -1700,7 +1707,7 @@ class _TurnOrderView(BlockedGuard, ui.View):
         async def turn(i, step):
             self.current_page += step
             self.update_view()
-            await i.response.edit_message(embed=self.embed, view=self)
+            await i.response.edit_message(view=self.framed(self.embed))
         build_pagination_controls(self, self.current_page, self.num_pages, 1, turn)
         add_button(self, "Refresh", lambda i: turn(i, 0), emoji="🔄", row=2)
 
@@ -1782,7 +1789,7 @@ class SessionView(_TurnOrderView):
             viewer_id=interaction.user.id)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
-class SessionConfigView(BlockedGuard, ui.View):
+class SessionConfigView(PanelView):
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, session: Session):
         super().__init__(timeout=600)
         self.cog = cog
@@ -2273,7 +2280,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         embed.set_footer(text=TOKEN_ADVICE_FOOTER if self.advice_open else state_note)
 
         try:
-            await self.original_interaction.edit_original_response(embed=embed, view=self)
+            await self.original_interaction.edit_original_response(view=self.framed(embed))
         except Exception as e:
             print(f"Error updating SessionConfigView: {e}")
 
@@ -2982,7 +2989,7 @@ class SessionConfigView(BlockedGuard, ui.View):
             # Imported here: gui_slot_models adopts ModelPickerMixin from gui_profiles, which imports this module.
             from .gui_slot_models import CriticModelView
             view = CriticModelView(self.cog, self)
-            await i.response.edit_message(embed=view.embed(), view=view)
+            await i.response.edit_message(view=view.framed(view.embed()))
         add_button(self, "Critic Model\u2026", open_models, row=3, disabled=not full)
 
         if num_pages > 1:
@@ -3135,7 +3142,7 @@ class SessionConfigView(BlockedGuard, ui.View):
             # Imported here: gui_slot_models adopts ModelPickerMixin from gui_profiles, which imports this module.
             from .gui_slot_models import DirectorModelView
             view = DirectorModelView(self.cog, self)
-            await i.response.edit_message(embed=view.embed(), view=view)
+            await i.response.edit_message(view=view.framed(view.embed()))
         add_button(self, "Director Model\u2026", open_director_models, row=1)
 
         def set_follow_ups(flag: bool):
@@ -3196,7 +3203,7 @@ class SessionConfigView(BlockedGuard, ui.View):
         async def open_summariser_models(i: discord.Interaction):
             from .gui_slot_models import CompactionModelView
             view = CompactionModelView(self.cog, self)
-            await i.response.edit_message(embed=view.embed(), view=view)
+            await i.response.edit_message(view=view.framed(view.embed()))
         add_button(self, "Summariser Model\u2026", open_summariser_models)
 
         # One-off actions, a row below the standing switch: the same as /compact.
@@ -3577,7 +3584,7 @@ def last_user_message_id(log: list, before: int) -> Optional[int]:
     return None
 
 
-class GenerationTraceView(BlockedGuard, ui.View):
+class GenerationTraceView(PanelView):
     """The "View Generation Trace" context menu: one generated turn, with its recalled
     memories and web sources a button away.
 
@@ -3588,8 +3595,9 @@ class GenerationTraceView(BlockedGuard, ui.View):
     constraint that `/session audit` already shows to anyone in the channel.
     """
 
-    #: Embed descriptions stop at 4096; the rest of a long list is counted, not cut.
-    _PAGE_ROOM = 3900
+    #: A message holds 4,000 characters, title and heading included; the rest of a long list
+    #: is counted, not cut.
+    _PAGE_ROOM = 3700
 
     def __init__(self, cog, interaction: discord.Interaction, turn: dict,
                  prompt_url: Optional[str] = None, signature: Optional[str] = None):
@@ -3635,7 +3643,7 @@ class GenerationTraceView(BlockedGuard, ui.View):
                 return
             self.page = page
             self._build_view()
-            await interaction.response.edit_message(embed=self.build_embed(), view=self)
+            await interaction.response.edit_message(view=self.framed(self.build_embed()))
         return callback
 
     @classmethod
@@ -3680,7 +3688,7 @@ class GenerationTraceView(BlockedGuard, ui.View):
         return embed
 
 
-class SessionAuditView(BlockedGuard, ui.View):
+class SessionAuditView(PanelView):
     def __init__(self, cog, interaction: discord.Interaction, session: Session, channel_id: int):
         super().__init__(timeout=600)
         self.cog = cog
@@ -3787,7 +3795,7 @@ class SessionAuditView(BlockedGuard, ui.View):
                 async def nav_cb(i: discord.Interaction):
                     self.mode = target_mode
                     self._build_view()
-                    await i.response.edit_message(embed=self._build_embed(), view=self)
+                    await i.response.edit_message(view=self.framed(self._build_embed()))
                 return nav_cb
             btn.callback = make_cb(val)
             self.add_item(btn)
@@ -3870,7 +3878,7 @@ class SessionAuditView(BlockedGuard, ui.View):
             else:
                 setattr(self, attr, val)
             self._build_view()
-            await i.response.edit_message(embed=self._build_embed(), view=self)
+            await i.response.edit_message(view=self.framed(self._build_embed()))
         add_select(self, opts, sel_cb, placeholder=placeholder, row=row)
     def _page_jump_modal(self) -> PageJumpModal:
         """Built here rather than at each of the four buttons that send it."""
@@ -3878,7 +3886,7 @@ class SessionAuditView(BlockedGuard, ui.View):
             self.current_page = page
             self._build_view()
             await i.response.defer()
-            await i.edit_original_response(embed=self._build_embed(), view=self)
+            await i.edit_original_response(view=self.framed(self._build_embed()))
 
         return PageJumpModal(self.num_pages, _jump, zero_indexed=True)
 

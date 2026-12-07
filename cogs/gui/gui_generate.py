@@ -18,16 +18,16 @@ from discord import ui
 from ..services.profile_generation import (ProfileGenerationError, generate_draft,
                                            save_draft)
 from ..utils.helpers import _estimate_text_tokens, suppress_link_previews
-from .base_components import (BlockedGuard, TimeoutCleanupMixin, add_button, add_select,
-                              add_topgg_links)
+from .base_components import (PanelView, add_button, add_select, add_topgg_links, closed_panel,
+                              panel)
 from ..utils.constants import INSTRUCTION_TICKS, PUBLISHED_REVIEW_LINE
-from .base_components import dismissible, text_embed
+from .base_components import text_embed
 
 if TYPE_CHECKING:
     from ..MimicCog import MimicCog
 
-#: Per persona field. Seven of these, the intro and the footer stay inside Discord's 6000
-#: characters for a whole embed; the draft itself is saved in full.
+#: Per persona field. A message holds 4,000 characters, so seven full ones share what is left
+#: after the intro and the footer (`fit_texts`); the draft itself is saved in full.
 FIELD_PREVIEW_CHARS = 600
 
 _PREVIEW_FIELDS = (("Character", "character"), ("Backstory", "backstory"), ("Personality", "personality_traits"),
@@ -57,7 +57,8 @@ class RefineDraftModal(ui.Modal, title="Refine the Draft"):
         await self.parent_view.redraft(interaction, (self.request_input.value or "").strip())
 
 
-class GeneratedProfileView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class GeneratedProfileView(PanelView):
+    strip_on_timeout = True
     timeout_message = "This draft expired, and nothing was saved. Run `/profile generate` again."
 
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, profile_name: str,
@@ -105,9 +106,9 @@ class GeneratedProfileView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         view.ticks = dict(self.ticks)
         view._build_view()
         self.stop()
-        await interaction.response.edit_message(content=None, embed=view.build_embed(), view=view)
+        await interaction.response.edit_message(view=view.framed(view.build_embed()))
         try:
-            await self.original_interaction.edit_original_response(view=None)
+            await self.original_interaction.edit_original_response(view=panel(self.build_embed()))
         except discord.HTTPException:
             pass
 
@@ -205,9 +206,7 @@ class GeneratedProfileView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         self.busy = True
         self._build_view()
         await interaction.response.edit_message(
-            embed=self.build_embed("✏️ Refining…" if request
-                                   else "\U0001F504 Regenerating…"),
-            view=self)
+            view=self.framed(self.build_embed("✏️ Refining…" if request else "\U0001F504 Regenerating…")))
 
         failure = None
         try:
@@ -224,7 +223,7 @@ class GeneratedProfileView(BlockedGuard, TimeoutCleanupMixin, ui.View):
 
         # Through this press's token, not the command's: a draft reworked a few times
         # can outlive the fifteen minutes the original interaction's token lasts.
-        await interaction.edit_original_response(embed=self.build_embed(), view=self)
+        await interaction.edit_original_response(view=self.framed(self.build_embed()))
         if failure:
             await interaction.followup.send(embed=text_embed(f"❌ **Generation Failed:** {failure}"), ephemeral=True)
 
@@ -251,7 +250,7 @@ class GeneratedProfileView(BlockedGuard, TimeoutCleanupMixin, ui.View):
             # What is left is a shortcut to a profile that exists; expiry just removes it.
             self.timeout_message = None
         self._build_view()
-        await interaction.edit_original_response(embed=self.build_embed(), view=self)
+        await interaction.edit_original_response(view=self.framed(self.build_embed()))
         if failure:
             await interaction.followup.send(embed=text_embed(f"❌ {failure}"), ephemeral=True)
 
@@ -262,19 +261,18 @@ class GeneratedProfileView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         self.busy = True
         self._build_view()
         await interaction.response.edit_message(
-            embed=self.build_embed("\U0001F310 Rating and publishing…"), view=self)
+            view=self.framed(self.build_embed("\U0001F310 Rating and publishing…")))
         self.published, reason = await self.cog.library.publish_profile(
             self.user_id, self.profile_name)
         self.busy = False
         self._build_view()
-        await interaction.edit_original_response(embed=self.build_embed(), view=self)
+        await interaction.edit_original_response(view=self.framed(self.build_embed()))
         if not self.published:
             await interaction.followup.send(embed=text_embed(f"Not published. {reason or ''}".strip()), ephemeral=True)
 
     async def discard(self, interaction: discord.Interaction):
         self.stop()
-        await interaction.response.edit_message(
-            content=None, embed=dismissible(text_embed("Draft discarded. Nothing was saved.")), view=None)
+        await interaction.response.edit_message(view=closed_panel("Draft discarded. Nothing was saved."))
 
     async def open_dashboard(self, interaction: discord.Interaction):
         self.stop()

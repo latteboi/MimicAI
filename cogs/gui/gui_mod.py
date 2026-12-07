@@ -19,8 +19,8 @@ from ..utils.helpers import (_sanitise_filename, birth_time, is_real_model, prun
 from ..utils.loop_probe import rss_bytes, snapshot as loop_probe_snapshot
 from ..utils import signatures
 from ..utils.user_defaults import auto_wording, model_slot_defaults, other_provider
-from .base_components import (INTO_V2, BlockedGuard, TabbedView, TimeoutCleanupMixin, add_button,
-                              add_select, build_confirm_view, invalidate_model_cache)
+from .base_components import (INTO_V2, PanelView, TabbedView, add_button, add_select,
+                              build_confirm_view, closed_panel, invalidate_model_cache, panel)
 
 if TYPE_CHECKING:
     # This only runs during "hinting" and prevents the circular crash
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 from .gui_profiles import (ModelPickerMixin, OpenRouterHostView, ProfileManageView,
                            SingleProfileThinkingView, ThinkingPickerMixin)
-from .base_components import dismissible, text_embed
+from .base_components import text_embed
 from ..managers.session_state import Session
 
 class ModBaseView(TabbedView):
@@ -201,11 +201,13 @@ class ModDocsView(ModBaseView):
 
                 self.selected_file = None
                 self._build_view()
-                await confirm_i.response.edit_message(content=None, view=None, embed=dismissible(text_embed("Deleted successfully.")))
+                await confirm_i.response.edit_message(view=closed_panel("Deleted successfully."))
                 await self.update_display()
 
             confirm_view = build_confirm_view("Confirm Delete", confirm_action, i)
-            await i.response.send_message(embed=text_embed(f"Are you sure you want to delete `{self.selected_file}`?"), view=confirm_view, ephemeral=True)
+            await i.response.send_message(
+                view=confirm_view.framed(text_embed(f"Are you sure you want to delete `{self.selected_file}`?")),
+                ephemeral=True)
         add_button(self, "Delete", delete_cb, style=discord.ButtonStyle.danger, row=action_row,
                    disabled=not self.selected_file)
 
@@ -237,7 +239,7 @@ class ModDocsView(ModBaseView):
         return embed
 
     async def update_display(self):
-        await self.original_interaction.edit_original_response(embed=self._get_embed(), view=self)
+        await self.original_interaction.edit_original_response(view=self.framed(self._get_embed()))
 
 def _parse_block_duration(raw: str) -> Optional[float]:
     """"7d" / "12h" / "30m" -> an absolute epoch time. Blank or "0" means permanent.
@@ -296,7 +298,7 @@ class ModBlockUserModal(ui.Modal):
         self.parent_view.selected_id = uid
         self.parent_view.mode = "users"
         self.parent_view._build_view()
-        await i.response.edit_message(embed=self.parent_view._get_embed(), view=self.parent_view)
+        await i.response.edit_message(view=self.parent_view.framed(self.parent_view._get_embed()))
 
 
 class ModBlockGuildModal(ui.Modal):
@@ -324,7 +326,7 @@ class ModBlockGuildModal(ui.Modal):
         self.parent_view.selected_id = gid
         self.parent_view.mode = "guilds"
         self.parent_view._build_view()
-        await i.response.edit_message(embed=self.parent_view._get_embed(), view=self.parent_view)
+        await i.response.edit_message(view=self.parent_view.framed(self.parent_view._get_embed()))
 
         # After the repaint, not before: leaving tears down sessions and talks to every
         # child bot, and the dashboard should not sit on an unacknowledged interaction
@@ -337,7 +339,7 @@ class ModBlockGuildModal(ui.Modal):
                 await cog.server_manager.children_leave(gid)
 
 
-class ModBanEffectsView(BlockedGuard, ui.View):
+class ModBanEffectsView(PanelView):
     """The opt-in half of a ban: what to do about the things that outlive the person.
 
     Blocking someone stops them talking to the bot. It does not stop their child bots
@@ -375,7 +377,7 @@ class ModBanEffectsView(BlockedGuard, ui.View):
             applied = await self.cog.server_manager.apply_ban_effects(
                 self.user_id, **self.effects)
             await i.edit_original_response(
-                content=None, embed=dismissible(text_embed("\n".join(applied) if applied else "Nothing selected.")), view=None)
+                view=closed_panel("\n".join(applied) if applied else "Nothing selected."))
 
         add_button(self, "Apply", apply_cb, row=3, style=discord.ButtonStyle.danger,
                    disabled=not any(self.effects.values()))
@@ -436,7 +438,7 @@ class ModBlacklistView(ModBaseView):
             self.selected_id = None
             self.current_page = 0
             self._build_view()
-            await i.response.edit_message(embed=self._get_embed(), view=self)
+            await i.response.edit_message(view=self.framed(self._get_embed()))
         add_button(self, f"{self.MODE_LABELS[following]} ▶", mode_cb, row=0,
                    style=discord.ButtonStyle.secondary)
 
@@ -475,7 +477,7 @@ class ModBlacklistView(ModBaseView):
                 async def sel_cb(i: discord.Interaction):
                     self.selected_id = int(i.data['values'][0])
                     self._build_view()
-                    await i.response.edit_message(embed=self._get_embed(), view=self)
+                    await i.response.edit_message(view=self.framed(self._get_embed()))
                 add_select(self, options, sel_cb, row=1, placeholder={
                     "users": "Select a blocked user...", "guilds": "Select a blocked server...",
                     "strikes": "Select an account with strikes..."}[self.mode])
@@ -493,16 +495,16 @@ class ModBlacklistView(ModBaseView):
                     self.cog.server_manager.unblock_guild(self.selected_id)
             self.selected_id = None
             self._build_view()
-            await i.response.edit_message(embed=self._get_embed(), view=self)
+            await i.response.edit_message(view=self.framed(self._get_embed()))
         add_button(self, "Remove", remove_cb, row=3, style=discord.ButtonStyle.danger,
                    disabled=self.selected_id is None)
 
         if is_users:
             async def effects_cb(i: discord.Interaction):
                 await i.response.send_message(
-                    embed=text_embed(f"Effects to apply for `{self.selected_id}`. None of these is undone "
-                    f"by unblocking them."),
-                    view=ModBanEffectsView(self.cog, self.selected_id), ephemeral=True)
+                    view=ModBanEffectsView(self.cog, self.selected_id).framed(text_embed(
+                        f"Effects to apply for `{self.selected_id}`. None of these is undone "
+                        f"by unblocking them.")), ephemeral=True)
             add_button(self, "Ban Effects...", effects_cb, row=3,
                        disabled=self.selected_id is None)
 
@@ -588,7 +590,7 @@ class ModBlacklistView(ModBaseView):
         return embed
 
     async def update_display(self):
-        await self.original_interaction.edit_original_response(embed=self._get_embed(), view=self)
+        await self.original_interaction.edit_original_response(view=self.framed(self._get_embed()))
 
 
 #: Read at import, which is boot: close enough for an uptime line.
@@ -865,7 +867,7 @@ class ModStatsView(ModBaseView):
 
     async def _repaint(self, i: discord.Interaction):
         self._build_view()
-        await i.response.edit_message(embed=self._get_embed(), view=self)
+        await i.response.edit_message(view=self.framed(self._get_embed()))
 
     def _add_find_button(self, row: int):
         async def find_cb(i: discord.Interaction):
@@ -945,7 +947,7 @@ class ModStatsView(ModBaseView):
         if kind == "user" and self.cog.subscriptions.enabled:
             async def subscription_cb(i: discord.Interaction):
                 view = ModSubscriptionView(self.cog, ident)
-                await i.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+                await i.response.send_message(view=view.framed(view.embed()), ephemeral=True)
             add_button(self, "Subscription", subscription_cb, row=0, emoji="⭐")
         if kind == "guild":
             self._build_guild(ident)
@@ -988,9 +990,8 @@ class ModStatsView(ModBaseView):
 
         async def suspend_cb(i: discord.Interaction):
             async def confirm(confirm_i: discord.Interaction):
-                await confirm_i.response.edit_message(
-                    content=None, view=None,
-                    embed=text_embed(f"Suspending {_plural(len(channels), 'session')} in **{name}**..."))
+                await confirm_i.response.edit_message(view=panel(
+                    text_embed(f"Suspending {_plural(len(channels), 'session')} in **{name}**...")))
                 sm = self.cog.session_manager
                 done = 0
                 for channel_id in channels:
@@ -999,17 +1000,17 @@ class ModStatsView(ModBaseView):
                     await asyncio.sleep(0)    # yield between channels, as suspend_all_sessions does
                 sm._save_multi_profile_sessions()    # once: it rewrites every server index
                 await confirm_i.edit_original_response(
-                    content=None, view=None,
-                    embed=dismissible(text_embed(f"**Suspended {_plural(done, 'session')} in {name}.**")))
+                    view=closed_panel(f"**Suspended {_plural(done, 'session')} in {name}.**"))
                 self._build_view()
                 await self.update_display()
 
             await i.response.send_message(
-                embed=text_embed(f"**Suspend every session in {name}?**\n"
-                                 f"{_plural(len(channels), 'session')} torn down exactly as `/suspend` "
-                                 "does: chat logs deleted, child bots told to drop the channel. "
-                                 "Profiles, memories and settings are untouched.\n\nThis cannot be undone."),
-                view=build_confirm_view("Suspend Sessions", confirm, i), ephemeral=True)
+                view=build_confirm_view("Suspend Sessions", confirm, i).framed(
+                    text_embed(f"**Suspend every session in {name}?**\n"
+                               f"{_plural(len(channels), 'session')} torn down exactly as `/suspend` "
+                               "does: chat logs deleted, child bots told to drop the channel. "
+                               "Profiles, memories and settings are untouched.\n\nThis cannot be undone.")),
+                ephemeral=True)
         add_button(self, f"Suspend Sessions ({len(channels)})", suspend_cb, row=2,
                    style=discord.ButtonStyle.danger, disabled=not channels)
 
@@ -1053,9 +1054,9 @@ class ModStatsView(ModBaseView):
 
         async def effects_cb(i: discord.Interaction):
             await i.response.send_message(
-                embed=text_embed(f"Effects to apply for `{uid}`. None of these is undone by "
-                                 "unblocking them."),
-                view=ModBanEffectsView(self.cog, uid), ephemeral=True)
+                view=ModBanEffectsView(self.cog, uid).framed(text_embed(
+                    f"Effects to apply for `{uid}`. None of these is undone by unblocking them.")),
+                ephemeral=True)
         add_button(self, "Ban Effects...", effects_cb, row=2)
 
         servers = {g.id: "Server owner" for g in self.cog.bot.guilds if g.owner_id == uid}
@@ -1087,29 +1088,27 @@ class ModStatsView(ModBaseView):
         async def wipe_cb(i: discord.Interaction):
             async def confirm(confirm_i: discord.Interaction):
                 await confirm_i.response.edit_message(
-                    content=None,
-                    view=None, embed=text_embed(f"Suspending `{live}` session(s) across every server..."))
+                    view=panel(text_embed(f"Suspending `{live}` session(s) across every server...")))
                 channels, guilds, swept = await self.cog.session_manager.suspend_all_sessions()
                 await confirm_i.edit_original_response(
-                    content=None, embed=dismissible(text_embed(f"**Global suspend complete.**\n"
+                    view=closed_panel(f"**Global suspend complete.**\n"
                              f"• Live sessions suspended: `{channels}`\n"
                              f"• Servers affected: `{guilds}`\n"
                              f"• Session log directories removed: `{swept}`\n\n"
-                             "Every channel is now silent until a session is configured again.")),
-                    view=None)
+                             "Every channel is now silent until a session is configured again."))
                 # The button's count is now stale -- repaint the dashboard rather than
                 # leave a live-looking control behind on it.
                 self._build_view()
                 await self.update_display()
 
             await i.response.send_message(
-                embed=text_embed(f"**Suspend every session on this instance?**\n"
+                view=build_confirm_view("Wipe Every Session", confirm, i).framed(text_embed(
+                f"**Suspend every session on this instance?**\n"
                 f"`{live}` live channel session(s) will be torn down exactly as `/suspend` does: "
                 "chat logs deleted, child bots told to drop the channel, Freewill triggers "
                 "disabled. Any session log left on disk for a channel the bot can no longer "
                 "see is swept too. Profiles, memories and settings are untouched.\n\n"
-                "This cannot be undone."),
-                view=build_confirm_view("Wipe Every Session", confirm, i), ephemeral=True)
+                "This cannot be undone.")), ephemeral=True)
         add_button(self, f"Wipe All Sessions ({live})", wipe_cb, style=discord.ButtonStyle.danger,
                    row=row)
 
@@ -1353,7 +1352,7 @@ class ModStatsView(ModBaseView):
         return embed
 
     async def update_display(self):
-        await self.original_interaction.edit_original_response(embed=self._get_embed(), view=self)
+        await self.original_interaction.edit_original_response(view=self.framed(self._get_embed()))
         if self._refresher is None:
             self._refresher = asyncio.create_task(self._refresh_overview())
 
@@ -1365,7 +1364,7 @@ class ModStatsView(ModBaseView):
             if self.is_finished() or self.trail or self.selected_category != "Overview":
                 continue
             try:
-                await self.original_interaction.edit_original_response(embed=self._get_embed())
+                await self.original_interaction.edit_original_response(view=self.framed(self._get_embed()))
             except aiohttp.ClientError:
                 continue  # a dropped connection, not an HTTP answer: the next tick tries again
             except discord.HTTPException:
@@ -1387,7 +1386,7 @@ class ModProfilesModal(ui.Modal, title="Enter User ID"):
         # with a single page lands on an empty window.
         self.parent_view.current_page = 0
         self.parent_view._build_view()
-        await i.response.edit_message(embed=self.parent_view._get_embed(), view=self.parent_view)
+        await i.response.edit_message(view=self.parent_view.framed(self.parent_view._get_embed()))
 
 _MESSAGE_LINK = re.compile(r"https://(?:\w+\.)?discord(?:app)?\.com/channels/(?:\d+|@me)/(\d+)/(\d+)")
 
@@ -1492,11 +1491,12 @@ class ModTraceModal(ui.Modal, title="Trace a Message"):
     async def on_submit(self, i: discord.Interaction):
         await i.response.defer(ephemeral=True, thinking=True)
         text, message = await trace_message(self.cog, self.link_input.value)
-        extra = {"view": TraceTakedownView(self.cog, message)} if message else {}
-        await i.followup.send(embed=text_embed(text), ephemeral=True, **extra)
+        reply = ({"view": TraceTakedownView(self.cog, message).framed(text_embed(text))} if message
+                 else {"embed": text_embed(text)})
+        await i.followup.send(**reply, ephemeral=True)
 
 
-class TraceTakedownView(BlockedGuard, ui.View):
+class TraceTakedownView(PanelView):
     """Under a traced message: removes it as a moderator deleting it would, so its turn leaves
     the session log too (`on_turn_messages_deleted`). The report's 7 days (Terms, Section 3)
     from one screen. Pressed twice: the quote above it is what goes."""
@@ -1574,7 +1574,7 @@ class ModProfilesView(ModBaseView):
         if self.target_user_id and self.cog.subscriptions.enabled:
             async def subscription_cb(i: discord.Interaction):
                 view = ModSubscriptionView(self.cog, self.target_user_id)
-                await i.response.send_message(embed=view.embed(), view=view, ephemeral=True)
+                await i.response.send_message(view=view.framed(view.embed()), ephemeral=True)
             add_button(self, "Subscription", subscription_cb, row=0, emoji="⭐")
 
         # Instance-wide maintenance, deliberately manual. Nothing runs this on boot:
@@ -1583,8 +1583,7 @@ class ModProfilesView(ModBaseView):
         async def reset_cb(i: discord.Interaction):
             async def confirm(confirm_i: discord.Interaction):
                 await confirm_i.response.edit_message(
-                    content=None,
-                    view=None, embed=text_embed("Resetting every content rating on this instance..."))
+                    view=panel(text_embed("Resetting every content rating on this instance...")))
                 counts = await asyncio.to_thread(
                     self.cog.content_rating.reset_all_content_ratings)
 
@@ -1601,17 +1600,17 @@ class ModProfilesView(ModBaseView):
                     lines.append(f"• ⚠️ Errors: `{counts['errors']}` (see the console log)")
                 lines.append("\nEvery profile is now Unrated. Owners re-submit from "
                              "`/profile manage` -> Home -> Content Safety.")
-                await confirm_i.edit_original_response(content=None, embed=dismissible(text_embed("\n".join(lines))), view=None)
+                await confirm_i.edit_original_response(view=closed_panel("\n".join(lines)))
 
             await i.response.send_message(
-                embed=text_embed("**Reset every content rating on this instance?**\n"
+                view=build_confirm_view("Reset Everything", confirm, i).framed(text_embed(
+                "**Reset every content rating on this instance?**\n"
                 "Every profile becomes **Unrated**, and the entire Public Library is delisted, "
                 "because an Unrated profile cannot be published. Existing borrows keep working. "
                 "A Not Allowed or Refused profile is held instead: it still runs nowhere until "
                 "it is rated again.\n\n"
                 "Owners re-submit their own profiles afterwards.\n\n"
-                "This cannot be undone."),
-                view=build_confirm_view("Reset Everything", confirm, i), ephemeral=True)
+                "This cannot be undone.")), ephemeral=True)
         add_button(self, "Reset All Content Ratings", reset_cb, style=discord.ButtonStyle.danger,
                    row=0)
 
@@ -1623,7 +1622,7 @@ class ModProfilesView(ModBaseView):
             await i.response.defer()
             self.refused_rows = await asyncio.to_thread(self.cog.content_rating.refused_profiles)
             self._build_view()
-            await i.edit_original_response(embed=self._get_embed(), view=self)
+            await i.edit_original_response(view=self.framed(self._get_embed()))
         add_button(self, "Review Queue", refused_cb, style=discord.ButtonStyle.secondary,
                    row=0, emoji="⛔")
 
@@ -1673,14 +1672,14 @@ class ModProfilesView(ModBaseView):
 
     async def _open_dashboard(self, i: discord.Interaction, pname: str, is_borrowed: bool):
         """`pname`'s dashboard in a message of its own under this list, which stays to pick
-        the next from: the dashboard is Components V2, and this list an embed. The list is
-        redrawn after, for the owner a review pick switched to, and so the pick clears."""
+        the next from. The list is redrawn after, for the owner a review pick switched to, and
+        so the pick clears."""
         await i.response.defer(ephemeral=True, thinking=True)
         dashboard = await ProfileManageView(self.cog, i, pname, is_borrowed,
                                             target_user_id=self.target_user_id, is_mod_view=True).render()
         await i.edit_original_response(**INTO_V2, view=dashboard)
         self._build_view()
-        await self.original_interaction.edit_original_response(embed=self._get_embed(), view=self)
+        await self.original_interaction.edit_original_response(view=self.framed(self._get_embed()))
 
     def _get_embed(self):
         embed = discord.Embed(title="Moderator Profile Dashboard", color=discord.Color.red())
@@ -1713,9 +1712,9 @@ class ModProfilesView(ModBaseView):
         return embed
 
     async def update_display(self):
-        await self.original_interaction.edit_original_response(embed=self._get_embed(), view=self)
+        await self.original_interaction.edit_original_response(view=self.framed(self._get_embed()))
 
-class ModSubscriptionView(BlockedGuard, ui.View):
+class ModSubscriptionView(PanelView):
     """The moderated user's MimicAI subscription: grant a tier, revoke it, reconcile everyone.
 
     A grant is how Phase 1 is tested live and how a subscription is comped. Each change
@@ -1773,7 +1772,7 @@ class ModSubscriptionView(BlockedGuard, ui.View):
         await i.response.defer()
         self.result = await work() or "Done."
         self._build()
-        await i.edit_original_response(embed=self.embed(), view=self)
+        await i.edit_original_response(view=self.framed(self.embed()))
 
     async def _grant_cb(self, i: discord.Interaction):
         await self._act(i, lambda: self.cog.subscriptions.grant(self.user_id, i.data["values"][0]))
@@ -2068,7 +2067,7 @@ class ModPromptsView(ModBaseView):
         async def cat_cb(i: discord.Interaction):
             self.selected_category = i.data['values'][0]
             self._build_view()
-            await i.response.edit_message(embed=self._get_embed(), view=self)
+            await i.response.edit_message(view=self.framed(self._get_embed()))
         add_select(self, cat_opts, cat_cb, placeholder="Select a category...", row=0)
 
         # Prompt select (row 1)
@@ -2135,7 +2134,7 @@ class ModPromptsView(ModBaseView):
         return embed
 
     async def update_display(self):
-        await self.original_interaction.edit_original_response(embed=self._get_embed(), view=self)
+        await self.original_interaction.edit_original_response(view=self.framed(self._get_embed()))
 
 
 # --- System Models ------------------------------------------------------------
@@ -2216,12 +2215,13 @@ _SYSTEM_MODEL_NOTES = {
 }
 
 
-class ModSystemModelsView(BlockedGuard, TimeoutCleanupMixin, ModelPickerMixin, ui.View):
+class ModSystemModelsView(ModelPickerMixin, PanelView):
     """The models no profile chooses, as Models presents a profile's.
 
     Opened from the Prompts tab onto the same message, with a Back, as Thinking opens from
     Models: /mod's nav bar is a full row of five, and a picker needs every row it has.
     """
+    strip_on_timeout = True
 
     _CATEGORY_LABELS = (
         ("describer", "Attachment Describer", "Reads an attachment for a profile whose models cannot."),
@@ -2738,12 +2738,12 @@ class ModSystemModelsView(BlockedGuard, TimeoutCleanupMixin, ModelPickerMixin, u
                 view._build_view()
             else:
                 view = ModPromptsView(self.cog, self.original_interaction, target_user_id=self.target_user_id)
-            await i.response.edit_message(embed=view._get_embed(), view=view)
+            await i.response.edit_message(view=view.framed(view._get_embed()))
 
         add_button(self, "Back", back_cb, row=last_row)
 
 
-class ModThinkingView(BlockedGuard, ThinkingPickerMixin, ui.View):
+class ModThinkingView(ThinkingPickerMixin, PanelView):
     """Thinking for one System Models tab, bot-wide: how hard its Primary and its Fallback
     reason. Opened onto the same message with a Back, as from Models.
 
@@ -2777,7 +2777,7 @@ class ModThinkingView(BlockedGuard, ThinkingPickerMixin, ui.View):
         self.parent._put_settings({key: value})
 
     def _render(self) -> Dict:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     def _all_keys(self) -> List[str]:
         return [key for role, _label in self._ROLE_LABELS for key in self._slot_keys(role)]

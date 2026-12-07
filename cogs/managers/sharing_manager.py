@@ -12,7 +12,7 @@ from ..utils.user_defaults import apply_defaults, model_slot_defaults, setting_l
 from ..utils.constants import (
     USERS_DIR, defaultConfig, CONTENT_RATING_ADULT, CONTENT_RATING_CAPABILITIES, MODEL_PROVIDERS, PROVIDER_CHOICES, NOT_REGISTERED)
 from .storage_manager import IOManager
-from ..gui.base_components import dismissible, text_embed
+from ..gui.base_components import text_embed
 from .profile_manager import _UNKNOWN_SOURCE_PID, _UNSHIPPED_MODEL_KEYS, _fresh_copy
 
 
@@ -117,6 +117,7 @@ class SharingManager:
     async def _ask_borrow_defaults(self, interaction: discord.Interaction, profile_name: str,
                                    changes: Dict[str, Any]) -> bool:
         """Whether the borrower takes their defaults over the author's. No answer is no."""
+        from ..gui.base_components import closed_panel
         from ..gui.gui_hub import BorrowDefaultsView
         labels = sorted({setting_label(k) for k in changes})
         named = ", ".join(f"**{label}**" for label in labels[:6])
@@ -124,12 +125,11 @@ class SharingManager:
             named += f" and {len(labels) - 6} more"
         view = BorrowDefaultsView(self.cog)
         message = await interaction.followup.send(
-            embed=text_embed(f"Borrowing `{profile_name}`: your defaults would change {named}. "
-            f"Use yours, or keep what its author chose?"), view=view, ephemeral=True, wait=True)
+            view=view.framed(text_embed(f"Borrowing `{profile_name}`: your defaults would change {named}. "
+                                        f"Use yours, or keep what its author chose?")), ephemeral=True, wait=True)
         if await view.wait():
             try:
-                await message.edit(embed=dismissible(text_embed("No answer, so the original's settings were kept.")),
-                                   view=None)
+                await message.edit(view=closed_panel("No answer, so the original's settings were kept."))
             except discord.HTTPException:
                 pass
         return view.use_mine

@@ -562,6 +562,26 @@ class TriggerIntakeMixin:
         member = guild.get_member(int(author_id)) if guild else None
         return feature_allowed(session, "images", is_guild_admin(member))
 
+    async def log_unanswered(self, session, session_type, channel_id, triggers) -> None:
+        """Write the messages among `triggers` to the log with no round to answer them.
+
+        What /cancel leaves behind. A message is logged when a round reads it, so one the
+        worker had taken off the queue, or /cancel emptied from it, was in no history at all:
+        the next round never saw it and /purge had no turn to delete. Whatever the log
+        already holds is skipped, so a round cancelled after its intake adds nothing.
+        """
+        messages = [t for t in triggers if isinstance(t, discord.Message)
+                    or (isinstance(t, tuple) and t[0] in ('reply', 'child_mention'))]
+        if not messages:
+            return
+        seen = [i for turn in session.unified_log for i in turn.get("message_ids") or ()]
+        # The round's own intake, its results thrown away: reactions, notes and the rest of
+        # what a batch can hold are not messages, and are the ones left out above.
+        await self._collect_round_triggers(
+            session, session_type, channel_id, messages, [], [], seen,
+            False, "", None, "A user", session.config.owner_id, len(session.unified_log))
+        await self.cog.session_manager.flush_session((channel_id, None, None), session_type)
+
     async def _compose_user_turn(self, typed: str, attachments: Sequence[Any], *,
                                  edited: bool = False) -> UserTurn:
         """A user message's turn content, and the media parts to send with it.

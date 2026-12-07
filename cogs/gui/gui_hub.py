@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
 from ..utils.helpers import default_profile_avatar_url
 from ..utils.discord_cdn import is_discord_attachment
-from .base_components import (BlockedGuard, TimeoutCleanupMixin,
+from .base_components import (BlockedGuard, PanelView, closed_panel,
                               add_button, add_select, build_confirm_view,
                               build_pagination_controls, build_tab_nav_bar, bulk_select_options,
                               refuse_unregistered, resolve_bulk_select,
                               add_topgg_links, send_status, settle_status)
 from .gui_start import open_generate
-from .base_components import closed_embed, dismissible, embed_panel, text_embed
+from .base_components import closed_embed, embed_panel, text_embed
 
 #: Said to a borrower wherever a borrow is taken: what they are and are not getting.
 BORROW_TERMS = "-# A borrow follows its owner's edits, and ends if they delete it or withdraw it from you."
@@ -1038,8 +1038,8 @@ class HubShareManagerView(HubBaseView):
 
         if published_list:
             report_embed.description = PUBLISHED_REVIEW_LINE
-            await i.followup.send(embed=report_embed, ephemeral=True,
-                                  view=add_topgg_links(ui.View(timeout=None)))
+            await i.followup.send(view=add_topgg_links(PanelView(timeout=None)).framed(report_embed),
+                                  ephemeral=True)
             return
         await i.followup.send(embed=report_embed, ephemeral=True)
 
@@ -1060,7 +1060,7 @@ class HubPublishView(HubShareManagerView):
         self.setup_items()
 
 
-class BorrowersView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class BorrowersView(PanelView):
     """Who holds a borrow of one of your profiles, and withdrawing it from them.
 
     The people you shared it with are named: you chose them. Library borrowers are a count
@@ -1071,6 +1071,7 @@ class BorrowersView(BlockedGuard, TimeoutCleanupMixin, ui.View):
 
     #: Names per dropdown page: 25 options, less Select Page and Select All.
     PER_PAGE = DROPDOWN_MAX_OPTIONS - 2
+    strip_on_timeout = True
 
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, owner_id: int, profile_name: str):
         super().__init__(timeout=300)
@@ -1174,15 +1175,15 @@ class BorrowersView(BlockedGuard, TimeoutCleanupMixin, ui.View):
                              + (" It is out of the Public Library." if unpublish else "")), view=None)
             self.load()
             try:
-                await self.original_interaction.edit_original_response(embed=self.build_embed(), view=self)
+                await self.original_interaction.edit_original_response(view=self.framed(self.build_embed()))
             except discord.HTTPException:
                 pass
 
-        await i.response.send_message(embed=text_embed(text), view=build_confirm_view("Withdraw", go, i),
+        await i.response.send_message(view=build_confirm_view("Withdraw", go, i).framed(text_embed(text)),
                                       ephemeral=True)
 
 
-class BorrowDefaultsView(BlockedGuard, ui.View):
+class BorrowDefaultsView(PanelView):
     """Asked by `_accept_share_request` when the borrower's defaults would change what the
     author chose. Answered or not, the borrow goes ahead: unanswered keeps the original's."""
 
@@ -1190,18 +1191,17 @@ class BorrowDefaultsView(BlockedGuard, ui.View):
         super().__init__(timeout=120)
         self.cog = cog
         self.use_mine = False
+        add_button(self, "Use my defaults", self.mine, style=discord.ButtonStyle.primary)
+        add_button(self, "Keep the original's", self.original)
 
     async def _answer(self, interaction: discord.Interaction, use_mine: bool):
         self.use_mine = use_mine
-        await interaction.response.edit_message(
-            content=None, embed=dismissible(text_embed("Using your defaults." if use_mine else "Keeping the original's settings.")),
-            view=None)
+        await interaction.response.edit_message(view=closed_panel(
+            "Using your defaults." if use_mine else "Keeping the original's settings."))
         self.stop()
 
-    @ui.button(label="Use my defaults", style=discord.ButtonStyle.primary)
-    async def mine(self, interaction: discord.Interaction, _button: ui.Button):
+    async def mine(self, interaction: discord.Interaction):
         await self._answer(interaction, True)
 
-    @ui.button(label="Keep the original's", style=discord.ButtonStyle.secondary)
-    async def original(self, interaction: discord.Interaction, _button: ui.Button):
+    async def original(self, interaction: discord.Interaction):
         await self._answer(interaction, False)

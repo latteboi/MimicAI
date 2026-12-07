@@ -12,10 +12,9 @@ Everything sent from here is ephemeral, and rendered with a native Discord embed
 """
 
 import discord
-from discord import ui
 from typing import TYPE_CHECKING, Awaitable, Callable, List, Optional, Sequence
 
-from .base_components import BlockedGuard, add_button, add_select, closed_embed, text_embed
+from .base_components import PanelView, add_button, add_select, closed_embed, panel, text_embed
 from ..utils.fuzzy import MAX_CHOICES, best_match, rank_keyed
 from ..managers.session_state import Session
 
@@ -65,7 +64,7 @@ class ProfileCandidate:
         return self.name[:80]
 
 
-class ProfileSuggestionView(BlockedGuard, ui.View):
+class ProfileSuggestionView(PanelView):
     """"Did you mean?" prompt: top matches as buttons, the rest in a dropdown.
 
     Does not resolve anything itself. On a selection it invokes `on_pick`, which is the
@@ -102,7 +101,7 @@ class ProfileSuggestionView(BlockedGuard, ui.View):
         These prompts are ephemeral, so this is belt-and-braces rather than a live hole
         -- but it means the view stays safe if it is ever reused somewhere public.
 
-        Chains to BlockedGuard first: an owner check is not a block check, and a view
+        Chains to PanelView's block check first: an owner check is not a block check, and a view
         that answers its own question stops asking the one in front of it.
         """
         if not await super().interaction_check(interaction):
@@ -201,14 +200,14 @@ class ProfileSuggestionView(BlockedGuard, ui.View):
         if self.message is None:
             return
         try:
-            await self.message.edit(content=None, embed=closed_embed(title, description), view=None)
+            await self.message.edit(view=panel(closed_embed(title, description)))
         except discord.HTTPException:
             pass
 
     async def _cancel_callback(self, interaction: discord.Interaction):
         self._consumed = True
         self.stop()
-        await interaction.response.edit_message(content=None, embed=closed_embed("Cancelled"), view=None)
+        await interaction.response.edit_message(view=panel(closed_embed("Cancelled")))
 
     async def on_timeout(self):
         # Ephemeral messages expire on their own, and a prompt we can no longer edit is
@@ -265,9 +264,9 @@ class ProfileSuggestionView(BlockedGuard, ui.View):
         embed = self.build_embed(noun=noun)
         if interaction.response.is_done():
             self.message = await interaction.followup.send(
-                embed=embed, view=self, ephemeral=True, wait=True)
+                view=self.framed(embed), ephemeral=True, wait=True)
         else:
-            await interaction.response.send_message(embed=embed, view=self, ephemeral=True)
+            await interaction.response.send_message(view=self.framed(embed), ephemeral=True)
             try:
                 self.message = await interaction.original_response()
             except discord.HTTPException:

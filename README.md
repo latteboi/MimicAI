@@ -220,7 +220,7 @@ the bot uses, never **Administrator**.
 
 ### 4. Add an API key
 
-Open a **direct message** with your bot and run `/settings`, then the **API Keys** tab.
+Open a **direct message** with your bot and run `/settings`, then pick **API Keys** from the dropdown.
 
 There are four slots — two for Google Gemini, two for OpenRouter. Pick an empty one,
 **Submit Key**, then use the assignment dropdown to point it at your **Personal** account

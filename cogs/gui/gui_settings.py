@@ -7,7 +7,8 @@ import datetime
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from .base_components import (
-    BlockedGuard, PageJumpModal, TabbedView, add_button, add_select, paged_nav_options,
+    PageJumpModal, PanelView, TabbedView, add_button, add_select, closed_panel, paged_nav_options,
+    panel,
 )
 from ..utils.birthdays import MONTH_NAMES, format_birthday, parse_birthday, valid_birthday
 from ..utils.helpers import _get_user_hash, _resolve_zoneinfo, suppress_link_previews
@@ -18,7 +19,7 @@ from ..managers.subscriptions import (ACTIVE, carried_over, period_usage, runs_o
 from ..utils.helpers import subscription_curated
 from ..services.api import stripe
 from ..services.api.stripe import StripeError
-from .base_components import dismissible, text_embed
+from .base_components import text_embed
 
 if TYPE_CHECKING:
     # This only runs during "hinting" and prevents the circular crash
@@ -137,9 +138,10 @@ async def save_api_key(cog: 'MimicCog', user_id: int, slot_id: str, provider: st
         msg += "\nGoogle may train on what a free-tier key is sent, so it is not used in servers or Global Chat."
     return True, msg
 
-class OverrideConfirmView(BlockedGuard, ui.View):
+class OverrideConfirmView(PanelView):
     """Asks before taking over assignments another key holds, then applies them through
-    the view that asked -- `/settings` -> API Keys or `/start`'s key step."""
+    the view that asked -- `/settings` -> API Keys or `/start`'s key step. Sent as
+    `view=OverrideConfirmView(...).ask(conflicts)`."""
 
     def __init__(self, parent_view: "KeyScopeMixin", slot_id: str, new_scopes):
         super().__init__(timeout=120)
@@ -148,6 +150,11 @@ class OverrideConfirmView(BlockedGuard, ui.View):
         self.slot_id = slot_id
         # A snapshot: the view that asked can go on changing ticks behind this prompt.
         self.new_scopes = set(new_scopes)
+        add_button(self, "Yes, Override", self.confirm_override, style=discord.ButtonStyle.danger)
+        add_button(self, "Cancel", self.cancel_override)
+
+    def ask(self, conflicts: List[str]) -> 'OverrideConfirmView':
+        return self.framed(text_embed(self.prompt(conflicts)))
 
     @staticmethod
     def prompt(conflicts: List[str]) -> str:
@@ -155,16 +162,14 @@ class OverrideConfirmView(BlockedGuard, ui.View):
                 "assignments for the following scopes:\n"
                 + "\n".join(f"- {c}" for c in conflicts) + "\n\nDo you want to proceed?")
 
-    @ui.button(label="Yes, Override", style=discord.ButtonStyle.danger)
-    async def confirm_override(self, interaction: discord.Interaction, button: ui.Button):
+    async def confirm_override(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         self.parent_view._apply_assignments(self.slot_id, self.new_scopes)
         await self.parent_view._repaint()
-        await interaction.edit_original_response(content=None, embed=dismissible(text_embed("✅ Assignments saved successfully.")), view=None)
+        await interaction.edit_original_response(view=closed_panel("✅ Assignments saved successfully."))
 
-    @ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-    async def cancel_override(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.edit_message(content=None, embed=dismissible(text_embed("❌ Assignment update cancelled.")), view=None)
+    async def cancel_override(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=closed_panel("❌ Assignment update cancelled."))
 
 def _defaults_view(v):
     # Imported here, not at module scope: gui_defaults adopts ModelPickerMixin from
@@ -190,9 +195,49 @@ class SettingsBaseView(TabbedView):
             return cls.TABS
         return tuple(t for t in cls.TABS if t[1] != "bots")
 
+    def _add_nav_buttons(self):
+        """Home's dropdown is the way in; every other screen has Back, to Home. Row 4, which
+        each screen's rebuild keeps."""
+        async def back(i: discord.Interaction):
+            await i.response.defer()
+            await SettingsHomeView(self.cog, self.original_interaction).update_display()
+            # Stopped, or its timeout would strip the controls off Home.
+            self.stop()
+        add_button(self, "Back", back, row=4)
+
 class SettingsHomeView(SettingsBaseView):
+    """`/settings`: what is set up, over one dropdown, What would you like to do?, as `/data`,
+    `/start` and `/help`'s Home are. Each choice opens its screen on this message."""
+
+    #: Each choice's line in the dropdown.
+    ABOUT = {
+        "about": "Your timezone, birthday and standing",
+        "api": "Your API keys, and where each one is used",
+        "defaults": "Starting settings for profiles you create or borrow",
+        "bots": "Run a profile as a Discord bot of its own",
+    }
+
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction):
         super().__init__(cog, interaction, "home")
+
+    def _add_nav_buttons(self):
+        tabs = [t for t in self._tabs_for(self) if t[1] != "home"]
+        self._choices = {key: factory for _label, key, factory in tabs}
+        about = dict(self.ABOUT)
+        if self.cog.subscriptions.sells or (self.cog.subscriptions.enabled
+                                            and self.cog.subscriptions.row(self.user_id)):
+            about["api"] = "Your MimicAI Subscription and API keys, and where each is used"
+        add_select(self, [discord.SelectOption(label=label, value=key, description=about[key])
+                          for label, key, _factory in tabs],
+                   self._choose, placeholder="What would you like to do?")
+
+    async def _choose(self, i: discord.Interaction):
+        factory = self._choices.get(i.data["values"][0])
+        if factory is None:
+            return
+        await i.response.defer()
+        await factory(self).update_display()
+        self.stop()
 
     async def update_display(self):
         user_data = self.cog.storage_manager._get_user_keys_data(self.user_id)
@@ -217,15 +262,16 @@ class SettingsHomeView(SettingsBaseView):
                     primary_count += 1
                     break
 
-        embed = discord.Embed(title="MimicAI Control Panel", description="Manage your API keys and defaults from one place.", color=discord.Color.dark_teal())
+        embed = discord.Embed(title="Settings", description="Your API keys, defaults and About Me.",
+                              color=discord.Color.dark_teal())
         embed.set_thumbnail(url=THINKING_THUMBNAIL_URL)
-        
+
         embed.add_field(name="API Key Slots", value=f"**Google Gemini:** {stat_gemini}\n**OpenRouter:** {stat_or}", inline=True)
         if is_owner:
             embed.add_field(name="Child Bots", value=bot_text, inline=True)
         embed.add_field(name="Server Contributions", value=f"Active Assignments: `{primary_count} servers`", inline=False)
-        
-        await self.original_interaction.edit_original_response(content=None, embed=embed, view=self)
+
+        await self.original_interaction.edit_original_response(view=self.framed(embed))
 
 def _standing_text(cog: 'MimicCog', user_id: int) -> str:
     """Whether the user is restricted, since when, and until when.
@@ -291,7 +337,7 @@ def build_about_embed(cog: 'MimicCog', user_id: int) -> discord.Embed:
     embed.set_thumbnail(url=THINKING_THUMBNAIL_URL)
 
     embed.add_field(
-        name="\N{GLOBE WITH MERIDIANS} Your Timezone",
+        name="Your Timezone",
         value=(f"{tz_value}\n"
                "Timestamps your messages carry into a character's history. A "
                "character's *own* clock is set per profile, under "
@@ -300,19 +346,19 @@ def build_about_embed(cog: 'MimicCog', user_id: int) -> discord.Embed:
 
     birthday = format_birthday(about.get("birthday"))
     embed.add_field(
-        name="\N{BIRTHDAY CAKE} Your Birthday",
+        name="Your Birthday",
         value=(f"`{birthday or 'Not set'}`\n"
                "A character you are talking with knows it the day before, on the day and the "
                "day after, going by your timezone. Only the day and month are kept."),
         inline=False)
 
     embed.add_field(
-        name="\N{BUST IN SILHOUETTE} Your Identifiers",
+        name="Your Identifiers",
         value=(f"**Discord ID:** `{user_id}`\n"
                f"**Handle characters see:** `{_get_user_hash(user_id)}`"),
         inline=False)
 
-    embed.add_field(name="\N{SCALES} Standing", value=_standing_text(cog, user_id),
+    embed.add_field(name="Standing", value=_standing_text(cog, user_id),
                     inline=False)
     return embed
 
@@ -350,7 +396,7 @@ class SettingsAboutView(SettingsBaseView):
 
     async def update_display(self):
         await self.original_interaction.edit_original_response(
-            content=None, embed=build_about_embed(self.cog, self.user_id), view=self)
+            view=self.framed(build_about_embed(self.cog, self.user_id)))
 
     async def _act_timezone(self, i: discord.Interaction):
         # Deferred, not module scope: gui_profiles imports OllamaHostModal from this
@@ -358,8 +404,8 @@ class SettingsAboutView(SettingsBaseView):
         # nav_defaults defers gui_defaults.
         from .gui_profiles import UserTimezoneView
         view = UserTimezoneView(self.cog, self)
-        await i.response.send_message(embed=text_embed(view._get_header_content()),
-                                      view=view, ephemeral=True)
+        await i.response.send_message(view=view.framed(text_embed(view._get_header_content())),
+                                      ephemeral=True)
 
     async def _act_clear_timezone(self, i: discord.Interaction):
         await i.response.defer()
@@ -751,7 +797,7 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
             self.setup_items()
 
     def setup_items(self):
-        for item in self.children[:]:
+        for item in self.controls:
             if item.row != 4 or self.dedicated: self.remove_item(item)
 
         user_data = self.cog.storage_manager._get_user_keys_data(self.user_id)
@@ -886,8 +932,7 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
         return embed.set_footer(text=footer)
 
     async def update_display(self):
-        await self.original_interaction.edit_original_response(content=None, embed=self.build_embed(),
-                                                               view=self)
+        await self.original_interaction.edit_original_response(view=self.framed(self.build_embed()))
 
     def build_embed(self) -> discord.Embed:
         if self.selected_slot == SUBSCRIPTION_SLOT:
@@ -991,8 +1036,7 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
         conflicts = self._assignment_conflicts(self.selected_slot, self.selected_scopes)
         if conflicts:
             await interaction.response.send_message(
-                embed=text_embed(OverrideConfirmView.prompt(conflicts)),
-                view=OverrideConfirmView(self, self.selected_slot, self.selected_scopes),
+                view=OverrideConfirmView(self, self.selected_slot, self.selected_scopes).ask(conflicts),
                 ephemeral=True)
             return
 
@@ -1023,7 +1067,7 @@ STRIPE_DOWN = "Stripe didn't answer just now, so nothing changed. Try again in a
 SALES_PAUSED = "New subscriptions are paused for now. Check back soon."
 
 
-class SubscribeView(BlockedGuard, ui.View):
+class SubscribeView(PanelView):
     """Subscribe, from the subscription slot: the tiers at Stripe's prices, and under them Pay and
     Check, greyed until a tier is picked. `_watch` notices the payment by itself; Check, which
     reconciles at once, is the backup. Stripe is the seller (Managed Payments)."""
@@ -1055,7 +1099,7 @@ class SubscribeView(BlockedGuard, ui.View):
                 STRIPE_DOWN if problem or not stripe.enabled() else
                 "The subscription isn't on sale yet."))
             return
-        await interaction.edit_original_response(embed=self._show_tiers(), view=self)
+        await interaction.edit_original_response(view=self.framed(self._show_tiers()))
 
     def _show_tiers(self) -> discord.Embed:
         """The tiers, with Pay and Check live once `_checkout` holds a pick."""
@@ -1122,7 +1166,7 @@ class SubscribeView(BlockedGuard, ui.View):
             except StripeError:
                 await self._confirm(interaction)  # paid already, or Stripe is down: keep it
                 if not self.is_finished():
-                    await interaction.edit_original_response(embed=self._show_tiers(), view=self)
+                    await interaction.edit_original_response(view=self.framed(self._show_tiers()))
                 return
             self._watcher.cancel()
             self._checkout = None
@@ -1131,11 +1175,11 @@ class SubscribeView(BlockedGuard, ui.View):
             session = await stripe.checkout(self.prices[tier]["id"], str(self.user_id), customer)
         except StripeError as e:
             print(f"Subscribe: no Checkout for {self.user_id}: {e}")
-            await interaction.edit_original_response(embed=self._show_tiers(), view=self)
+            await interaction.edit_original_response(view=self.framed(self._show_tiers()))
             await interaction.followup.send(embed=text_embed(STRIPE_DOWN), ephemeral=True)
             return
         self._checkout = (tier, session)
-        await interaction.edit_original_response(embed=self._show_tiers(), view=self)
+        await interaction.edit_original_response(view=self.framed(self._show_tiers()))
         self._watcher = asyncio.create_task(self._watch(interaction, session["id"]))
 
     async def _watch(self, interaction: discord.Interaction, session_id: str) -> None:
@@ -1199,16 +1243,15 @@ class SubscribeView(BlockedGuard, ui.View):
             p.notice = thanks
             p._load_scopes()
             p.setup_items()
-            await interaction.edit_original_response(embed=p.build_embed(), view=p)
+            await interaction.edit_original_response(view=p.framed(p.build_embed()))
             p.notice = None
         else:
-            await interaction.edit_original_response(view=None, embed=text_embed(
-                thanks + "\n-# `/subscribe` changes where it applies."))
+            await interaction.edit_original_response(view=panel(text_embed(
+                thanks + "\n-# `/subscribe` changes where it applies.")))
         if held:
             await interaction.followup.send(
-                embed=text_embed(OverrideConfirmView.prompt(
-                    p._assignment_conflicts(SUBSCRIPTION_SLOT, held))),
-                view=OverrideConfirmView(p, SUBSCRIPTION_SLOT, saved | want), ephemeral=True)
+                view=OverrideConfirmView(p, SUBSCRIPTION_SLOT, saved | want).ask(
+                    p._assignment_conflicts(SUBSCRIPTION_SLOT, held)), ephemeral=True)
         if dedicated:
             return
         p._load_scopes()
@@ -1225,7 +1268,7 @@ class SettingsChildBotView(SettingsBaseView):
         self.setup_items()
 
     def setup_items(self):
-        for item in self.children[:]:
+        for item in self.controls:
             if item.row != 4: self.remove_item(item)
 
         if self.user_id != int(defaultConfig.DISCORD_OWNER_ID):
@@ -1257,7 +1300,7 @@ class SettingsChildBotView(SettingsBaseView):
     async def update_display(self):
         if self.user_id != int(defaultConfig.DISCORD_OWNER_ID):
             embed = discord.Embed(title="Child Bots", description="Only the bot owner can create Child Bots.", color=discord.Color.red())
-            await self.original_interaction.edit_original_response(content=None, embed=embed, view=self)
+            await self.original_interaction.edit_original_response(view=self.framed(embed))
             return
 
         embed = discord.Embed(title="My Child Bots", description="Manage your linked bot applications.", color=discord.Color.dark_magenta())
@@ -1269,8 +1312,8 @@ class SettingsChildBotView(SettingsBaseView):
             embed.add_field(name="Selected Bot", value=f"**Name:** `{name}`\n**Linked Profile:** `{p_name}`", inline=False)
         else:
             embed.add_field(name="Overview", value="Select a bot from the dropdown to manage it, or create a new one.\n*(Note: You will need the **PID** of the profile you want to link, which can be found in `/profile manage`.)*", inline=False)
-        
-        await self.original_interaction.edit_original_response(content=None, embed=embed, view=self)
+
+        await self.original_interaction.edit_original_response(view=self.framed(embed))
 
     async def select_bot(self, i: discord.Interaction):
         self.selected_bot_id = i.data['values'][0]
@@ -1422,7 +1465,7 @@ class ParentActivityModal(ui.Modal):
         
         await interaction.response.send_message(embed=text_embed(f"Activity set to **{self.act_type.title()} {text}**."), ephemeral=True)
 
-class ParentPresenceView(BlockedGuard, ui.View):
+class ParentPresenceView(PanelView):
     def __init__(self, cog):
         super().__init__(timeout=300)
         self.cog = cog
@@ -1482,14 +1525,14 @@ class ParentPresenceView(BlockedGuard, ui.View):
         await self.cog.bot.change_presence(status=status_map.get(status_val, discord.Status.online), activity=None)
         await interaction.response.send_message(embed=text_embed("Activity cleared."), ephemeral=True)
 
-class ShutdownConfirmView(BlockedGuard, ui.View):
+class ShutdownConfirmView(PanelView):
     def __init__(self, cog: 'MimicCog'):
         super().__init__(timeout=60)
         self.cog = cog
+        add_button(self, "Yes, Shutdown", self.confirm_shutdown, style=discord.ButtonStyle.danger)
 
-    @ui.button(label="Yes, Shutdown", style=discord.ButtonStyle.danger)
-    async def confirm_shutdown(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.edit_message(content=None, embed=text_embed("Shutting down child bots and main instance..."), view=None)
+    async def confirm_shutdown(self, interaction: discord.Interaction):
+        await interaction.response.edit_message(view=panel(text_embed("Shutting down child bots and main instance...")))
         
         # 1. Close child processes first
         for bot_id in list(self.cog.child_bots.keys()):

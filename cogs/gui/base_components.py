@@ -103,11 +103,12 @@ def closed_embed(title: Optional[str], description: str = "") -> discord.Embed:
 
 
 def build_confirm_view(button_label: str, on_confirm,
-                       interaction: Optional[discord.Interaction] = None) -> ui.View:
-    """A danger-styled confirm button and a Cancel, timeout=60. Given the `interaction` that
-    sent the prompt, an unanswered one closes to say nothing changed rather than leaving a
-    button that silently does nothing."""
-    view = ui.View(timeout=60)
+                       interaction: Optional[discord.Interaction] = None) -> 'PanelView':
+    """A danger-styled confirm button and a Cancel, timeout=60, sent as
+    `view=build_confirm_view(...).framed(prompt)`. Given the `interaction` that sent the
+    prompt, an unanswered one closes to say nothing changed rather than leaving a button that
+    silently does nothing. `on_confirm` answers on the prompt's message, which is V2."""
+    view = PanelView(timeout=60)
 
     async def confirm(i: discord.Interaction):
         view.stop()
@@ -115,15 +116,14 @@ def build_confirm_view(button_label: str, on_confirm,
 
     async def cancel(i: discord.Interaction):
         view.stop()
-        await i.response.edit_message(content=None, embed=closed_embed("Cancelled", "Nothing was changed."),
-                                      view=None)
+        await i.response.edit_message(view=panel(closed_embed("Cancelled", "Nothing was changed.")))
 
     async def expire():
         if interaction is None:
             return
         try:
             await interaction.edit_original_response(
-                content=None, embed=closed_embed("This prompt has expired", "Nothing was changed."), view=None)
+                view=panel(closed_embed("This prompt has expired", "Nothing was changed.")))
         except discord.HTTPException:
             pass
 
@@ -183,10 +183,10 @@ async def refuse_uninformed(cog, interaction: discord.Interaction) -> bool:
         index["members_informed"] = {"by": i.user.id, "at": time.time()}
         await asyncio.to_thread(cog.server_manager._save_server_index, server_id, index)
         await i.response.edit_message(
-            embed=closed_embed("Thank you", "Start the session again to go ahead."), view=None)
+            view=panel(closed_embed("Thank you", "Start the session again to go ahead.")))
 
     embed = text_embed(MEMBERS_INFORMED_PROMPT.format(server=guild.name), title="Before characters run here")
-    await _reply(interaction, embed=embed, view=build_confirm_view("I've told them", confirm, interaction))
+    await _reply(interaction, view=build_confirm_view("I've told them", confirm, interaction).framed(embed))
     return True
 
 
@@ -228,14 +228,21 @@ async def send_status(interaction: discord.Interaction, text: str) -> None:
     command has run, so a slow model call does not look stalled.
 
     From a button press it takes over that button's message, so a confirm prompt becomes
-    its own progress and then its result.
+    its own progress and then its result. That message is Components V2, so the status and
+    the reply are drawn in V2 too (`_status_draw`).
     """
     if getattr(interaction, "type", None) is discord.InteractionType.component:
-        await interaction.response.edit_message(content=None, embed=_status_embed(text), view=None)
+        interaction.extras["status_v2"] = True
+        await interaction.response.edit_message(**_status_draw(interaction, _status_embed(text)))
     else:
         await interaction.response.send_message(embed=_status_embed(text), ephemeral=True)
     interaction.extras["status"] = [text, time.monotonic()]
     interaction.extras["status_ticker"] = asyncio.create_task(_tick_status(interaction))
+
+
+def _status_draw(interaction: discord.Interaction, embed: discord.Embed) -> dict:
+    """The edit drawing `embed` over the status: in V2 on a message that is V2."""
+    return {"view": panel(embed)} if interaction.extras.get("status_v2") else {"embed": embed}
 
 
 def _status_embed(text: str, elapsed: float = 0.0) -> discord.Embed:
@@ -258,7 +265,7 @@ async def _tick_status(interaction: discord.Interaction) -> None:
     for _ in range(15 * 6):
         await asyncio.sleep(10)
         try:
-            await interaction.edit_original_response(embed=_status_now(interaction))
+            await interaction.edit_original_response(**_status_draw(interaction, _status_now(interaction)))
         except Exception:
             return
 
@@ -268,7 +275,7 @@ async def update_status(interaction: discord.Interaction, text: str) -> None:
     Progress only: a failed edit is not the command's failure, so it is swallowed."""
     interaction.extras.setdefault("status", [text, time.monotonic()])[0] = text
     try:
-        await interaction.edit_original_response(embed=_status_now(interaction))
+        await interaction.edit_original_response(**_status_draw(interaction, _status_now(interaction)))
     except discord.HTTPException:
         pass
 
@@ -280,6 +287,9 @@ async def settle_status(interaction: discord.Interaction, content: Optional[str]
     Text arrives in the status's own embed, so the reply takes its place rather than
     jumping to bare text, and gets an embed's 4096 characters where a message stops at
     2000. A longer Ask MimicGuide answer used to fail this edit and leave the status spinning.
+
+    A screen (`view`, a `PanelView`) turns the status into V2 under the embed's words; the
+    status that is V2 already takes the reply in V2 whatever it is.
     """
     ticker = interaction.extras.pop("status_ticker", None)
     if ticker is not None:
@@ -288,7 +298,13 @@ async def settle_status(interaction: discord.Interaction, content: Optional[str]
         await asyncio.wait((ticker,))
     if content is not None and embed is None:
         embed, content = text_embed(content), None
-    await interaction.edit_original_response(content=content, embed=embed, view=view)
+    if isinstance(view, PanelView):
+        into = {} if interaction.extras.get("status_v2") else INTO_V2
+        await interaction.edit_original_response(**into, view=view.framed(embed) if embed else view)
+    elif interaction.extras.get("status_v2"):
+        await interaction.edit_original_response(view=panel(embed or text_embed("")))
+    else:
+        await interaction.edit_original_response(content=content, embed=embed, view=view)
 
 
 def invalidate_model_cache(cog, user_id: int, profile_name: Optional[str] = None):
@@ -322,43 +338,6 @@ def compute_window_slice(center_index: int, total_items: int, window_size: int =
         start = max(0, end - window_size)
     return start, end
 
-class TimeoutCleanupMixin:
-    """Strips a view's controls when it times out.
-
-    discord.py stops dispatching to a timed-out view but leaves its buttons sitting in
-    the channel, so the user goes on pressing controls that silently do nothing --
-    indistinguishable from the bot having broken. Only two of the GUI's ~64 views
-    handled this; the rest just went quiet.
-
-    Requires self.original_interaction, and edits through it, which is the same call
-    the adopting views already repaint themselves with -- so it is guaranteed to be
-    addressing the message they own rather than some later followup.
-
-    Mix in ahead of ui.View so this on_timeout wins the MRO. A view that defines its
-    own on_timeout still overrides this one.
-    """
-
-    timeout_message: Optional[str] = None
-
-    async def on_timeout(self):
-        interaction = getattr(self, "original_interaction", None)
-        if interaction is None:
-            return
-        payload = {"view": None}
-        try:
-            if self.timeout_message:
-                # Below what the panel showed, not over it: an expired draft is still worth
-                # reading, and copying out of.
-                shown = (await interaction.original_response()).embeds[:9]
-                payload.update(content=None, embeds=[*shown, closed_embed("Expired", self.timeout_message)])
-            await interaction.edit_original_response(**payload)
-        except Exception:
-            # Ephemeral responses expire and messages get deleted; a view we can no
-            # longer edit is exactly the case this is cleaning up after, so there is
-            # nothing to report.
-            pass
-
-
 class BlockedGuard:
     """Refuses a component interaction from a blocked user, and says nothing.
 
@@ -380,7 +359,7 @@ class BlockedGuard:
     call `await super().interaction_check(interaction)` first and honour a False.
 
     Reads `self.cog`, which every view in this package takes as its first constructor
-    argument. One that has no cog fails **open**, the same way `TimeoutCleanupMixin`
+    argument. One that has no cog fails **open**, the same way `PanelView.on_timeout`
     returns quietly with no `original_interaction`; `tests/test_blacklist_enforcement.py`
     is what makes that safe, by refusing to let a view miss the guard silently.
     """
@@ -419,20 +398,37 @@ def fit_texts(texts: Sequence[str], limit: int = V2_TEXT_LIMIT) -> List[str]:
     return [t if len(t) <= cap else t[:max(0, cap - 1)] + "…" for t in texts]
 
 
-def embed_panel(embed: discord.Embed) -> ui.Container:
+def embed_panel(embed: discord.Embed, *, limit: int = V2_TEXT_LIMIT, room: int = 40) -> ui.Container:
     """An embed's words as a V2 panel. Fields stack -- V2 has no columns -- and blank spacer
-    fields are dropped; a thumbnail sits beside the title and description."""
-    head = "\n".join(filter(None, (f"## {embed.title}" if embed.title else "", embed.description or "")))
-    fields = [f"**{field.name}**\n{field.value}" for field in embed.fields
-              if (field.name or "").strip("\u200b ") or (field.value or "").strip("\u200b ")]
-    foot = [f"-# {embed.footer.text}"] if embed.footer.text else []
-    head, *rest = fit_texts([head, *fields, *foot])
+    fields are dropped; a thumbnail, else the author's icon, sits beside the title and
+    description, and the image under the fields.
+
+    `room` is the components the panel may use of the message's 40: past it, the fields share
+    one text display rather than one each."""
+    author = f"-# {embed.author.name}" if embed.author.name else ""
+    head = "\n".join(filter(None, (author, f"## {embed.title}" if embed.title else "",
+                                   embed.description or "")))
+    blank = lambda text: not (text or "").strip("\u200b ")
+    fields = [field.value if blank(field.name) else f"**{field.name}**\n{field.value}"
+              for field in embed.fields if not (blank(field.name) and blank(field.value))]
+    foot = " \u00b7 ".join(filter(None, (embed.footer.text,
+                                    embed.timestamp and f"<t:{int(embed.timestamp.timestamp())}:f>")))
+    head, *fields = fit_texts([head, *fields, *([f"-# {foot}"] if foot else [])], limit)
+    foot, fields = (fields[-1:], fields[:-1]) if foot else ([], fields)
+    side = embed.thumbnail.url or embed.author.icon_url
+    used = 1 + (3 if head and side else bool(head)) + len(fields) + len(foot) + bool(embed.image.url)
+    if used > room and len(fields) > 1:
+        fields = ["\n\n".join(fields)]
     panel = ui.Container(accent_colour=embed.colour)
-    if head and embed.thumbnail.url:
-        panel.add_item(ui.Section(ui.TextDisplay(head), accessory=ui.Thumbnail(embed.thumbnail.url)))
+    if head and side:
+        panel.add_item(ui.Section(ui.TextDisplay(head), accessory=ui.Thumbnail(side)))
     elif head:
         panel.add_item(ui.TextDisplay(head))
-    for text in rest:
+    for text in fields:
+        panel.add_item(ui.TextDisplay(text))
+    if embed.image.url:
+        panel.add_item(ui.MediaGallery(discord.MediaGalleryItem(embed.image.url)))
+    for text in foot:
         panel.add_item(ui.TextDisplay(text))
     return panel
 
@@ -440,25 +436,49 @@ def embed_panel(embed: discord.Embed) -> ui.Container:
 class PanelView(BlockedGuard, ui.LayoutView):
     """A screen written as an embed over rows of controls, drawn in Components V2.
 
-    For a screen that opens on a V2 message -- the profile dashboard's -- which never takes an
-    embed again. Controls go in as on a `ui.View`, `add_button(self, ..., row=n)`, and each row
-    becomes an action row under the panel. `framed(embed)` puts the embed's words above them
-    and returns the view, so a repaint is `edit_message(view=self.framed(embed))`.
+    Every screen with controls is one, and its message never takes an embed again. Controls go
+    in as on a `ui.View`, `add_button(self, ..., row=n)`: a row named keeps it, and one without
+    takes the first row with room, as a `ui.View` places it. Each row becomes an action row
+    under the panel. `framed(embed)` puts the embed's words above them and returns the view, so
+    a repaint is `edit_message(view=self.framed(embed))`.
 
-    On timeout the words stay and the controls go: a V2 message with nothing in it is refused,
-    so the `view=None` `TimeoutCleanupMixin` sends cannot close one. Reads
-    `self.original_interaction`, as that mixin does.
+    On timeout the words stay and the controls go (`strip_on_timeout`): a V2 message with
+    nothing in it is refused, so `view=None` cannot close one. Reads `self.original_interaction`.
     """
+
+    #: Whether a timeout takes the controls down, editing through `original_interaction`. On
+    #: only where that is this screen's own message: a screen opened in a message of its own
+    #: is often handed its parent's interaction, and stripping through it would paint this
+    #: panel over the parent.
+    strip_on_timeout = False
+    #: Said under the words once a timeout has taken the controls away.
+    timeout_message: Optional[str] = None
 
     def __init__(self, *, timeout: Optional[float] = 180):
         self._panel: Optional[ui.Container] = None
+        self._note: Optional[str] = None
+        self._shown_embed: Optional[discord.Embed] = None
         self._grid: Dict[int, list] = {}
         super().__init__(timeout=timeout)
 
     def add_item(self, item: ui.Item):
         if item._is_v2():
             return super().add_item(item)
-        self._grid.setdefault(item.row or 0, []).append(item)
+        row = item.row
+        if row is None:
+            row = next((n for n in range(5)
+                        if sum(i.width for i in self._grid.get(n, ())) + item.width <= 5), None)
+            if row is None:
+                raise ValueError("could not find open space for item")
+        self._grid.setdefault(row, []).append(item)
+        self._lay_out()
+        return self
+
+    def remove_item(self, item: ui.Item):
+        if item._is_v2():
+            return super().remove_item(item)
+        self._grid = {n: kept for n, items in self._grid.items()
+                      if (kept := [i for i in items if i is not item])}
         self._lay_out()
         return self
 
@@ -469,6 +489,8 @@ class PanelView(BlockedGuard, ui.LayoutView):
 
     def _lay_out(self, controls: bool = True):
         super().clear_items()
+        if self._note:
+            super().add_item(ui.TextDisplay(self._note))
         if self._panel is not None:
             super().add_item(self._panel)
         if controls:
@@ -481,26 +503,44 @@ class PanelView(BlockedGuard, ui.LayoutView):
         `children` is the panel and the action rows holding them."""
         return [item for n in sorted(self._grid) for item in self._grid[n]]
 
-    def framed(self, embed: discord.Embed) -> 'PanelView':
-        self._panel = embed_panel(embed)
+    def framed(self, embed: discord.Embed, *, limit: int = V2_TEXT_LIMIT,
+               note: Optional[str] = None) -> 'PanelView':
+        """`note`, if given, sits above the panel for this draw only: what an embed of its own
+        stacked over the screen's used to say."""
+        self._shown_embed, self._note = embed, note and note[:limit // 4]
+        self._panel = embed_panel(embed, limit=limit - len(self._note or ""),
+                                  room=40 - bool(note) - len(self._grid) - len(self.controls))
         self._lay_out()
         return self
 
     async def on_timeout(self):
         interaction = getattr(self, "original_interaction", None)
-        if self._panel is None or interaction is None:
+        if not self.strip_on_timeout or self._panel is None or interaction is None:
             return
+        self._grid = {}
+        note = self.timeout_message and closed_embed("Expired", self.timeout_message)
+        if note:
+            self.framed(self._shown_embed, limit=V2_TEXT_LIMIT - len(note.description) - len(note.title) - 3)
         self._lay_out(controls=False)
+        if note:
+            # Below what the panel showed, not over it: an expired draft is still worth
+            # reading, and copying out of.
+            super().add_item(embed_panel(note))
         try:
             await interaction.edit_original_response(view=self)
         except discord.HTTPException:
             pass   # gone, or past the token's fifteen minutes
 
 
+def panel(embed: discord.Embed) -> PanelView:
+    """`embed`'s words alone on a V2 message: what one shows once its controls are gone."""
+    return PanelView(timeout=None).framed(embed)
+
+
 def closed_panel(text: str) -> ui.LayoutView:
     """`dismissible(text_embed(text))` for a V2 message, which can take no embed: what one
     shows once its controls are gone."""
-    return PanelView(timeout=None).framed(dismissible(text_embed(text)))
+    return panel(dismissible(text_embed(text)))
 
 
 SELECT_PAGE = "toggle_page"
@@ -577,7 +617,9 @@ class ReportErrorMixin:
             pass
 
 
-class TabbedView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class TabbedView(PanelView):
+    strip_on_timeout = True
+
     """Base for a screen whose tabs are sibling views: /settings, /mod. The hub's tabs are
     Components V2, so they have their own (`gui_hub.HubBaseView`).
 
@@ -646,7 +688,7 @@ class TabbedView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         self.current_page += delta
         getattr(self, self.REBUILD)()
         if repaint:
-            await i.response.edit_message(embed=self._get_embed(), view=self)
+            await i.response.edit_message(view=self.framed(self._get_embed()))
         else:
             await i.response.defer()
             await self.update_display()
@@ -897,11 +939,44 @@ class ActionTextInputModal(ui.Modal):
     async def on_submit(self, interaction: discord.Interaction):
         await self.on_submit_callback(interaction, self.input.value)
 
-class DropdownContentView(BlockedGuard, ui.View):
+def split_page(title: str, text: str, room: int) -> Dict[str, str]:
+    """`text` as pages of at most `room` characters, cut between paragraphs where it can, else
+    between lines: {title: text} when it fits, else "title (1/2)", "title (2/2)"... An embed
+    held 4,096 characters; a V2 message holds 4,000 across everything on it."""
+    if len(text) <= room:
+        return {title: text}
+    parts, rest = [], text
+    while len(rest) > room:
+        cut = rest.rfind("\n\n", 0, room)
+        if cut < room // 2:
+            cut = rest.rfind("\n", 0, room)
+        if cut <= 0:
+            cut = room
+        parts.append(rest[:cut].rstrip())
+        rest = rest[cut:].lstrip("\n")
+    parts.append(rest)
+    return {f"{title} ({n}/{len(parts)})"[:100]: part for n, part in enumerate(parts, 1)}
+
+
+class DropdownContentView(PanelView):
+    """A reader: a category dropdown, a page dropdown, and the page. A page longer than a V2
+    message holds is split into parts (`split_page`), each a page of its own."""
+
+    #: What the author line, the title and the footer may take of a page's 4,000.
+    _FRAME = 300
+
     def __init__(self, content_dict: dict, title: str, links: Sequence[Tuple[str, str]] = (),
                  start_category: Optional[str] = None,
                  start_page: Optional[str] = None, footer: Optional[str] = None):
         super().__init__(timeout=600)
+        room = V2_TEXT_LIMIT - self._FRAME - len(title) - len(footer or "")
+        content_dict = {cat: {name: text for page, body in pages.items()
+                              for name, text in split_page(page, body, room).items()}
+                        for cat, pages in content_dict.items()}
+        if start_category in content_dict and start_page not in content_dict[start_category]:
+            # A "Read more" names the page, not its parts: open on the first.
+            start_page = next((p for p in content_dict[start_category]
+                               if p.startswith(f"{start_page} (1/")), start_page)
         self.content_dict = content_dict
         self.footer = footer
         self.view_title = title
@@ -927,7 +1002,7 @@ class DropdownContentView(BlockedGuard, ui.View):
             self.selected_category = interaction.data['values'][0]
             self.selected_page = list(self.content_dict[self.selected_category].keys())[0]
             self._build_view()
-            await interaction.response.edit_message(embed=self.get_embed(), view=self)
+            await interaction.response.edit_message(view=self.framed(self.get_embed()))
         if len(cat_options) > 1:
             add_select(self, cat_options, cat_callback, placeholder="Select Category...", row=0)
         
@@ -935,7 +1010,7 @@ class DropdownContentView(BlockedGuard, ui.View):
         async def page_callback(interaction: discord.Interaction):
             self.selected_page = interaction.data['values'][0]
             self._build_view()
-            await interaction.response.edit_message(embed=self.get_embed(), view=self)
+            await interaction.response.edit_message(view=self.framed(self.get_embed()))
         add_select(self, page_options, page_callback, placeholder="Select Page...", row=1)
 
         for label, url in self.links:
@@ -949,7 +1024,11 @@ class DropdownContentView(BlockedGuard, ui.View):
             embed.set_footer(text=self.footer)
         return embed
 
-class BaseBulkProfileView(BlockedGuard, ui.View):
+    def render(self) -> 'DropdownContentView':
+        """The reader on its current page: `send_message(view=reader.render())`."""
+        return self.framed(self.get_embed())
+
+class BaseBulkProfileView(PanelView):
     def __init__(self, cog, user_id, include_borrowed=True, timeout=300, exclude_public=False):
         super().__init__(timeout=timeout)
         self.cog = cog
@@ -997,7 +1076,7 @@ class BaseBulkProfileView(BlockedGuard, ui.View):
         selection summary.
         """
         await interaction.response.edit_message(
-            content=None, embed=text_embed(self._get_selection_feedback_message()), view=self)
+            view=self.framed(text_embed(self._get_selection_feedback_message())))
 
     def _get_active_list(self):
         return self.personal_profiles if self.view_source == 'personal' else self.borrowed_profiles

@@ -301,7 +301,7 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
         return ""
 
     def _picker_render(self) -> Dict[str, Any]:
-        return {"content": None, "embed": self.embed(), "view": self}
+        return {"view": self.framed(self.embed())}
 
     def _save_changes(self, key: str, value: Any):
         self.defaults[key] = value
@@ -440,9 +440,10 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
     def _build_view(self):
         self.clear_items()
         getattr(self, f"_build_{self.step}_step")()
-        # SettingsBaseView puts the tab bar on row 4 in its constructor, which every
-        # rebuild here clears. Re-added last so the row order matches the other tabs.
-        self._add_nav_buttons()
+        # Back to /settings (row 4), from the list only: every step past it has its own
+        # Back, to the list, and two Backs going two places is one too many.
+        if self.step == "actions":
+            self._add_nav_buttons()
 
     def _build_actions_step(self):
         tabs = self._tabs()

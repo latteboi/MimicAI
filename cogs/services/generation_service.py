@@ -817,6 +817,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
                 try:
                     initial_trigger = await session.runtime.task_queue.get()
+                    # Held across the waits below, which a /cancel can land in.
+                    session.runtime.in_hand.append(initial_trigger)
 
                     # Bounded, as the whisper wait below is: a flag a dead task leaked must make this
                     # round late, never stop the channel answering for the life of the process. Long
@@ -1374,6 +1376,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     traceback.print_exc()
             finally:
                 # Round has concluded, AI is no longer active
+                session.runtime.in_hand.clear()
                 session.runtime.is_running = False
                 session.runtime.round_order = None
                 # Speech files a turn made but never reached its own cleanup for: a delivery

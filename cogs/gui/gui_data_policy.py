@@ -4,12 +4,12 @@ The bot owner's alone, opened from /data; cogs/utils/data_policy says why a serv
 administrators cannot open a route. Everyone else reads the same fields on /data.
 """
 import asyncio
-from typing import TYPE_CHECKING, Callable, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Optional
 
 import discord
 from discord import ui
 
-from .base_components import BlockedGuard, add_button
+from .base_components import PanelView, add_button
 from ..utils.data_policy import (
     TRAINING_PROVIDERS, may_set_data_policy, opt_in_record, set_training_opt_in, training_opt_in,
 )
@@ -46,23 +46,24 @@ def add_data_policy_fields(embed: discord.Embed, server_index) -> None:
         name, opens, closed = _PROVIDER_COPY[provider]
         record = opt_in_record(server_index, provider)
         if record:
-            status = f"✅ **Allowed** by <@{record['by']}> <t:{record['at']}:R>"
+            status = f"**Allowed** by <@{record['by']}> <t:{record['at']}:R>"
             detail = opens
         else:
-            status = "🔒 **Not allowed**"
+            status = "**Not allowed**"
             detail = closed
         embed.add_field(name=name, value=f"{status}\n-# {detail}", inline=False)
 
 
-class DataPolicyView(BlockedGuard, ui.View):
-    """One embed, one toggle per provider; turning a provider on asks for confirmation.
+class DataPolicyView(PanelView):
+    """One panel, one toggle per provider; turning a provider on asks for confirmation.
 
     Opening a route is the consequential direction, so it takes a second press on a
     screen that says exactly what it means. Closing one is immediate.
     """
+    strip_on_timeout = True
 
     def __init__(self, cog: 'MimicCog', guild: discord.Guild, user_id: int,
-                 on_back: Optional[Callable[[], Tuple[discord.Embed, ui.View]]] = None):
+                 on_back: Optional[Callable[[], ui.LayoutView]] = None):
         super().__init__(timeout=300)
         self.cog = cog
         self.guild = guild
@@ -145,7 +146,7 @@ class DataPolicyView(BlockedGuard, ui.View):
             async def cancel(i: discord.Interaction):
                 self.confirming = None
                 self._build()
-                await i.response.edit_message(embed=self.embed(), view=self)
+                await i.response.edit_message(view=self.framed(self.embed()))
 
             add_button(self, "Allow", confirm, style=discord.ButtonStyle.danger)
             add_button(self, "Cancel", cancel)
@@ -162,14 +163,13 @@ class DataPolicyView(BlockedGuard, ui.View):
                 async def ask(i: discord.Interaction, provider=provider):
                     self.confirming = provider
                     self._build()
-                    await i.response.edit_message(embed=self.embed(), view=self)
+                    await i.response.edit_message(view=self.framed(self.embed()))
                 add_button(self, f"Allow {name}…", ask, style=discord.ButtonStyle.secondary)
 
         on_back = self.on_back
         if on_back:
             async def back(i: discord.Interaction):
-                embed, view = on_back()
-                await i.response.edit_message(embed=embed, view=view)
+                await i.response.edit_message(view=on_back())
             add_button(self, "Back", back, row=1)
 
     async def _set(self, interaction: discord.Interaction, provider: str, allowed: bool):
@@ -178,4 +178,4 @@ class DataPolicyView(BlockedGuard, ui.View):
         await asyncio.to_thread(self.cog.server_manager._save_server_index, str(self.guild.id), index)
         self.confirming = None
         self._build()
-        await interaction.response.edit_message(embed=self.embed(), view=self)
+        await interaction.response.edit_message(view=self.framed(self.embed()))

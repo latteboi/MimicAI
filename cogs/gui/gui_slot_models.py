@@ -14,7 +14,7 @@ from ..services.generation.compaction import compaction_model_config
 from ..utils.constants import NO_FALLBACK, THINKING_SLOT_KEYS
 from ..utils.helpers import resolve_openrouter_endpoint
 from ..managers.session_state import Session
-from .base_components import BlockedGuard, add_button
+from .base_components import PanelView, add_button
 from .gui_mod import ModHostView, ModThinkingView
 from .gui_profiles import ModelPickerMixin, SingleProfileThinkingView, _keep_wizard_alive
 
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from .gui_sessions import SessionConfigView
 
 
-class _SlotPairView(BlockedGuard, ModelPickerMixin, ui.View):
+class _SlotPairView(ModelPickerMixin, PanelView):
     """A Primary and a Fallback, as Models presents a profile's, on the message of the
     screen that opened it. Back returns there.
 

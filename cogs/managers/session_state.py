@@ -107,6 +107,10 @@ class SessionRuntime:
     regen_line: Optional[Deque[Any]] = None
     pending_reactions: Dict[Any, Any] = field(default_factory=dict)
     queued_reaction_triggers: Set[Tuple[int, str]] = field(default_factory=set)
+    #: Triggers taken off `task_queue` this round. A message is logged only when the round
+    #: reads it, so until then this is the one place /cancel can find it. Cleared when the
+    #: round ends.
+    in_hand: List[Any] = field(default_factory=list)
     #: user id -> [first seen, last seen], monotonic.
     typing: Dict[int, List[float]] = field(default_factory=dict)
     critic_cache: Dict[Any, Any] = field(default_factory=dict)

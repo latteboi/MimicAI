@@ -9,7 +9,8 @@ to open `/help`, where the count says it is there. The bot owner sees the Inbox 
 user's open tickets -- where everyone else sees their own.
 
 One view, four pages (home, the user's tickets, one ticket, the owner's inbox), each a
-repaint of the same ephemeral message through `original_interaction`.
+repaint of the same ephemeral Components V2 message through `original_interaction`. Home is
+one dropdown, What would you like to do?, as `/data` and `/start`'s Home are.
 """
 import asyncio
 import time
@@ -23,14 +24,15 @@ from ..managers.ticket_store import OPERATOR, USER
 from ..utils.constants import (LIMIT_OPEN_TICKETS, LIMIT_TICKET_MESSAGES, TICKET_CATEGORIES,
                                TICKET_MESSAGE_MAX_CHARS, TICKET_OPEN_COOLDOWN_SECONDS,
                                TICKET_RETENTION_DAYS, defaultConfig)
-from .base_components import (BlockedGuard, DropdownContentView, TimeoutCleanupMixin, add_button,
-                              add_select, build_pagination_controls, cast_refusal, refuse_unregistered,
-                              text_embed)
+from .base_components import (DropdownContentView, PanelView, add_button, add_select,
+                              build_pagination_controls, cast_refusal, redraw_select,
+                              refuse_unregistered, text_embed)
 
 #: Inbox rows per page: one dropdown's worth.
 INBOX_PAGE = 25
-#: Room for a ticket's conversation in one embed description, below its 4096.
-CONVERSATION_ROOM = 3800
+#: Room for a ticket's conversation, below the 4,000 a V2 message holds with the fields
+#: under it: past that, `fit_texts` cuts the end, which is the newest message.
+CONVERSATION_ROOM = 3300
 UNREAD = "🔔"
 
 
@@ -84,7 +86,9 @@ def _user_name(cog, user_id: int) -> str:
     return user.display_name if user else f"user {user_id}"
 
 
-class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
+class HelpView(PanelView):
+    strip_on_timeout = True
+
     def __init__(self, cog, interaction: discord.Interaction):
         super().__init__(timeout=600)  # under the 15 minutes an interaction token lasts
         self.cog = cog
@@ -101,7 +105,7 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
     # --- drawing ----------------------------------------------------------------------
 
     def render(self) -> Dict:
-        return {"embed": getattr(self, f"_{self.page}_embed")(), "view": self}
+        return {"view": self.framed(getattr(self, f"_{self.page}_embed")())}
 
     async def update_display(self):
         self._build()
@@ -124,41 +128,43 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
     # home
 
     def _home_embed(self) -> discord.Embed:
-        lines = [
-            "📖 **Docs**: the manual, by topic.",
-            "💬 **Ask MimicGuide**: one question, answered from the docs. Only you see the answer.",
-            "🧭 **MimicGuide here**: adds MimicGuide to this channel's session for follow-up "
-            "questions, or takes it out again.",
-        ]
+        text = "Docs and MimicGuide answer from the manual. A ticket reaches the people who run this bot."
+        # Replies wait here, never in a DM: this line is how anyone learns one came.
         if self.operator:
-            open_rows = self.cog.tickets.rows(status="open")
-            lines.append(f"📥 **Inbox**: {len(open_rows)} open, "
-                         f"{self.cog.tickets.unread()} with something new.")
-        else:
-            lines.append("🎫 **Tickets**: write to the people who run this bot. Their replies "
-                         "show up here, in `/help`.")
-        notes = []
-        refusal = guide_refusal(self.cog, self.original_interaction)
-        if refusal:
-            notes.append(f"-# MimicGuide here: {refusal}")
-        if not self.operator and not self.cog.user_settings.is_registered(self.user_id):
-            notes.append("-# Tickets: without an account, only to report a message.")
-        return text_embed("\n".join(lines + ([""] + notes if notes else [])), title="Help")
+            text += (f"\n\n**Inbox:** {len(self.cog.tickets.rows(status='open'))} open, "
+                     f"{self.cog.tickets.unread()} with something new.")
+        elif self.cog.tickets.unread(self.user_id):
+            text += f"\n\nSomething new on **{self.cog.tickets.unread(self.user_id)}** of your tickets, under **Tickets**."
+        return text_embed(text, title="Help")
 
     def _home_items(self):
-        add_button(self, "Docs", self._docs, emoji="📖")
-        add_button(self, "Ask MimicGuide", self._ask, emoji="💬")
+        # An option cannot be greyed: one that is refused here says why, and picking it says so again.
         seated = guide_seated(self.cog, self.original_interaction.channel_id)
-        add_button(self, "Remove MimicGuide" if seated else "MimicGuide here", self._toggle,
-                   emoji="🧭", disabled=guide_refusal(self.cog, self.original_interaction) is not None)
+        refusal = guide_refusal(self.cog, self.original_interaction)
+        choices = [
+            (self._docs, "Docs", "The manual, by topic"),
+            (self._ask, "Ask MimicGuide", "One question, answered from the docs. Only you see the answer."),
+            (self._toggle, "Remove MimicGuide" if seated else "MimicGuide here",
+             f"Not here: {refusal}" if refusal else "Take MimicGuide out of this channel's session"
+             if seated else "Add MimicGuide to this channel's session, for follow-up questions"),
+        ]
         if self.operator:
-            unread = self.cog.tickets.unread()
-            add_button(self, f"Inbox ({unread} new)" if unread else "Inbox", self._show_inbox,
-                       emoji="📥", style=discord.ButtonStyle.primary)
+            choices.append((self._show_inbox, "Inbox", "Every user's tickets"))
         else:
-            unread = self.cog.tickets.unread(self.user_id)
-            add_button(self, f"Tickets ({unread} new)" if unread else "Tickets", self._show_tickets,
-                       emoji="🎫", style=discord.ButtonStyle.primary)
+            choices.append((self._show_tickets, "Tickets",
+                            "Write to the people who run this bot"
+                            if self.cog.user_settings.is_registered(self.user_id)
+                            else "Without an account, only to report a message"))
+        self._choices = {fn.__name__: fn for fn, _label, _about in choices}
+        add_select(self, [discord.SelectOption(label=label, value=fn.__name__, description=about[:100])
+                          for fn, label, about in choices],
+                   self._choose, placeholder="What would you like to do?")
+
+    async def _choose(self, i: discord.Interaction):
+        choice = self._choices.get(i.data["values"][0])
+        if choice is not None:
+            await choice(i)
+            await redraw_select(i, self.original_interaction, self)
 
     # the user's tickets
 
@@ -277,14 +283,15 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
     async def _docs(self, i: discord.Interaction):
         from ..utils.content import HELP_CATEGORIES
         view = DropdownContentView(HELP_CATEGORIES, "MimicAI Help & Documentation")
-        await i.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
+        await i.response.send_message(view=view.render(), ephemeral=True)
 
     async def _ask(self, i: discord.Interaction):
         await i.response.send_modal(AskModal(self.cog))
 
     async def _toggle(self, i: discord.Interaction):
+        """Answers in a message of its own; `_choose` then redraws this one, relabelled."""
         await self.cog._toggle_guide(i)
-        await self.update_display()
+        self._build()
 
     async def _go(self, i: discord.Interaction, page: str):
         await i.response.defer()
@@ -343,7 +350,7 @@ class HelpView(BlockedGuard, TimeoutCleanupMixin, ui.View):
         from .gui_sessions import GenerationTraceView
         trace = (self.body or {}).get("trace") or {}
         view = GenerationTraceView(self.cog, i, trace["turn"], trace.get("prompt_url"))
-        await i.response.send_message(embed=view.build_embed(), view=view, ephemeral=True)
+        await i.response.send_message(view=view.framed(view.build_embed()), ephemeral=True)
 
 
 class AskModal(ui.Modal):

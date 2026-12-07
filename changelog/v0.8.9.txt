@@ -1,0 +1,10 @@
+v0.8.9 Beta — 2026-12-07 (UTC)
+Messages sent just before a `/cancel` now stay in the session's history.
+## **Changed**
+- **`/data` is one dropdown.** Pick from **What would you like to do?**: Request Data Export, Ignore My Messages, Erase Memories of Me, Delete My Account, and Change Data Policy for the bot's owner. Each option says what it does, and the screen above shows whether the bot reads your messages.
+- **`/start`'s Home is one dropdown too.** Manage a character, Session, Library, Settings, Using it, Help and Setup are all under **What would you like to do?**, and Home lists only the setup steps left, not all five. Session stays in the list where you can't use it, and says why.
+- **`/help` is one dropdown as well.** Docs, Ask MimicGuide, MimicGuide here and Tickets are under **What would you like to do?**, and the screen above says how many of your tickets have something new.
+- **`/settings` is one dropdown.** Pick About Me, API Keys or Override Defaults from **What would you like to do?**, and the bot's owner also gets Child Bots. Each screen has a Back button to that list.
+- **Every other screen with buttons now uses the layout `/profile hub` has.** Buttons and steps are where they were. Settings that sat side by side are now listed one under another.
+## **Fixed**
+- **A message sent just before `/cancel` was lost.** A session only keeps a message once a round reads it, so one sent while a round was waiting for the channel to go quiet, or queued behind a round, vanished when an admin cancelled. The next reply never saw it and `/purge` had nothing to delete. These messages now stay in the history, unanswered, and `/cancel` says so.

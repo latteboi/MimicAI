@@ -24,7 +24,7 @@ from ..utils.helpers import (
 from ..services.generation.triggers import (emoji_files, gif_previews, mentioned_seat, referenced_message,
                                             reply_record, said, sticker_files)
 from ..utils.fuzzy import MAX_CHOICES, rank_keyed
-from ..gui.base_components import text_embed
+from ..gui.base_components import panel, text_embed
 from ..managers.session_manager import feature_access, feature_allowed, may_mute, retract_reaction
 from ..managers.ignored_users import IGNORED
 
@@ -1014,8 +1014,13 @@ class EventListeners:
             content = f"{'✅' if success else '❌'} {msg}{warn}"
             if success and not disarmed:
                 content += "\n\nStill armed -- react to capture another pair."
+            # Armed from a "Did you mean?" pick, the original response is that (V2) prompt,
+            # which takes no embed: the result is drawn as a panel there.
+            shown = text_embed(content)
             try:
-                await interaction.edit_original_response(content=None, embed=text_embed(content), view=None)
+                await interaction.edit_original_response(
+                    **({"view": panel(shown)} if interaction.type == discord.InteractionType.component
+                       else {"content": None, "embed": shown, "view": None}))
             except discord.HTTPException:
                 pass
             if success:
