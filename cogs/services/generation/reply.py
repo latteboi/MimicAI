@@ -500,14 +500,11 @@ class ReplyMixin:
                                                   if r is not None and r.task is not None
                                                   and not r.task.done()], failed)
 
-            if raced_after is not None:
-                # No winner is both runs failing, which is a lost reply: say why, not "neither".
-                outcome = (f"{'the primary' if winner is primary else 'the fallback'} answered first"
-                           if winner is not None else
-                           f"neither answered ({_reason(primary.error)}; "
-                           f"{_reason(fallback.error) if fallback else 'no fallback run'})")
-                print(f"Fallback race: '{primary_model}' gave no reply in {raced_after:.0f}s, "
-                      f"so '{attempt.fallback_name}' was started beside it; {outcome}.")
+            # Only a lost reply gets a line: a race either run won is the race working.
+            if raced_after is not None and winner is None:
+                print(f"Fallback race: neither '{primary_model}' nor '{attempt.fallback_name}' answered "
+                      f"({_reason(primary.error)}; "
+                      f"{_reason(fallback.error) if fallback else 'no fallback run'}).")
 
             if winner is primary:
                 attempt.status = "success"

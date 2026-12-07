@@ -175,7 +175,7 @@ class HubStatsView(HubBaseView):
 
         embed = discord.Embed(title="Profile Hub Stats", description=defaultConfig.MIMIC_NEWS or None,
                               color=discord.Color.gold())
-        embed.set_thumbnail(url=THINKING_THUMBNAIL_URL)
+        embed.set_thumbnail(url=self.cog.bot.user.display_avatar.url)
         library = (f"`{len(listings)} Public Profiles`\n`{len(creators)} Creators`\n"
                    f"`{sum(reach.values())} Borrows`")
         top = max(listings, key=lambda d: reach[d["id"]], default=None)

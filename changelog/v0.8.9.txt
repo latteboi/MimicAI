@@ -8,3 +8,5 @@ Messages sent just before a `/cancel` now stay in the session's history.
 - **Every other screen with buttons now uses the layout `/profile hub` has.** Buttons and steps are where they were. Settings that sat side by side are now listed one under another.
 ## **Fixed**
 - **A message sent just before `/cancel` was lost.** A session only keeps a message once a round reads it, so one sent while a round was waiting for the channel to go quiet, or queued behind a round, vanished when an admin cancelled. The next reply never saw it and `/purge` had nothing to delete. These messages now stay in the history, unanswered, and `/cancel` says so.
+- **In threads, the timer under "Thinking" stayed at 0:00.** The bot couldn't edit or delete a character's message there once it was posted, so regenerating, editing, deleting and typing mode failed in threads too.
+- **`/settings`, About Me and Profile Hub Stats showed "Image not found".** They now show the bot's avatar.

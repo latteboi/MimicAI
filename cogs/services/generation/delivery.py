@@ -230,7 +230,6 @@ class DeliveryMixin:
                                 "wait": True
                             }
                             if first and file: send_kwargs["file"] = file
-                            if isinstance(channel, discord.Thread): send_kwargs["thread"] = channel
 
                             if first and target_message_to_edit:
                                 try: await target_message_to_edit.delete()
@@ -274,7 +273,6 @@ class DeliveryMixin:
                         "wait": True
                     }
                     if file: send_kwargs["file"] = file
-                    if isinstance(channel, discord.Thread): send_kwargs["thread"] = channel
 
                     if target_message_to_edit:
                         try: await target_message_to_edit.delete()
@@ -343,7 +341,6 @@ class DeliveryMixin:
                         "wait": True
                     }
                     if current_file_for_api: send_kwargs["file"] = current_file_for_api
-                    if isinstance(channel, discord.Thread): send_kwargs["thread"] = channel
 
                     # run_webhook, not a bare send: a webhook deleted in the server used to
                     # send every profile here permanently, under the bot's own name.

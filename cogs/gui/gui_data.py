@@ -937,14 +937,13 @@ class PrivacyDashboardView(PanelView):
     def embed(self) -> discord.Embed:
         e = discord.Embed(title="Your Data", colour=discord.Colour.blurple())
         e.description = (
-            "**Your messages are ignored.** The bot reads nothing you post, edit or react with, "
-            "in any server: no session logs it, no character answers or remembers it, and replies "
-            "to you do not quote it. Commands and buttons still work." if self.ignored else
-            "**Your messages** are read in channels with a running session, so characters can "
-            "answer you. Ignore My Messages stops that everywhere; commands and buttons still "
-            "work. Only your Discord ID is stored for it, and Delete My Account leaves it, so the "
-            "bot never starts reading you again by itself. Messages already logged stay until their "
-            "log is purged or you delete them in Discord.")
+            "**Your messages are ignored in every server.** Nothing you post, edit or react with "
+            "is logged, answered or remembered, and a reply to you doesn't quote it. Commands and "
+            "buttons still work." if self.ignored else
+            "Characters read what you post in channels with a running session, so they can answer. "
+            "Logged messages stay until the log is purged or you delete them in Discord.\n\n"
+            "**Ignore My Messages** leaves commands and buttons working. It stores only your "
+            "Discord ID, and stays on if you delete your account.")
         # Shown only where someone can change it: on the official bot both routes stay
         # closed for good, so there is nothing to read.
         if self.guild is not None and data_policy.SELF_HOSTED:

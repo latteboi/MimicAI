@@ -3068,14 +3068,6 @@ LINE_SPACING_GAP_MODES = ('merge', 'keep', 'always')
 
 LINE_SPACING_MARKDOWN_MODES = ('protect', 'merge')
 
-# The "thinking" thumbnail on the hub and settings embeds, named once so a swap is one
-# edit. Bare, with no `?ex=`: a signed attachment link expires a day after issue (this
-# one did, on 2 Sept 2026), and Discord signs a bare one itself.
-THINKING_THUMBNAIL_URL = (
-    "https://cdn.discordapp.com/attachments/1466353749172682854/"
-    "1544349430088728747/mimic_thinking_sierra.gif"
-)
-
 REGENERATE_EMOJI = "🔁"
 #: The seat after the reacted message's author takes one turn.
 NEXT_SPEAKER_EMOJI = "▶️"

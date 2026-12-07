@@ -264,7 +264,7 @@ class SettingsHomeView(SettingsBaseView):
 
         embed = discord.Embed(title="Settings", description="Your API keys, defaults and About Me.",
                               color=discord.Color.dark_teal())
-        embed.set_thumbnail(url=THINKING_THUMBNAIL_URL)
+        embed.set_thumbnail(url=self.cog.bot.user.display_avatar.url)
 
         embed.add_field(name="API Key Slots", value=f"**Google Gemini:** {stat_gemini}\n**OpenRouter:** {stat_or}", inline=True)
         if is_owner:
@@ -334,7 +334,7 @@ def build_about_embed(cog: 'MimicCog', user_id: int) -> discord.Embed:
         description=("Your own settings, separate from any character's. These follow "
                      "you into every server."),
         color=discord.Color.dark_teal())
-    embed.set_thumbnail(url=THINKING_THUMBNAIL_URL)
+    embed.set_thumbnail(url=cog.bot.user.display_avatar.url)
 
     embed.add_field(
         name="Your Timezone",

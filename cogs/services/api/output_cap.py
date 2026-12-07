@@ -51,6 +51,4 @@ def refused_output_cap(model: str, status: int, detail: str) -> bool:
     if len(_REFUSED) >= _REFUSED_MAX:
         return False
     _REFUSED.add(model)
-    print(f"{model} refused a {defaultConfig.LIMIT_OUTPUT_TOKENS}-token output cap; "
-          f"retrying without it and remembering.")
     return True

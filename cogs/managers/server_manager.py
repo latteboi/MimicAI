@@ -689,6 +689,10 @@ class ServerManager:
             if signer is _NO_SIGNER:
                 raise TypeError(f"run_webhook({op!r}) with content needs signer=")
             kwargs["content"] = self.cog.profile_manager.signed(channel, signer, kwargs["content"])
+        # The webhook is the parent's. Without this an edit or delete in a thread is
+        # Unknown Message (10008), and the heartbeat swallows that: a frozen timer.
+        if isinstance(channel, discord.Thread):
+            kwargs["thread"] = channel
         refresh = False
         for attempt in (0, 1):
             webhook = await self._get_or_create_webhook(channel, force_refresh=refresh)
