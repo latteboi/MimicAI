@@ -8,6 +8,7 @@ from ...utils.constants import (PLACEHOLDER_EMOJI, DELIVERY_HARD_TIMEOUT_SECONDS
                                 STATUS_THINKING, HEARTBEAT_SECONDS, PROFILE_MESSAGE_MAX_LENGTH,
                                 STATUS_SPEAKING, TYPING_EDIT_SECONDS)
 from ...utils.loop_probe import note_reply
+from ...utils.helpers import COLLAPSE_WINDOW, collapse_start
 from . import latency
 from .gate import generation_gate
 from .typing_pacer import preview
@@ -369,13 +370,19 @@ class HeartbeatMixin:
         ticket = generation_gate().ticket(front=is_fallback)
         # When a streaming adapter's first piece arrived: the call is alive from then on.
         first_piece = None
+        tail = ""
 
-        def piece(text: str) -> None:
-            nonlocal first_piece
+        def piece(text: str) -> bool:
+            """True stops the stream: the reply is stuck in a loop (`collapse_start`)."""
+            nonlocal first_piece, tail
             if first_piece is None:
                 first_piece = time.time()
+            tail = (tail + text)[-COLLAPSE_WINDOW:]
+            if collapse_start(tail) is not None:
+                return True
             if on_piece is not None:
                 on_piece(text)
+            return False
 
         async def _gated_call():
             async with ticket:
@@ -385,6 +392,12 @@ class HeartbeatMixin:
                     latency.record(getattr(model, 'model_name', None),
                                    (first_piece or time.time()) - ticket.admitted_at)
             note_reply()
+            # Here, not in the stream: a reply that did not stream loops all the same.
+            # `collapsed` is what `_reply_text` warns on, and what fails an emptied reply.
+            text = getattr(response, 'text', None)
+            cut = collapse_start(text) if isinstance(text, str) else None
+            if cut is not None:
+                response.text, response.collapsed = text[:cut], True
             return response
 
         gen_task = asyncio.create_task(_gated_call())

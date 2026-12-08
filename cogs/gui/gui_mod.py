@@ -30,6 +30,7 @@ from .gui_profiles import (ModelPickerMixin, OpenRouterHostView, ProfileManageVi
                            SingleProfileThinkingView, ThinkingPickerMixin)
 from .base_components import text_embed
 from ..managers.session_state import Session
+from ..services.help_service import HELP_DEFAULTS, HELP_LIMITS, HELP_SETTINGS_KEY, help_settings
 
 class ModBaseView(TabbedView):
     """Base for every /mod tab.
@@ -88,26 +89,90 @@ class ModDocsCreateModal(ui.Modal, title="Create Document"):
         await self.parent_view.update_display()
 
 class ModDocsEditModal(ui.Modal, title="Edit Document"):
-    content = ui.TextInput(label="Content", style=discord.TextStyle.paragraph, required=True, max_length=4000)
-    
+    """A document across as many fields as it needs, as `ModPromptModal` splits a prompt:
+    Discord refuses a modal whose text is longer than its field, and a third of the shipped
+    documents ran past one field's 4,000 characters, so Edit did nothing on them."""
+
     def __init__(self, view, current_content):
         super().__init__()
         self.parent_view = view
-        self.content.default = current_content
-        
+        chunks, self.joiners = _split_prompt_for_modal(current_content)
+        self.parts: List[ui.TextInput] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            field = ui.TextInput(
+                label="Content" if len(chunks) == 1 else f"Content, part {idx} of {len(chunks)}",
+                style=discord.TextStyle.paragraph, default=chunk, required=idx == 1,
+                max_length=MODAL_TEXT_INPUT_MAX)
+            self.parts.append(field)
+            self.add_item(field)
+
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer()
         cat = self.parent_view.selected_category
         name = self.parent_view.selected_file
         filepath = os.path.join(DOCS_DIR, cat, name)
-        
+
         with open(filepath, "w", encoding="utf-8") as f:
-            f.write(self.content.value)
-            
+            f.write(_join_prompt_parts([part.value for part in self.parts], self.joiners))
+
         self.parent_view.cog.bot.loop.create_task(self.parent_view.cog.help_service._load_and_embed_docs())
-        
+
         self.parent_view._build_view()
         await self.parent_view.update_display()
+
+
+#: Retrieval's settings as the modal asks for them: (key, label).
+_RETRIEVAL_FIELDS = (
+    ("threshold", "Help Mode threshold (0 to 1)"),
+    ("guide_threshold", "MimicGuide threshold (0 to 1)"),
+    ("top_docs", "Documents per answer (1 to 10)"),
+)
+
+
+class ModHelpRetrievalModal(ui.Modal, title="Help Mode Retrieval"):
+    """`help_settings`, which every lookup reads at the call: a save reaches the next turn.
+    Stored sparse, as the System Models file is, so a value left alone follows the build."""
+
+    def __init__(self, view):
+        super().__init__()
+        self.parent_view = view
+        current = help_settings(view.cog)
+        self.fields: Dict[str, ui.TextInput] = {}
+        for key, label in _RETRIEVAL_FIELDS:
+            field = ui.TextInput(label=label, default=str(current[key]), required=False, max_length=6,
+                                 placeholder=f"Blank for {HELP_DEFAULTS[key]}")
+            self.fields[key] = field
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        stored = {}
+        for key, label in _RETRIEVAL_FIELDS:
+            raw = self.fields[key].value.strip()
+            if not raw:
+                continue
+            low, high = HELP_LIMITS[key]
+            try:
+                value = int(raw) if key == "top_docs" else float(raw)
+            except ValueError:
+                value = None
+            # Written so NaN fails too: it compares False with everything.
+            if value is None or not low <= value <= high:
+                await interaction.response.send_message(embed=text_embed(
+                    f"Nothing was saved. {label.split(' (')[0]} takes a number from {low} to {high}."),
+                    ephemeral=True)
+                return
+            if value != HELP_DEFAULTS[key]:
+                stored[key] = value
+        cog = self.parent_view.cog
+        if stored:
+            cog.system_models[HELP_SETTINGS_KEY] = stored
+        else:
+            cog.system_models.pop(HELP_SETTINGS_KEY, None)
+        cog.server_manager._save_system_models()
+        await interaction.response.defer()
+        self.parent_view._build_view()
+        await self.parent_view.update_display()
+
 
 class ModDocsView(ModBaseView):
     def __init__(self, cog, interaction, target_user_id: Optional[int] = None):
@@ -186,6 +251,12 @@ class ModDocsView(ModBaseView):
             if os.path.exists(filepath):
                 with open(filepath, "r", encoding="utf-8") as f:
                     content = f.read()
+            if len(content) > MODAL_PROMPT_CAPACITY:
+                await i.response.send_message(embed=text_embed(
+                    f"`{self.selected_file}` is {len(content):,} characters, more than the "
+                    f"{MODAL_PROMPT_CAPACITY:,} a Discord form holds. Edit it on disk, in "
+                    f"`{os.path.join(DOCS_DIR, self.selected_category)}`."), ephemeral=True)
+                return
             await i.response.send_modal(ModDocsEditModal(self, content))
         add_button(self, "Edit", edit_cb, style=discord.ButtonStyle.primary, row=action_row,
                    disabled=not self.selected_file)
@@ -211,6 +282,10 @@ class ModDocsView(ModBaseView):
         add_button(self, "Delete", delete_cb, style=discord.ButtonStyle.danger, row=action_row,
                    disabled=not self.selected_file)
 
+        async def retrieval_cb(i: discord.Interaction):
+            await i.response.send_modal(ModHelpRetrievalModal(self))
+        add_button(self, "Retrieval\u2026", retrieval_cb, row=action_row)
+
         self._add_nav_buttons()
 
     def _get_embed(self) -> discord.Embed:
@@ -235,7 +310,12 @@ class ModDocsView(ModBaseView):
                 embed.description = content
         else:
             embed.description = "No documentation files found. Click 'Create New' to build your first RAG shard."
-            
+
+        settings = help_settings(self.cog)
+        embed.add_field(name="Retrieval", inline=False, value=(
+            f"A Help Mode profile is given a document when it scores at least "
+            f"**{settings['threshold']}** against the message, and MimicGuide at "
+            f"**{settings['guide_threshold']}**. Up to **{settings['top_docs']}** documents a reply."))
         return embed
 
     async def update_display(self):
@@ -2149,7 +2229,7 @@ def _slots(*pairs) -> tuple:
 _PROFILE_KEYS = ("primary_model", "fallback_model", "ollama_host_url")
 
 #: The categories shipping a chain per provider preference, which the audience button switches.
-_BY_PROVIDER_CATEGORIES = ("describer", "classifier", "generator")
+_BY_PROVIDER_CATEGORIES = ("describer", "classifier", "generator", "guide")
 
 #: MimicAI Auto, one category per tier and slot: each is a Primary and a Fallback. Response's
 #: tab is the tier's own `auto_<tier>`; the others follow it, as AUTO_TIER_TABS names them.
@@ -2199,6 +2279,9 @@ _SYSTEM_MODEL_NOTES = {
                    "profile owner's own key alone, never yours: a user with none is not rated."),
     "generator": ("Writes `/profile generate` drafts and sorts imported character cards, on the "
                   "user's own key. A user's Override Defaults for Response win over these."),
+    "guide": ("Answers `/help` → Ask MimicGuide on the asker's own key, with the models for the "
+              "provider they chose. Persona, instructions and sampling come from the MimicGuide "
+              "profile. MimicGuide seated in a channel uses the System Profiles tab's models."),
     "embedding": ("⚠️ Changing this degrades recall of **every existing memory and "
                   "training example**. A Google model also runs through OpenRouter's `google/` "
                   "copy; any other OpenRouter model runs on OpenRouter keys only."),
@@ -2227,6 +2310,7 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         ("describer", "Attachment Describer", "Reads an attachment for a profile whose models cannot."),
         ("classifier", "Content Classifier", "Rates every profile Allowed or Not Allowed."),
         ("generator", "Profile Generator", "Drafts profiles, and sorts imported character cards."),
+        ("guide", "Ask MimicGuide", "Answers /help questions from the docs, on the asker's key."),
         ("embedding", "Embeddings", "The vectors behind memory, training-example and /help recall."),
         ("system", "System Profiles", "The models behind each System profile's replies."),
         ("key_check", "Key Checks", "Tests a pasted Gemini key, then whether it has billing."),
@@ -2237,6 +2321,7 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         "describer": _slots(("describer_model", "Primary"), ("describer_fallback_model", "Fallback")),
         "classifier": _slots(("classifier_model", "Primary"), ("classifier_fallback_model", "Fallback")),
         "generator": _slots(("generator_model", "Primary"), ("generator_fallback_model", "Fallback")),
+        "guide": _slots(*zip(GUIDE_KEYS, ("Primary", "Fallback"))),
         "embedding": _slots(("embedding_model", "Embedding Model")),
         "system": _slots(("primary_model", "Primary"), ("fallback_model", "Fallback")),
         "key_check": _slots(("key_check_model", "Validity Check"),
@@ -2249,8 +2334,9 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
     }
     #: Everything but the System profiles runs for every user, and Ollama answers the bot
     #: owner's own profiles only -- which the System profiles are.
-    _NO_OLLAMA_CATEGORIES = ("describer", "classifier", "generator", "embedding", "key_check")
+    _NO_OLLAMA_CATEGORIES = ("describer", "classifier", "generator", "guide", "embedding", "key_check")
     _NO_RETRY_KEYS = ("describer_fallback_model", "classifier_fallback_model", "generator_fallback_model",
+                      GUIDE_KEYS[1],
                       *(key for (tier, _slot), keys in AUTO_TIER_KEYS.items()
                         for key in keys if tier != "free" or key != keys[0]))
     #: No tab has a row to spare for a browse list: two slots and two button rows fill

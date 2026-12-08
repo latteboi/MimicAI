@@ -634,7 +634,7 @@ HELP_CATEGORIES = {
         "Help Mode and /help": (
             "**`/help`** opens the help dashboard, visible only to you. Its dropdown has:\n"
             "• **Docs** is this manual.\n"
-            "• **Ask MimicGuide** answers one technical question from this documentation. Nobody else sees the answer.\n"
+            "• **Ask MimicGuide** answers one technical question from this documentation, on your own API key. Nobody else sees the answer.\n"
             "• **MimicGuide here** adds **MimicGuide**, a built-in system profile, to this channel's session so you can ask "
             "follow-ups conversationally, or takes it out again. Like the cast editor, it needs an administrator, or a channel "
             "set to Open casting, and it works in servers only: there are no sessions in DMs.\n"
@@ -1493,12 +1493,13 @@ DEFAULT_HELP_DOCS = {
     ),
     "features/help_mode.txt": (
         "Command: `/help` (a dashboard visible only to you: Docs, Ask MimicGuide, MimicGuide here, Tickets)\n"
-        "Concept: `/help` -> Ask MimicGuide answers a technical question about the bot directly, retrieving from the documentation; only you see the answer, and it takes two questions a minute. `/help` -> MimicGuide here adds MimicGuide, a built-in system profile, to the channel's session so you can ask follow-ups conversationally, or removes it. `/help` -> Docs opens the browsable manual. `/guide` no longer exists: its manual is Docs.\n"
+        "Concept: `/help` -> Ask MimicGuide answers a technical question about the bot directly, retrieving from the documentation; only you see the answer, and it takes two questions a minute. It runs on your own API key, in DMs too, on the models the bot operator chose for your provider. `/help` -> MimicGuide here adds MimicGuide, a built-in system profile, to the channel's session so you can ask follow-ups conversationally, or removes it; there it answers on the server's key and reads the documentation on every reply. `/help` -> Docs opens the browsable manual. `/guide` no longer exists: its manual is Docs.\n"
         "Who may add MimicGuide: the same people who may edit the channel's cast -- administrators, or anyone where an administrator set the channel to Open casting. It works in servers only; there are no sessions in DMs.\n"
         "Help Mode on your own profiles: `/profile manage` -> Tools -> Help Mode lets one of your own characters answer technical questions in character. Relevant documentation is retrieved and injected for that turn only; if the question is not technical, nothing is injected and the profile talks normally.\n"
-        "Operator control: The documentation corpus is editable at `/mod` -> Docs, and re-embeds when saved.\n"
+        "Operator control: The documentation corpus is editable at `/mod` -> Docs, and re-embeds when saved. `/mod` -> Docs -> Retrieval sets how closely a document must match before it is added, one threshold for Help Mode profiles and one for MimicGuide, and how many documents a reply gets. `/mod` -> Prompts -> System Models -> Ask MimicGuide picks the models Ask runs for Google users and for OpenRouter users; MimicGuide's persona, instructions and sampling are on its own profile in `/profile manage`.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'Ask MimicGuide says documentation vectors are not loaded.' Fix: The bot operator has no Google or OpenRouter API key configured. Embedding the documentation requires one.\n"
+        "- Symptom: 'Ask MimicGuide says it answers on my own API key.' Fix: Ask is billed to your personal key, not the server's. Run `/start` to add one.\n"
         "- Symptom: 'MimicGuide here says Not here.' Fix: The rest of its line in the dropdown says why: you are in a DM, you are not an administrator and the channel is not set to Open casting, or the server has no API key for MimicGuide to answer on.\n"
         "- Symptom: 'A Help Mode profile answers technical questions when I wanted roleplay.' Fix: Turn Help Mode off for that profile. It only triggers on questions that match the documentation, but a roleplay scenario about the bot itself can match."
     ),

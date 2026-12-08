@@ -18,9 +18,10 @@ import discord
 from ...utils import follow_ups, mem_probe
 from ...utils.constants import (
     ERR_GENERAL_ERROR, ERR_REASON_EMPTY_RESPONSE, ERR_REASON_EMPTY_STOPPED, ERR_REASON_STALLED,
-    ERR_REASON_OVERTAKEN, ERR_REASON_TIMEOUT_BOTH, ERR_SAFETY_BLOCK, MEDIA_DESCRIBED_NOTE, MEDIA_UNREADABLE_NOTE,
-    WARN_BOTH_MODELS_FAILED, WARN_FALLBACK_MODEL_FAILED,
+    ERR_REASON_OVERTAKEN, ERR_REASON_REPETITIVE_CONTENT, ERR_REASON_TIMEOUT_BOTH, ERR_SAFETY_BLOCK,
+    MEDIA_DESCRIBED_NOTE, MEDIA_UNREADABLE_NOTE, WARN_BOTH_MODELS_FAILED, WARN_FALLBACK_MODEL_FAILED,
     WARN_FALLBACK_USED, WARN_MAIN_MODEL_FAILED, WARN_MEDIA_DESCRIBED, WARN_MEDIA_UNREADABLE,
+    WARN_REPLY_CUT_SHORT,
 )
 from ...utils.constants import SAFETY_SETTINGS, STATUS_THINKING
 from ...utils.helpers import (
@@ -163,7 +164,8 @@ def _empty_response_error(response) -> ValueError:
     finish = str(getattr(candidate, 'finish_reason', None) or "").upper()
     error = ValueError("Empty Response (AI produced no text content)")
     error.formatted_reason = (
-        ERR_REASON_EMPTY_STOPPED.format(finish=finish.replace('_', ' ').title())
+        ERR_REASON_REPETITIVE_CONTENT if getattr(response, 'collapsed', False)
+        else ERR_REASON_EMPTY_STOPPED.format(finish=finish.replace('_', ' ').title())
         if finish and finish not in ("STOP", "FINISH_REASON_UNSPECIFIED") else ERR_REASON_EMPTY_RESPONSE)
     return error
 
@@ -714,6 +716,8 @@ class ReplyMixin:
                     reply.text = text
                     reply.sources = _merge_sources(response_sources(candidate),
                                                    attempt.search_sources)
+                    if getattr(response, 'collapsed', False):
+                        reply.warnings.append(WARN_REPLY_CUT_SHORT)
                 else:
                     if attempt.fallback_used:
                         reply.warnings.extend(_failure_warnings(attempt, ERR_REASON_EMPTY_RESPONSE))

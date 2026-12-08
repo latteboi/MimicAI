@@ -184,7 +184,8 @@ def _add_part(parts: List[dict], part: dict) -> None:
 async def _read_events(response: httpx.Response, on_piece, started: float) -> dict:
     """A `:streamGenerateContent?alt=sse` reply, assembled into the body `:generateContent`
     returns. `on_piece(text)` is called for every event carrying something the model made:
-    its text, or "" for a thought or a call (`OpenRouterModel`'s contract).
+    its text, or "" for a thought or a call (`OpenRouterModel`'s contract). It returning
+    true stops the reply there, as finished (a loop, `collapse_start`).
 
     The candidate's other fields (finishReason, safety ratings) and the usage come late,
     the last of each standing. A reply with no finishReason was cut off, unless the prompt
@@ -193,6 +194,7 @@ async def _read_events(response: httpx.Response, on_piece, started: float) -> di
     parts: List[dict] = []
     body: Dict[str, Any] = {}
     candidate: Dict[str, Any] = {}
+    stopped = False
     async for line in response.aiter_lines():
         if not line.startswith("data:"):
             continue
@@ -211,8 +213,10 @@ async def _read_events(response: httpx.Response, on_piece, started: float) -> di
                     said += part["text"]
                 made = made or bool(part.get("text") or "functionCall" in part)
             candidate.update({k: v for k, v in c.items() if k != "content"})
-            if made:
-                on_piece(said)
+            stopped = made and bool(on_piece(said))
+        if stopped:
+            candidate["finishReason"] = "STOP"
+            break
     if not candidate.get("finishReason") and not (body.get("promptFeedback") or {}).get("blockReason"):
         raise Exception(f"Google API Network Error: the stream stopped after "
                         f"{time.monotonic() - started:.0f}s")

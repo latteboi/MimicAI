@@ -3,6 +3,8 @@ Realistic Typing now types a reply while it is written, and messages sent just b
 ## **Added**
 - **Live Preview.** With Realistic Typing off, the placeholder shows a reply's last 10 lines in a code block under the timer while it is written, and the finished reply replaces it. Off by default: `/profile manage` → Params → Thinking Parameters.
 - **A cursor after the last word.** Realistic Typing's Cursor has a new choice, After the last word, which sits on the same line as the text.
+- **A reply stuck in a loop is stopped.** When a model repeats the same words or lines over and over, the bot stops it and posts what came before, with **Reply Cut Short** under it. If nothing came before, the fallback model answers.
+- **Help Mode settings for the bot's owner.** `/mod` → Docs → Retrieval sets how closely a document must match before it is added, one threshold for Help Mode profiles and one for MimicGuide, and how many documents a reply gets. Ask MimicGuide has its own tab in `/mod` → Prompts → System Models, with models for Google users and for OpenRouter users.
 ## **Changed**
 - **Realistic Typing types a reply as the model writes it.** It used to wait for the whole reply and its speech, then play it back. Typing now starts with the first sentence, in the placeholder's message (a Child Bot sends it as a new message). Speech is added to the reply once it's made, with "Speaking" under the reply until then. On a Google model with Native Grounding or Native URL Context, typing and the Live Preview still wait for the whole reply.
 - **New Realistic Typing defaults.** A setting you haven't changed is now Sentence, After the last word, 10 characters per second and a max delay of 1 second. It was Below the text, 30 and 2.5.
@@ -17,10 +19,16 @@ Realistic Typing now types a reply while it is written, and messages sent just b
 - **`/help` is one dropdown as well.** Docs, Ask MimicGuide, MimicGuide here and Tickets are under **What would you like to do?**, and the screen above says how many of your tickets have something new.
 - **`/settings` is one dropdown.** Pick About Me, API Keys or Override Defaults from **What would you like to do?**, and the bot's owner also gets Child Bots. Each screen has a Back button to that list.
 - **Every other screen with buttons now uses the layout `/profile hub` has.** Buttons and steps are where they were. Settings that sat side by side are now listed one under another.
+- **Ask MimicGuide runs on your own API key**, in a server or a DM, with the models set for your provider. It used the server's key and the bot owner's models, so it failed in a server with no key or only an OpenRouter key, and in a DM it never read the documentation.
 ## **Fixed**
+- **MimicGuide added with MimicGuide here didn't read the documentation.** It answered from its persona alone. It now reads it on every reply.
+- **Help Mode could stop until the bot restarted.** A Help Mode reply while the documentation was re-read, after an update or a `/mod` → Docs edit, could fail or switch it off.
+- **Ask MimicGuide's answers now carry the content policy and hard limits**, as every character's reply does.
+- **Edit in `/mod` → Docs did nothing on documents over 4,000 characters.** They now open across several fields.
 - **`!image` to a Child Bot could get nothing but "typing…".** In a channel with no running session, this happened once the bot had answered an ordinary message there. A character with Image Generation off did the same and left its placeholder behind.
 - **A Child Bot kept showing "typing…" after a regeneration.** It could go on for five minutes.
 - **Realistic Typing lost a reply's paragraphs.** Sentence joined sentences with spaces and Line put each on its own line. Typing now shows the reply's own line breaks, and the channel matches the session's history.
 - **A message sent just before `/cancel` was lost.** A session only keeps a message once a round reads it, so one sent while a round was waiting for the channel to go quiet, or queued behind a round, vanished when an admin cancelled. The next reply never saw it and `/purge` had nothing to delete. These messages now stay in the history, unanswered, and `/cancel` says so.
 - **In threads, the timer under "Thinking" stayed at 0:00.** The bot couldn't edit or delete a character's message there once it was posted, so regenerating, editing, deleting and typing mode failed in threads too.
 - **`/settings`, About Me and Profile Hub Stats showed "Image not found".** They now show the bot's avatar.
+- **A reply could end in "()"** when a model wrote its Neuro Engine levels in brackets.

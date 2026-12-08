@@ -21,7 +21,7 @@ from discord import ui
 
 from ..managers.subscriptions import row_summary
 from ..managers.ticket_store import OPERATOR, USER
-from ..utils.constants import (LIMIT_OPEN_TICKETS, LIMIT_TICKET_MESSAGES, TICKET_CATEGORIES,
+from ..utils.constants import (GUIDE_PROFILE, LIMIT_OPEN_TICKETS, LIMIT_TICKET_MESSAGES, TICKET_CATEGORIES,
                                TICKET_MESSAGE_MAX_CHARS, TICKET_OPEN_COOLDOWN_SECONDS,
                                TICKET_RETENTION_DAYS, defaultConfig)
 from .base_components import (DropdownContentView, PanelView, add_button, add_select,
@@ -34,10 +34,6 @@ INBOX_PAGE = 25
 #: under it: past that, `fit_texts` cuts the end, which is the newest message.
 CONVERSATION_ROOM = 3300
 UNREAD = "🔔"
-
-
-#: The bot owner's system profile that answers from the docs.
-GUIDE_PROFILE = "mimicguide"
 
 
 def is_operator(user_id: int) -> bool:

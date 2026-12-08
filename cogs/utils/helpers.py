@@ -17,7 +17,7 @@ from typing import List, Dict, Tuple, Any, Optional, Union
 from urllib.parse import urlsplit
 import orjson as json
 from .constants import (
-    defaultConfig, ATTACHMENT_TAG, ATTACHMENT_TAG_DEFAULT, ATTACHMENT_TAG_KINDS,
+    defaultConfig, GUIDE_PROFILE, ATTACHMENT_TAG, ATTACHMENT_TAG_DEFAULT, ATTACHMENT_TAG_KINDS,
     DOCUMENT_MIME_TYPES, TEXT_ATTACHMENT_EXTENSIONS,
     DISCORD_MAX_MESSAGE_LENGTH, API_ERROR_MAPPINGS, ERR_REASON_OPENROUTER_CREDITS,
     VOICE_SAMPLE_SLOTS, VOICE_SAMPLE_TYPES,
@@ -192,6 +192,59 @@ def _fast_repetition_scan(recent_turns: List[str], min_gram: int = 4, max_gram: 
                     return True, f"Severe repetition overlap on phrase: '{sample}'"
 
     return False, None
+
+
+#: A reply stuck in a loop (`collapse_start`): its end is one unit of at most
+#: COLLAPSE_MAX_PERIOD characters, back to back over COLLAPSE_MIN_CHARS characters and
+#: COLLAPSE_MIN_COPIES times at least. Well clear of a scream or a chanted line written on
+#: purpose: a loop caught later costs only the tokens it ran on.
+COLLAPSE_MAX_PERIOD = 500
+COLLAPSE_MIN_CHARS = 500
+COLLAPSE_MIN_COPIES = 3
+#: How much of a streaming reply's end `collapse_start` needs to see.
+COLLAPSE_WINDOW = COLLAPSE_MAX_PERIOD * COLLAPSE_MIN_COPIES
+_COLLAPSE_PROBE = 16
+
+
+def collapse_start(text: str) -> Optional[int]:
+    """Where to cut a reply whose end is stuck in a loop, or None when it is not.
+
+    The cut keeps what came before the loop and its unit once; 0 when the loop is all
+    there is. The unit is read from a line's start where it has one, else a word's: the
+    loop's earliest start can take in the end of the text before it ("scoffs.\\n\\n" before
+    a paragraph ending the same way), and a copy read from there loses its own last
+    characters, a closing `*` among them.
+
+    A unit's possible lengths are where the reply's last characters occurred before,
+    nearest first, so prose, whose ending rarely recurs, costs one `rfind`: cheap enough
+    for every streamed piece (`_generate_with_heartbeat`).
+    """
+    n = len(text)
+    if n < COLLAPSE_MIN_CHARS:
+        return None
+    probe, hi = text[-_COLLAPSE_PROBE:], n - 1
+    lo = max(0, n - _COLLAPSE_PROBE - COLLAPSE_MAX_PERIOD)
+    while (at := text.rfind(probe, lo, hi)) != -1:
+        p = n - _COLLAPSE_PROBE - at
+        span = max(COLLAPSE_MIN_CHARS, COLLAPSE_MIN_COPIES * p)
+        if span > n:
+            return None  # every longer unit needs more text still
+        if text[n - span + p:] == text[n - span:n - p]:
+            start = n - span
+            while start >= p and text[start - p:start] == text[start:start + p]:
+                start -= p
+            while start and text[start - 1] == text[start - 1 + p]:
+                start -= 1
+            if not text[:start].strip():
+                return 0
+            phases = range(start, start + p)
+            begins = next((i for i in phases if text[i - 1] == "\n" and not text[i].isspace()),
+                          next((i for i in phases if text[i - 1].isspace() and not text[i].isspace()),
+                               start))
+            return begins + p
+        hi = at + _COLLAPSE_PROBE - 1
+    return None
+
 
 def _truncate_text_by_char(text: str, max_chars: int) -> str:
     if len(text) > max_chars:
@@ -1862,6 +1915,12 @@ def system_settings(cog, category: str, provider: Optional[str] = None) -> Dict[
         stored = stored.get(provider if provider in SYSTEM_MODEL_DEFAULTS_BY_PROVIDER else "gemini") or {}
     value = stored.get(category)
     return value if isinstance(value, dict) else {}
+
+
+def is_guide(owner_id, profile_name: Optional[str]) -> bool:
+    """Whether a profile is MimicGuide: the bot owner's System profile, which always reads the
+    documentation -- it is told to answer from it -- so its Help Mode switch is not read."""
+    return profile_name == GUIDE_PROFILE and str(owner_id) == str(defaultConfig.DISCORD_OWNER_ID)
 
 
 def auto_thinking(cog, config: Optional[Dict[str, Any]], slot: str) -> Dict[str, Any]:

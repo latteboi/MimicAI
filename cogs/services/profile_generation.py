@@ -171,23 +171,23 @@ def build_prompt(template: str, concept: str, previous: Optional[Dict[str, Any]]
     return prompt
 
 
-def generator_models(cog, user_id: int) -> Tuple[str, Tuple[str, ...]]:
-    """(primary, fallbacks) for a draft.
+def own_key_models(cog, user_id: int, keys: Tuple[str, str],
+                   own_defaults: bool = True) -> Optional[Tuple[str, Tuple[str, ...]]]:
+    """(primary, fallbacks) for a call billed to `user_id` alone, or None when no model in the
+    chain is on a provider they hold a key for.
 
-    The generator's System Models on the user's effective provider -- a draft needs a model
+    `keys`' System Models on the user's effective provider -- a call like this needs a model
     before any provider is chosen, so a key counts here as it does not for a profile --
-    their own defaults over them once they have chosen one, rescued onto a provider they
-    hold. Only models on a provider the user holds a key for are kept: a draft is billed
-    to the user alone.
+    their own defaults over them once they have chosen one (`own_defaults`), rescued onto a
+    provider they hold. A MimicAI subscription runs its curated list for `keys[0]` instead.
     """
     if cog.storage_manager.subscription_payer(None, user_id):
-        # A MimicAI subscription runs its curated generator, whatever the user's defaults.
-        primary, *fallbacks = subscription_curated(cog, GENERATOR_KEYS[0])
+        primary, *fallbacks = subscription_curated(cog, keys[0])
         return primary, tuple(fallbacks)
     provider = cog.user_settings.effective_provider(user_id)
     config = dict(zip(("primary_model", "fallback_model"),
-                      (system_model(cog, key, provider) for key in GENERATOR_KEYS)))
-    if cog.user_settings.provider_preference(user_id):
+                      (system_model(cog, key, provider) for key in keys)))
+    if own_defaults and cog.user_settings.provider_preference(user_id):
         apply_defaults(config, cog.user_settings._get_user_defaults(user_id), borrowed=False)
     cog.user_settings._rescue_unusable_models(user_id, config)
 
@@ -195,8 +195,16 @@ def generator_models(cog, user_id: int) -> Tuple[str, Tuple[str, ...]]:
     usable: List[str] = [m for m in dict.fromkeys((primary, *fallbacks))
                          if cog.user_settings._user_holds_provider_key(user_id, model_provider(m))]
     if not usable:
-        raise ProfileGenerationError(NO_KEY_MESSAGE)
+        return None
     return usable[0], tuple(usable[1:])
+
+
+def generator_models(cog, user_id: int) -> Tuple[str, Tuple[str, ...]]:
+    """(primary, fallbacks) for a draft: the generator's chain on the user's own key."""
+    chain = own_key_models(cog, user_id, GENERATOR_KEYS)
+    if chain is None:
+        raise ProfileGenerationError(NO_KEY_MESSAGE)
+    return chain
 
 
 async def generate_draft(cog, user_id: int, concept: str,

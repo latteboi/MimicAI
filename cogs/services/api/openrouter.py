@@ -54,12 +54,14 @@ async def _read_events(response: httpx.Response, on_delta, started: float) -> di
     `on_delta(text)` is called for every chunk that carries something the model made:
     its text, or "" for reasoning or a call. A role-only first chunk is not one, so a
     host that opens the stream and then sits on it still reads as stalled (`latency`).
+    It returning true stops the reply there, as finished (a loop, `collapse_start`).
 
     Read to `[DONE]`: usage comes after the last content chunk, in a chunk of its own.
     A stream that ends without it was cut off, and fails as the dropped call it is.
     """
     text, reasoning, annotations, calls = [], [], [], {}
     body, choice = {}, {}
+    stopped = False
     async for line in response.aiter_lines():
         # `: OPENROUTER PROCESSING` keepalives, blank separators.
         if not line.startswith("data:"):
@@ -96,7 +98,9 @@ async def _read_events(response: httpx.Response, on_delta, started: float) -> di
             text.append(said)
             reasoning.append(thought)
             if said or thought or delta.get("tool_calls"):
-                on_delta(said)
+                stopped = bool(on_delta(said))
+        if stopped:
+            break  # finish_reason reads as STOP when the host never sent one
     else:
         raise Exception(f"OpenRouter Network Error: the stream stopped after "
                         f"{time.monotonic() - started:.0f}s")

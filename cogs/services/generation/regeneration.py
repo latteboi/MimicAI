@@ -279,8 +279,8 @@ class RegenerationMixin:
             # no user in it, and stale on one carried on by 🍿.
             trigger_content = "\n".join(t.get("content", "") for t in round_turns) or (
                 earlier[-1].get("content", "") if earlier else "")
-            help_search = (self.cog.help_service._get_relevant_help_context(trigger_content, channel.guild.id)
-                           if p_settings.get("help_mode_enabled", False) else asyncio.sleep(0))
+            help_search = self.cog.help_service.context_for_turn(
+                trigger_content, channel.guild.id, owner_id, profile_name, p_settings) or asyncio.sleep(0)
             # `earlier` holds and cools exactly what the turn was first written under.
             ltm_recall, training_examples, help_context_text = await asyncio.gather(
                 self.cog.memory_manager._get_relevant_ltm_for_prompt(

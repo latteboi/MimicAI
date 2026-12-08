@@ -20,7 +20,7 @@ from ..utils.helpers import (
     describe_voice_samples, prune_openrouter_endpoints, resolve_openrouter_endpoint,
     resolve_unreadable_media_mode, system_model, auto_tier, resolve_auto_model, auto_thinking,
     _format_api_error, speaks_verbatim, stored_google_voice, _get_user_hash, neuro_levels,
-    subscription_curated, default_profile_avatar_url,
+    subscription_curated, default_profile_avatar_url, is_guide,
 )
 from ..utils import fixed_examples, lorebook
 from ..utils.token_advice import FOOTER as TOKEN_ADVICE_FOOTER, LARGE, profile_advice, standing_text
@@ -1173,6 +1173,8 @@ PROFILE_ACTIONS = (
                        keys=("neuro_engine_enabled", "neuro_state", "neuro_rest"))),
     _Action("help_mode", "tools", "Help Mode (Guide RAG)", "Lets it answer questions about MimicAI in character, using the bot's docs.",
             _open_screen("help_mode"), render=_render_help_mode,
+            # MimicGuide always reads the docs: a switch for it would change nothing.
+            gate=lambda view: not is_guide(view.user_id, view.profile_name),
             screen=_Screen(_Toggle("help_mode_enabled", "Help Mode"),
                            note="-# Each message is matched against MimicAI's documentation, and only "
                                 "close matches are added, to that reply alone. Other messages are "

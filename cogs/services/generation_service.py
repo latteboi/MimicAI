@@ -1722,9 +1722,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                                                                threshold=ltm_auto_threshold(p_settings))
                 training_task = self.cog.memory_manager._get_relevant_training_examples(owner_id, profile_name, dynamic_context_for_turn, channel.guild.id)
                 
-                help_task = None
-                if p_settings.get("help_mode_enabled", False):
-                    help_task = self.cog.help_service._get_relevant_help_context(dynamic_context_for_turn, channel.guild.id)
+                help_task = self.cog.help_service.context_for_turn(
+                    dynamic_context_for_turn, channel.guild.id, owner_id, profile_name, p_settings)
                 
                 tasks_to_gather = [ltm_task, training_task]
                 if help_task: tasks_to_gather.append(help_task)

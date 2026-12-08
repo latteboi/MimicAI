@@ -75,7 +75,7 @@ _STATIC_DASHBOARDS = [
         [
             ("Home (one dropdown, What would you like to do?; above it, how many tickets have something new)", [
                 "Docs: the manual, browsed by category and page",
-                "Ask MimicGuide: a form for one question, answered from the docs, only to you",
+                "Ask MimicGuide: a form for one question, answered from the docs, only to you, on your own API key",
                 "MimicGuide here / Remove MimicGuide: the guide into this channel's session or out; "
                 "administrators, or anyone under Open casting; servers only; where you can't, its line says why",
                 "Tickets: your support tickets; without an account, only Report a message",
@@ -217,13 +217,14 @@ _STATIC_DASHBOARDS = [
                           "(the bot owner's View Generation Trace shows it too); Delete Message "
                           "under the answer removes it, turn and all"]),
             ("Prompts", ["Override the global system prompts, including CONTENT_POLICY, HARD_LIMITS and HELP_MODE_INJECTION",
-                         "System Models: the attachment describer, content classifier and profile "
-                         "generator (per provider preference), embeddings, System profiles and Gemini "
+                         "System Models: the attachment describer, content classifier, profile "
+                         "generator and Ask MimicGuide (per provider preference), embeddings, System profiles and Gemini "
                          "key checks; each tab's Primary and Fallback, with its Thinking and Hosts & Tier",
                          "System Models -> Auto · Free, Budget and Recommended: each tier's "
                          "OpenRouter Primary and Fallback, with Thinking and Hosts & Tier for every "
                          "profile on it"]),
-            ("Docs", ["Edit the documentation shards backing Help Mode; re-embeds on save"]),
+            ("Docs", ["Edit the documentation shards backing Help Mode; re-embeds on save",
+                      "Retrieval: the match thresholds for Help Mode and MimicGuide, and documents per reply"]),
             ("Blacklist", ["Block users and servers (leave, or quarantine), silently; "
                            "blocks may be temporary",
                            "Ban Effects: stop their child bots, unpublish, suspend their sessions"]),

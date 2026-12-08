@@ -631,13 +631,15 @@ THINKING_SLOT_DEFAULTS = {
     'describer':  {'level': 'minimal', 'budget': -1},
     'classifier': {'level': 'medium', 'budget': -1},
     'generator':  {'level': 'low',    'budget': -1},
+    # A lookup in documents it is handed: it has always run without reasoning.
+    'guide':      {'level': 'none',   'budget': -1},
 }
 
 #: The System Models categories that take thinking, each set in `/mod` as a profile sets its
 #: response slot: under that slot's keys, in the category's own settings
 #: (`helpers.system_settings`). Not in THINKING_SLOT_KEYS, which is what a profile holds --
 #: and so what Override Defaults may default.
-SYSTEM_THINKING_SLOTS = ('describer', 'classifier', 'generator')
+SYSTEM_THINKING_SLOTS = ('describer', 'classifier', 'generator', 'guide')
 
 #: A session's AI Director, rolling synopsis and critic, likewise under the response slot's
 #: keys, in `session['proactivity']`, `['compaction']` and `['critic']`: `/session config`'s
@@ -1111,7 +1113,8 @@ KEY_TIER_PROBE_MODEL = 'GOOGLE/gemini-3.1-flash-image'
 
 #: What a system profile -- MimicGuide -- is created with, Primary then Fallback. Its models
 #: then live on that profile, which `/mod` -> System Models edits, as it does every System
-#: profile's.
+#: profile's. They answer in a channel's session, on the server's key; `/help` -> Ask
+#: MimicGuide runs GUIDE_KEYS on the asker's own.
 SYSTEM_PROFILE_MODEL = 'GOOGLE/gemini-3.1-flash-lite'
 SYSTEM_PROFILE_FALLBACK_MODEL = 'GOOGLE/gemini-3.5-flash-lite'
 
@@ -1152,9 +1155,20 @@ _GENERATOR_CHAINS = {
     'openrouter': (CLAUDE_HAIKU_MODEL, OPENROUTER_FREE_ROUTER),
 }
 GENERATOR_KEYS = ('generator_model', 'generator_fallback_model')
+#: `/help` -> Ask MimicGuide's Primary and Fallback, billed to the asker's own key on their own
+#: provider, as the generator is, but never under their Override Defaults: what answers the
+#: manual is the bot owner's to tune. `own_key_models`.
+_GUIDE_CHAINS = {
+    'gemini': (SYSTEM_PROFILE_MODEL, SYSTEM_PROFILE_FALLBACK_MODEL),
+    'openrouter': (OPENROUTER_UTILITY_MODEL, OPENROUTER_FREE_ROUTER),
+}
+GUIDE_KEYS = ('guide_model', 'guide_fallback_model')
+#: The System profile `/help` speaks as, and seats with MimicGuide here.
+GUIDE_PROFILE = 'mimicguide'
 SYSTEM_MODEL_DEFAULTS_BY_PROVIDER = {
     provider: {**dict(zip(DESCRIBER_KEYS, chain)), **dict(zip(CLASSIFIER_KEYS, _CLASSIFIER_CHAINS[provider])),
-               **dict(zip(GENERATOR_KEYS, _GENERATOR_CHAINS[provider]))}
+               **dict(zip(GENERATOR_KEYS, _GENERATOR_CHAINS[provider])),
+               **dict(zip(GUIDE_KEYS, _GUIDE_CHAINS[provider]))}
     for provider, chain in _MEDIA_READER_CHAINS.items()
 }
 
@@ -1282,6 +1296,7 @@ SUBSCRIPTION_MODELS = {
     DESCRIBER_KEYS[0]: (CLAUDE_HAIKU_MODEL,),
     CLASSIFIER_KEYS[0]: _CLASSIFIER_CHAINS['openrouter'],
     GENERATOR_KEYS[0]: SUBSCRIPTION_TEXT_MODELS,
+    GUIDE_KEYS[0]: SUBSCRIPTION_TEXT_MODELS,
 }
 
 #: Greedy, for every pass that transcribes rather than writes -- the describer, the
@@ -3735,6 +3750,9 @@ WARN_IMAGE_GEN_FAILED = "**Image Generation Failed** ({reason})"
 WARN_MEDIA_UNREADABLE = "**Attachment Not Read** (no model here reads {kinds})"
 
 WARN_MEDIA_DESCRIBED = "**Attachment Described** ({model})"
+
+#: A reply stopped where it began to loop, and posted up to there (`collapse_start`).
+WARN_REPLY_CUT_SHORT = "**Reply Cut Short** (the model started repeating itself)"
 ERR_GENERAL_ERROR = "An error has occurred."
 ERR_SAFETY_BLOCK = "**Safety Filter** ({reason})"
 #: OpenRouter's 402 on someone's own key. Its words name the whole output cap as what was
@@ -3768,7 +3786,8 @@ ERR_REASON_EMPTY_STOPPED = "AI produced no text content; stopped: {finish}"
 ERR_REASON_STALLED = "No reply after {seconds}s, so the fallback was started"
 #: A model stopped because the other one had begun typing the reply (Realistic Typing).
 ERR_REASON_OVERTAKEN = "Stopped when the other model started replying"
-ERR_REASON_REPETITIVE_CONTENT = "Model Collapse"
+#: A reply that was nothing but a loop (`collapse_start`).
+ERR_REASON_REPETITIVE_CONTENT = "Stuck repeating itself"
 ERR_REASON_PROVIDER_ERROR = "Provider Error"
 ERR_REASON_TIMEOUT_MAIN = "Timed-out"
 ERR_REASON_TIMEOUT_FALLBACK = "Fallback Timed-out"

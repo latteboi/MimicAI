@@ -1,12 +1,12 @@
 import hashlib
 import os
 import asyncio
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from ..utils.constants import defaultConfig, DOCS_DIR, DEFAULT_HELP_MODE_INJECTION
 from ..utils.content import DEFAULT_HELP_DOCS
 from ..utils.menu_map import build_menu_map
-from ..utils.helpers import system_model
+from ..utils.helpers import is_guide, system_model, system_settings
 from ..managers.memory_manager import encode_embedding_b64, decode_embedding_b64
 from .api_service import get_embedding_vector
 
@@ -19,10 +19,42 @@ _MANIFEST_FILENAME = ".defaults_manifest.json"
 # Stored in the cache so a corpus edit and a format change both force a rebuild.
 _CACHE_FORMAT = "v2-256d"
 
-# Retrieval shape. The threshold is deliberately high: below it, an ordinary
-# roleplay line starts dragging documentation into a turn that never asked for it.
-_RELEVANCE_THRESHOLD = 0.60
-_TOP_DOCUMENTS = 5
+#: Retrieval's shape, which the bot owner sets in `/mod` -> Docs -> Retrieval: stored sparse
+#: under HELP_SETTINGS_KEY in the System Models file, so a value left alone follows the build.
+#: `threshold` is high on purpose: below it, an ordinary roleplay line starts dragging
+#: documentation into a turn that never asked for it. MimicGuide is only ever asked
+#: questions, so it has its own (`guide_threshold`).
+HELP_SETTINGS_KEY = "help_mode"
+HELP_DEFAULTS = {"threshold": 0.60, "guide_threshold": 0.60, "top_docs": 5}
+#: (low, high) each setting may take.
+HELP_LIMITS = {"threshold": (0.0, 1.0), "guide_threshold": (0.0, 1.0), "top_docs": (1, 10)}
+
+
+def help_settings(cog) -> Dict[str, Any]:
+    """Retrieval's settings as they run: the bot owner's, else the shipped."""
+    return {**HELP_DEFAULTS, **system_settings(cog, HELP_SETTINGS_KEY)}
+
+
+def _unit_rows(embs: List[List[float]]):
+    """The corpus as one pre-normalised (N, dims) float32 matrix, or None if it will not stack.
+
+    Rows are stored unit length so a query is a bare dot product, built once per corpus
+    rather than per query. A cache written at another dimensionality lands on None: better
+    to disable help RAG with a warning than to raise inside a turn at query time.
+    """
+    import numpy as np
+
+    try:
+        matrix = np.array(embs, dtype=np.float32)
+        if matrix.ndim != 2 or matrix.shape[0] != len(embs):
+            raise ValueError(f"ragged document embeddings: {matrix.shape}")
+    except Exception as e:
+        print(f"Failed to build documentation matrix ({e}); help RAG disabled until reload.")
+        return None
+    norms = np.linalg.norm(matrix, axis=1)
+    # A zero row stays zero and so scores 0.0.
+    matrix /= np.where(norms == 0.0, 1.0, norms)[:, None]
+    return matrix
 
 
 def _digest(text: str) -> str:
@@ -39,6 +71,9 @@ class HelpService:
 
     def __init__(self, cog):
         self.cog = cog
+        # One rebuild at a time. Two `/mod` saves in a row each start one, and the earlier,
+        # finishing last, would install the corpus as it stood before the second.
+        self._embed_lock = asyncio.Lock()
 
     def _ensure_docs_directory(self) -> bool:
         """Writes the bundled documentation shards to disk, and returns whether the
@@ -142,48 +177,25 @@ class HelpService:
 
         return changed
 
-    def _rebuild_doc_matrix(self):
-        """Collapses `doc_vectors` into one pre-normalised (N, dims) float32 matrix.
+    def _install(self, texts: List[str], embs: List[List[float]]):
+        """Swaps in a whole corpus, texts and matrix together, between two awaits.
 
-        The search path used to rebuild this on *every query*: np.array over a list of
-        lists, plus a norm per row, for a corpus that is static between reloads -- and
-        it did so inline on the event loop, not in a thread.
-
-        Rows are stored unit length so a query is a bare dot product. Once the matrix
-        exists the per-document `emb` and `emb_b64` are dropped: 256 boxed Python floats
-        is roughly 8 KB against 1 KB for the same row of the matrix, and nothing reads
-        either again -- the cache file was written before this runs.
+        Both used to be rebuilt in place: the list emptied at the start of a re-embed and
+        refilled a shard at a time under the old matrix. A Help Mode turn in that window
+        scored one corpus's rows against another's texts (an IndexError, or the wrong
+        shard), and one arriving during a boot-time embed built a matrix that dropped the
+        vectors the final build still needed -- Help Mode off until the next restart.
         """
-        import numpy as np
-
-        self.cog.doc_matrix = None
-        vectors = getattr(self.cog, "doc_vectors", None)
-        if not vectors:
-            return
-
-        try:
-            matrix = np.array([doc["emb"] for doc in vectors], dtype=np.float32)
-            if matrix.ndim != 2 or matrix.shape[0] != len(vectors):
-                raise ValueError(f"ragged document embeddings: {matrix.shape}")
-        except Exception as e:
-            # A cache written at a different dimensionality would land here. Better to
-            # disable help RAG with a warning than to raise inside /help at query time,
-            # which is where this would previously have surfaced.
-            print(f"Failed to build documentation matrix ({e}); help RAG disabled until reload.")
-            self.cog.doc_vectors = []
-            return
-
-        norms = np.linalg.norm(matrix, axis=1)
-        # A zero row stays zero and so scores 0.0, matching the old 1e-10 guard.
-        matrix /= np.where(norms == 0.0, 1.0, norms)[:, None]
+        matrix = _unit_rows(embs) if embs else None
+        self.cog.doc_vectors = [{"text": t} for t in texts] if matrix is not None else []
         self.cog.doc_matrix = matrix
-
-        for doc in vectors:
-            doc.pop("emb", None)
-            doc.pop("emb_b64", None)
 
     async def _load_and_embed_docs(self):
         """Reads all .txt shards, tags them semantically, and builds the vector database."""
+        async with self._embed_lock:
+            await self._embed_docs()
+
+    async def _embed_docs(self):
         cache_path = os.path.join(DOCS_DIR, "embedded_docs_cache.json.gz")
 
         def _sync_walk_docs():
@@ -244,26 +256,26 @@ class HelpService:
 
         cached_data, chunks, fingerprint = await asyncio.to_thread(_sync_ensure_and_load_cache)
         if cached_data is not None:
-            self.cog.doc_vectors = cached_data
-            self._rebuild_doc_matrix()
+            self._install([item["text"] for item in cached_data], [item["emb"] for item in cached_data])
             print(f"Loaded {len(self.cog.doc_vectors)} embedded documentation shards from local cache.")
             return
 
-        self.cog.doc_vectors = []
-
         routes = self.cog.storage_manager._embedding_routes(None, int(defaultConfig.DISCORD_OWNER_ID))
         if not routes:
+            self._install([], [])
             print("Warning: The bot owner has no Google or OpenRouter API key. Skipping documentation vector generation.")
             return
 
-        cache_to_save = []
+        # Built aside, and installed whole below: until then turns read the corpus before.
+        texts, embs, cache_to_save = [], [], []
         for chunk in chunks:
             try:
                 emb = await get_embedding_vector(routes, chunk, task_type="RETRIEVAL_DOCUMENT", output_dimensionality=256, timeout=5.0)
                 if emb is None:
                     continue
                 b64_emb = encode_embedding_b64(emb)
-                self.cog.doc_vectors.append({"text": chunk, "emb": emb, "emb_b64": b64_emb})
+                texts.append(chunk)
+                embs.append(emb)
                 cache_to_save.append({"text": chunk, "emb_b64": b64_emb})
             except Exception as e:
                 print(f"Failed to embed documentation chunk: {e}")
@@ -280,33 +292,39 @@ class HelpService:
         elif cache_to_save:
             print(f"Embedded {len(cache_to_save)}/{len(chunks)} documentation shards; cache not written so the rest are retried next boot.")
 
-        self._rebuild_doc_matrix()
+        self._install(texts, embs)
         print(f"Loaded and embedded {len(self.cog.doc_vectors)} documentation shards.")
 
-    async def _get_relevant_help_context(self, query: str, guild_id: Optional[int], force_always_respond: bool = False) -> Optional[str]:
-        """Performs vector search and returns a strict Protocol Override XML block."""
-        if not hasattr(self.cog, 'doc_vectors') or not self.cog.doc_vectors:
-            if force_always_respond:
-                return self._render_injection("No relevant documentation found.")
-            return None
-            
-        emb = await self.cog.memory_manager._get_embedding(query, guild_id if guild_id else 0, "RETRIEVAL_QUERY")
-        if not emb:
-            if force_always_respond:
-                return self._render_injection("No relevant documentation found.")
-            return None
-            
+    def context_for_turn(self, query: str, guild_id: int, owner_id, profile_name: str,
+                         p_settings: Dict[str, Any]):
+        """A session seat's help block, as an awaitable, or None where the seat reads none:
+        Help Mode on, or MimicGuide, which always does."""
+        guide = is_guide(owner_id, profile_name)
+        if guide or p_settings.get("help_mode_enabled", False):
+            return self._get_relevant_help_context(query, guild_id, guide=guide)
+        return None
+
+    async def _get_relevant_help_context(self, query: str, guild_id: Optional[int], guide: bool = False,
+                                         owner_id: Optional[int] = None) -> Optional[str]:
+        """The Help Mode block for `query`, or None where nothing is close enough.
+
+        `guide` is MimicGuide answering, which is only ever asked questions: it reads at
+        its own threshold, and always gets the block, the dashboard map at least. The
+        query is billed to `guild_id`'s key, else `owner_id`'s own (Ask MimicGuide).
+        """
+        if not getattr(self.cog, "doc_vectors", None):
+            return self._render_injection("No relevant documentation found.") if guide else None
+
+        emb = await self.cog.memory_manager._get_embedding(query, guild_id, "RETRIEVAL_QUERY", owner_id=owner_id)
+        # Read after the await, and together: a rebuild may have swapped the corpus meanwhile.
+        texts, doc_matrix = self.cog.doc_vectors, getattr(self.cog, "doc_matrix", None)
+        if not emb or not texts or doc_matrix is None:
+            return self._render_injection("No relevant documentation found.") if guide else None
+
         import numpy as np
 
-        doc_matrix = getattr(self.cog, "doc_matrix", None)
-        if doc_matrix is None:
-            # doc_vectors exists but the matrix does not, so this instance loaded its
-            # documents before the matrix was introduced (or a rebuild failed). Build
-            # it now rather than falling back to the old per-query path.
-            self._rebuild_doc_matrix()
-            doc_matrix = getattr(self.cog, "doc_matrix", None)
-            if doc_matrix is None:
-                return None
+        settings = help_settings(self.cog)
+        threshold = settings["guide_threshold" if guide else "threshold"]
 
         prompt_vec = np.array(emb, dtype=np.float32)
         prompt_norm = np.linalg.norm(prompt_vec)
@@ -315,23 +333,20 @@ class HelpService:
         # Rows are already unit length, so cosine is a bare dot product.
         similarities = doc_matrix @ prompt_unit
 
-        # Only the top few are ever used, so partition for them rather than building a
-        # dict per document and sorting the whole corpus -- this runs on the turn path
-        # for every Help Mode profile, not just on /help.
-        wanted = min(_TOP_DOCUMENTS, similarities.shape[0])
+        # Only the top few are ever used, so partition for them rather than sorting the
+        # whole corpus -- this runs on the turn path for every Help Mode profile.
+        wanted = min(int(settings["top_docs"]), similarities.shape[0])
         top_idx = np.argpartition(similarities, -wanted)[-wanted:]
         top_idx = top_idx[np.argsort(similarities[top_idx])[::-1]]
 
-        # High relevance threshold ensures we only answer actual technical questions
-        top_chunks = [self.cog.doc_vectors[i]["text"]
-                      for i in top_idx if similarities[i] >= _RELEVANCE_THRESHOLD]
+        top_chunks = [texts[i]["text"] for i in top_idx if similarities[i] >= threshold]
 
         if top_chunks:
             docs = "\n---\n".join(top_chunks)
-        elif force_always_respond:
+        elif guide:
             docs = "No relevant documentation found."
         else:
-            return None # Return None to let standard roleplay characters continue standard chat
+            return None  # Let standard roleplay characters continue standard chat
 
         return self._render_injection(docs)
 

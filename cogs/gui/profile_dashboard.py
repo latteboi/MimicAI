@@ -10,7 +10,7 @@ from ..utils.user_defaults import (
 from ..utils.constants import (
     defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, TTS_VOICE_GENDER, TTS_VOICE_CHARACTER, CONTENT_RATING_LABELS, CHANNEL_ACCESS_LABELS, CONTENT_RATING_REASON_LABELS, CONTENT_RATING_REASON_FALLBACK, CONTENT_RATING_PENDING, CONTENT_RATING_ADULT, CONTENT_RATING_EMOJI, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_VOICE, SPEECH_LANGUAGE_NAMES, IMAGE_GROUNDING_LABELS)
 from ..utils.helpers import (
-    resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash)
+    resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash, is_guide)
 from ..utils.bonds import describe as describe_bond
 
 
@@ -326,7 +326,9 @@ class ProfileDashboard:
             embed.add_field(name="\u200b", value="\u200b", inline=True)
 
         # Tools and Behaviour share a row, half each; Media, full width, closes it.
-        tools, behaviour, images, speech = feature_fields(config, providers["speech_model"])
+        # MimicGuide reads the documentation whatever its stored switch says (`is_guide`).
+        shown = {**config, "help_mode_enabled": True} if is_guide(user_id, profile_name) else config
+        tools, behaviour, images, speech = feature_fields(shown, providers["speech_model"])
         add("tools", "Tools", tools[:1024], True)
         add(None, "Behaviour", behaviour[:1024], True)
         add("tools", "Behaviour", behaviour[:1024], False, card=False)

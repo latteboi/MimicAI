@@ -15,7 +15,7 @@ from .utils.constants import (
     TOPGG_VOTE_API,
 )
 from .services.profile_generation import (ProfileGenerationError, clean_display_name, compose_concept,
-                                           draft_from_card, generate_draft)
+                                           draft_from_card, generate_draft, own_key_models)
 from .utils.character_card import (CardError, card_portrait, prompt_text, profile_name_for, read_card,
                                    read_examples, read_lorebook)
 from .utils.memory_tuning import low_memory
@@ -96,8 +96,8 @@ import time
 import math
 import platform
 from collections import OrderedDict
-from .utils.constants import SAFETY_SETTINGS
-from .utils.helpers import (_scrub_response_text, resolve_thinking_params,
+from .utils.constants import DEFAULT_CONTENT_POLICY, DEFAULT_HARD_LIMITS, GUIDE_KEYS, SAFETY_SETTINGS
+from .utils.helpers import (_format_api_error, _scrub_response_text, resolve_thinking_params, system_settings,
                             suppress_link_previews, voice_sample_mime_type, check_portrait_upload)
 
 #: A Discord message link: (server or @me, channel, message). `_ticket_trace`.
@@ -2757,11 +2757,31 @@ class MimicCog(EventListeners, commands.Cog):
         await interaction.response.send_message(**view.render(), ephemeral=True)
 
     async def _ask_guide(self, interaction: discord.Interaction, ask: str):
-        """`/help` → Ask MimicGuide: one question answered from the docs, to the asker alone."""
-        # Two a minute, what `/help ask:` had as a command: it is a model call.
-        cooldown = self.ask_cooldowns.get(interaction.user.id)
+        """`/help` → Ask MimicGuide: one question answered from the docs, to the asker alone.
+
+        Billed to the asker's own key, the query's embedding and the answer both, on the
+        models the bot owner set for their provider (`/mod` -> System Models -> Ask
+        MimicGuide). It ran on the server's key with the bot owner's models: a server keyed
+        for the other provider, or for none, answered "(API Failure)", and a DM answered
+        on the bot owner's own key with no documentation at all.
+        """
+        user_id = interaction.user.id
+        if not self.doc_vectors:
+            await interaction.response.send_message(embed=text_embed(
+                "Documentation vectors are not loaded or missing. Ensure the Bot Owner has "
+                "configured an API key."), ephemeral=True)
+            return
+        chain = own_key_models(self, user_id, GUIDE_KEYS, own_defaults=False)
+        if chain is None:
+            await interaction.response.send_message(embed=text_embed(
+                "Ask MimicGuide answers on your own API key, and you have none set up yet. "
+                "Run `/start` to add one."), ephemeral=True)
+            return
+        # Two a minute, what `/help ask:` had as a command: it is a model call. Counted
+        # after the refusals above, which spend nothing.
+        cooldown = self.ask_cooldowns.get(user_id)
         if cooldown is None:
-            cooldown = self.ask_cooldowns[interaction.user.id] = app_commands.Cooldown(2, 60.0)
+            cooldown = self.ask_cooldowns[user_id] = app_commands.Cooldown(2, 60.0)
         retry = cooldown.update_rate_limit()
         if retry:
             await interaction.response.send_message(embed=text_embed(
@@ -2770,22 +2790,14 @@ class MimicCog(EventListeners, commands.Cog):
         await send_status(interaction, "Looking that up in the guide...")
 
         owner_id = int(defaultConfig.DISCORD_OWNER_ID)
-        self.profile_manager._get_or_create_system_profile("mimicguide")
+        self.profile_manager._get_or_create_system_profile(GUIDE_PROFILE)
+        # Never None for the guide: with no shard close enough it still carries the map.
+        protocol_block = await self.help_service._get_relevant_help_context(
+            ask, None, guide=True, owner_id=user_id)
 
-        if not hasattr(self, 'doc_vectors') or not self.doc_vectors:
-            await settle_status(interaction, "Documentation vectors are not loaded or missing. Ensure the Bot Owner has configured an API key.")
-            return
-            
-        guild_id = interaction.guild_id if interaction.guild else 0
-        protocol_block = await self.help_service._get_relevant_help_context(ask, guild_id, force_always_respond=True)
-        
-        if not protocol_block:
-            await settle_status(interaction, "I couldn't find anything in the documentation related to your question.")
-            return
-        
         # --- Fetch mimicguide configuration ---
-        p_config = self.profile_manager._get_profile_config(owner_id, "mimicguide", False) or {}
-        prompts = self.profile_manager._get_profile_prompts(owner_id, "mimicguide") or {}
+        p_config = self.profile_manager._get_profile_config(owner_id, GUIDE_PROFILE, False) or {}
+        prompts = self.profile_manager._get_profile_prompts(owner_id, GUIDE_PROFILE) or {}
         
         # --- Construct Base System Instruction (Bypassing Fluff) ---
         persona_data = prompts.get("persona", {})
@@ -2822,7 +2834,11 @@ class MimicCog(EventListeners, commands.Cog):
             final_instr_parts.append("<instructions>\n" + "\n\n".join(decrypted_parts).strip() + "\n</instructions>")
             
         final_instr_parts.append(protocol_block)
-        
+        # Last, as `_construct_system_instructions` puts them on every reply: on OpenRouter
+        # the only content control the request carries.
+        final_instr_parts.append(self.global_prompts.get("CONTENT_POLICY", "").strip() or DEFAULT_CONTENT_POLICY)
+        final_instr_parts.append(self.global_prompts.get("HARD_LIMITS", "").strip() or DEFAULT_HARD_LIMITS)
+
         sys_prompt = "\n\n".join(final_instr_parts).strip() if final_instr_parts else DEFAULT_SYSTEM_INSTRUCTION
         
         # --- Assemble Payload & Parameters ---
@@ -2843,41 +2859,34 @@ class MimicCog(EventListeners, commands.Cog):
         adv_params = {k: v for k, v in adv_params.items() if v is not None}
         gen_config = {"temperature": temp, "top_p": top_p, "top_k": top_k, "_advanced_params": adv_params}
         
-        t_params_worker = resolve_thinking_params(p_config, "response", cog=self)
-        if not p_config.get("thinking_level"):
-            # MimicGuide answers documentation questions off retrieved shards. This
-            # path has always picked cheap over deliberative, and that is the right
-            # trade for a lookup, so it keeps its own default rather than the slot's.
-            t_params_worker["thinking_level"] = "none"
-        
-        d_safe = SAFETY_SETTINGS
-        
+        # The tab's Thinking and Hosts & Tier, for the asker's side, as the generator reads its own.
+        settings = system_settings(self, "guide", self.user_settings.effective_provider(user_id))
+
         custom_error = p_config.get("error_response", "An error has occurred.")
 
-        # --- Execute Pipeline ---
-        async def _ask(model_name, _is_fallback):
-            # Intentionally passing None for tools to strictly disable grounding/fetching overrides
-            model_instance = self.api_service._instantiate_model(model_name, guild_id, owner_id, sys_prompt, d_safe, t_params_worker, None, p_config, config_owner_id=owner_id)
+        async def _ask(model_name, is_fallback):
+            # No tools: a lookup in the documents it is handed, never a search.
+            model_instance = self.api_service._instantiate_model(
+                model_name, None, user_id, sys_prompt, SAFETY_SETTINGS,
+                resolve_thinking_params(settings, "guide", "fallback" if is_fallback else "primary"),
+                None, settings, config_owner_id=user_id)
             resp = await model_instance.generate_content_async(contents_for_api_call, generation_config=gen_config)
             if not resp or not resp.candidates:
                 raise ValueError("Empty or blocked response")
             return getattr(resp, 'text', "")
 
-        # Primary then Fallback -- the chain every other model call runs, in place of
-        # one of its own.
         try:
             response_text, _used, _was_fallback = await self.api_service.run_with_fallback(
-                *self.api_service.model_chain(p_config, "primary_model", owner_id,
-                                              guild_id=guild_id, user_id=owner_id), _ask,
-                label="Ask MimicGuide")
+                *chain, _ask, label="Ask MimicGuide")
         except Exception as e:
             print(f"Ask MimicGuide failed: {e}")
-            response_text = f"{custom_error}\n\n-# (API Failure)"
+            # The asker's own key, so the reason is theirs to read: a spent quota, a bad key.
+            response_text = f"{custom_error}\n\n-# {_format_api_error(e)}"
 
         response_text = _scrub_response_text(response_text).strip()
         if not response_text:
             response_text = custom_error
-            
+
         await settle_status(interaction, response_text)
 
     async def _toggle_guide(self, interaction: discord.Interaction):
