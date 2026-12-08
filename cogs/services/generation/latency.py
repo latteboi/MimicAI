@@ -6,10 +6,11 @@ minutes of a ticking placeholder and an answer from the fallback at the end of i
 `race_after` seconds the fallback is started beside it instead, and whichever answers
 first is the reply -- see `ReplyMixin._attempt_reply`.
 
-Nothing streams, so time is the only sign of a stall there is. A fixed line would race
-a reasoning model on every turn it thinks for a minute, which it may do every turn; so
-the line is a multiple of what that model has recently taken, measured here from the
-moment its call took a generation slot to the moment its answer landed.
+A fixed line would race a reasoning model on every turn it thinks for a minute, which it
+may do every turn; so the line is a multiple of what that model has recently taken,
+measured from the moment its call took a generation slot. To the moment its answer
+landed, or, on an adapter that streams (OpenRouter), to its first piece: a call that has
+sent one is alive, and is never raced (`_generate_with_heartbeat`).
 
 In memory only, and bounded. A restart starts every model from the default.
 """

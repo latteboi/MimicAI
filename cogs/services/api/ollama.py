@@ -272,6 +272,9 @@ class OllamaModel:
                                 full_content += msg["content"]
                             if "thinking" in msg and msg["thinking"]:
                                 reasoning_content += msg["thinking"]
+                            # Each piece, as OpenRouterModel hands them: "" for a thought.
+                            if stream_state is not None and (msg.get("content") or msg.get("thinking")):
+                                stream_state(msg.get("content") or "")
 
                             if chunk.get("done"):
                                 done_reason = chunk.get("done_reason")

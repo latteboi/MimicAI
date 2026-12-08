@@ -2,19 +2,144 @@ import time
 import uuid
 import asyncio
 import discord
-import traceback
 from typing import Optional, List, Tuple
 
-from ...utils.constants import PLACEHOLDER_EMOJI, PROFILE_MESSAGE_MAX_LENGTH
-from ...utils.helpers import (_split_into_sentences_with_abbreviations, _yield_message_chunks,
-                              apply_typing_cursor, default_profile_avatar_url,
-                              resolve_typing_cursor, typing_cursor_cost, upload_too_large)
+from ...utils.constants import PLACEHOLDER_EMOJI, PROFILE_MESSAGE_MAX_LENGTH, STATUS_THINKING
+from ...utils.helpers import (_yield_message_chunks, default_profile_avatar_url, expand_server_emojis,
+                              tighten_line_spacing, upload_too_large)
+from ._shared import _strip_neuro_update_and_scrub
+from .typing_pacer import Pace, TypingPacer, TypingSource, typing_pace
 
 
 class DeliveryMixin:
-    """Discord message delivery: webhook/appearance resolution, realistic-typing
-    simulation, chunked sending, and turn-warning dispatch (to a channel or a child bot).
+    """Discord message delivery: webhook/appearance resolution, Realistic Typing
+    (`typing_pacer`), chunked sending, and turn-warning dispatch (to a channel or a child bot).
     """
+
+    def _webhook_identity(self, owner_id: int, profile_name: str) -> Tuple[str, str]:
+        """The name and avatar a profile posts under through the channel's webhook. A profile
+        with no appearance still speaks as itself: its own name, and one of Discord's default
+        avatars rather than the bot's face."""
+        _, effective_profile_name = self.cog.profile_manager._resolve_effective_profile(owner_id, profile_name)
+        # The speaker, not its source: a borrow's mood avatar follows the borrow's levels.
+        appearance = self.cog.profile_manager._get_user_appearance(owner_id, profile_name) or {}
+        if appearance.get("custom_display_name") or appearance.get("custom_avatar_url"):
+            return (appearance.get("custom_display_name") or profile_name,
+                    appearance.get("custom_avatar_url") or default_profile_avatar_url(effective_profile_name))
+        return profile_name, default_profile_avatar_url(profile_name)
+
+    def _webhook_transport(self, channel, username: str, avatar_url: str, signer,
+                           embeds: Optional[List[discord.Embed]] = None):
+        """`TypingPacer`'s post, edit and delete through the channel's webhook. `embeds`
+        ride the first message."""
+        run = self.cog.server_manager.run_webhook
+
+        async def post(text: str, files: Optional[list], first: bool):
+            kwargs = {"content": text, "username": username, "avatar_url": avatar_url, "wait": True,
+                      "embeds": embeds if first and embeds else []}
+            if files:
+                kwargs["files"] = files
+            message = await run(channel, "send", signer=signer, **kwargs)
+            if message is None:
+                raise ValueError("The channel's webhook went away mid-reply.")
+            return message
+
+        async def edit(target, text: str, files: Optional[list]):
+            kwargs = {"content": text}
+            if files:
+                kwargs["attachments"] = [*getattr(target, "attachments", ()), *files]
+            return await run(channel, "edit_message", getattr(target, "id", target), signer=signer, **kwargs)
+
+        async def delete(target):
+            await run(channel, "delete_message", getattr(target, "id", target))
+
+        return post, edit, delete
+
+    async def _start_seat_typing(self, channel, participant, state_container, p_config, *,
+                                 owner_id: int, profile_name: str, participant_names, guild,
+                                 lead: str = "", reply_to_id: Optional[int] = None, ping: bool = False,
+                                 files=None, preview: bool = False) -> TypingPacer:
+        """Realistic Typing for a seat's turn, started before its reply is asked for, so the
+        reply shows as it streams (`_attempt_reply`'s `typing_source`). Its task is the
+        container's `typing_task`; the caller hands it the final text (`TypingSource.finish`).
+
+        The turn's placeholder becomes the reply's first message (`take`), and comes back
+        when a round that called a function takes its text back (`give_back`) -- with the
+        status line, until the next round writes. A child bot's reply to a message cannot
+        be an edit: its placeholder comes down and the reply is posted.
+
+        `preview`, the Live Preview with typing off: the reply streams into the
+        placeholder's status writes (`state_container['preview']`, signed as the seat), and
+        is written whole once final (`at_once`).
+        """
+        bot_id = participant.get('bot_id') if participant.get('method') == 'child_bot' else None
+        signer = (owner_id, profile_name)
+        author_config = self.cog.profile_manager.author_config(owner_id, profile_name)
+
+        def scrub(raw: str) -> str:
+            return _strip_neuro_update_and_scrub(raw, participant_names)
+
+        def dress(text: str) -> str:
+            text = tighten_line_spacing(text, author_config)
+            return expand_server_emojis(text, guild) if guild is not None else text
+
+        if bot_id:
+            post, edit, delete = self.cog.child_bot_manager.typing_transport(
+                bot_id, channel.id, signer, reply_to_id=reply_to_id, ping=ping)
+            pace = Pace() if preview else await self.cog.child_bot_manager.child_pace(
+                bot_id, {"pace": typing_pace(p_config, PLACEHOLDER_EMOJI)})
+        else:
+            post, edit, delete = self._webhook_transport(
+                channel, *self._webhook_identity(owner_id, profile_name), signer)
+            pace = Pace() if preview else typing_pace(p_config, PLACEHOLDER_EMOJI)
+        lock = self._placeholder_lock(state_container)
+
+        async def take():
+            async with lock:
+                state_container['typing_owns'] = True
+            await self._await_turn_feedback(state_container)
+            msg_id, state_container['msg_a_id'] = state_container.get('msg_a_id'), None
+            if not msg_id:
+                return None
+            if bot_id:
+                await self.cog.child_bot_manager.drain_edits(bot_id, msg_id)
+            if reply_to_id:
+                await self._safe_delete_placeholder(channel, msg_id, bot_id=bot_id)
+                return None
+            return msg_id
+
+        async def give_back(message):
+            async with lock:
+                state_container['msg_a_id'] = message.id
+                state_container['typing_owns'] = False
+                started = state_container.get('started', time.monotonic())
+                await self._write_placeholder_status(
+                    channel, participant, state_container,
+                    self._status_line(STATUS_THINKING, time.monotonic() - started))
+
+        pacer = TypingPacer(TypingSource(scrub, lead, dress), pace, post, edit, delete,
+                            take=take, give_back=give_back, files=files, at_once=preview)
+        if preview:
+            state_container['preview'] = (pacer.source, signer)
+        # For the speech status under the reply once it is typed (`_edit_placeholder_status`).
+        state_container['pacer'] = pacer
+        state_container['typing_task'] = asyncio.create_task(pacer.run())
+        return pacer
+
+    @staticmethod
+    async def _typed_messages(pacer: TypingPacer, state_container) -> Optional[List[discord.Message]]:
+        """The typed reply's messages once all of it is shown (`TypingSource.finish` first),
+        or None when typing failed before anything posted, for the caller's own send."""
+        task = state_container.get('typing_task')
+        if task is None:
+            return pacer.messages or None
+        try:
+            return await task
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            print(f"Realistic typing failed: {e}")
+            return pacer.messages or None
 
     async def _send_channel_message(self,
                                    channel: discord.abc.Messageable,
@@ -101,9 +226,7 @@ class DeliveryMixin:
         # simulation, which is what a system notice should be.
         use_webhook = False
         is_realistic_typing = False
-        typing_cps = 30.0
-        typing_max_delay = 2.5
-        cursor_mode, cursor_emoji = "off", ""
+        profile_data_to_use = {}
         custom_display_name_to_use = None
         custom_avatar_url_to_use = None
 
@@ -117,37 +240,9 @@ class DeliveryMixin:
                 content = custom_emoji
 
             is_realistic_typing = profile_data_to_use.get("realistic_typing_enabled", False)
-            typing_cps = profile_data_to_use.get("typing_cps", 30.0)
-            typing_max_delay = profile_data_to_use.get("typing_max_delay", 2.5)
-            cursor_mode, cursor_emoji = resolve_typing_cursor(profile_data_to_use, PLACEHOLDER_EMOJI)
-
-            effective_owner_id, effective_profile_name = self.cog.profile_manager._resolve_effective_profile(profile_owner_id_for_appearance, profile_name_for_appearance)
-
-            owner_id_str = str(effective_owner_id)
-            # The speaker, not its source: a borrow's mood avatar follows the borrow's levels.
-            appearance_data = self.cog.profile_manager._get_user_appearance(
+            use_webhook = True
+            custom_display_name_to_use, custom_avatar_url_to_use = self._webhook_identity(
                 profile_owner_id_for_appearance, profile_name_for_appearance)
-
-            # Seeded before the branch below reads it. The `or custom_display_name_to_use`
-            # fallback on the custom_display_name line is only reached when the profile has
-            # a custom avatar but no custom display name, and the name was unbound there —
-            # an UnboundLocalError on that one combination. The profile name is the same
-            # fallback the elif branch uses.
-            custom_display_name_to_use = profile_name_for_appearance
-
-            if appearance_data and (appearance_data.get("custom_display_name") or appearance_data.get("custom_avatar_url")):
-                use_webhook = True
-                custom_display_name_to_use = appearance_data.get("custom_display_name") or custom_display_name_to_use
-
-                custom_avatar_url_to_use = (appearance_data.get("custom_avatar_url")
-                                            or default_profile_avatar_url(effective_profile_name))
-
-            elif profile_name_for_appearance:
-                # No appearance at all still speaks as itself: its own name, and one of
-                # Discord's default avatars rather than the bot's face.
-                use_webhook = True
-                custom_display_name_to_use = profile_name_for_appearance
-                custom_avatar_url_to_use = default_profile_avatar_url(profile_name_for_appearance)
 
         # [FIX] Never execute realistic typing on placeholder dispatches or when bypassed
         if is_placeholder or bypass_typing:
@@ -179,135 +274,33 @@ class DeliveryMixin:
             if not content.endswith("\n​"):
                 content += "\n​"
 
+        if reply_to and not is_placeholder and profile_data_to_use.get(
+                "response_mode", "regular") in ("mention", "mention_reply"):
+            content = f"{reply_to.author.mention} {content}"
+
         if is_realistic_typing and isinstance(channel, (discord.TextChannel, discord.Thread)):
-            webhook = self.cog.server_manager.run_webhook
+            post, edit, delete = self._webhook_transport(
+                channel, custom_display_name_to_use, custom_avatar_url_to_use, signer, embeds=embeds)
+            pacer = TypingPacer(TypingSource.whole(content), typing_pace(profile_data_to_use, PLACEHOLDER_EMOJI),
+                                post, edit, delete, files=(lambda: [file]) if file else None)
             try:
-                if not await self.cog.server_manager._get_or_create_webhook(channel):
-                    raise ValueError("Could not get webhook for realistic typing.")
-
-                typing_mode = "sentence"
-                if profile_owner_id_for_appearance is not None and profile_name_for_appearance:
-                    index = self.cog.profile_manager._get_user_index(profile_owner_id_for_appearance)
-                    is_borrowed = profile_name_for_appearance in index.get("borrowed", [])
-                    p_config = self.cog.profile_manager._get_profile_config(profile_owner_id_for_appearance, profile_name_for_appearance, is_borrowed) or {}
-                    typing_mode = p_config.get("typing_mode", "sentence")
-
-                cursor_room = typing_cursor_cost(cursor_mode, cursor_emoji)
-                last_edit_time = 0
-
-                try:
-                    typing_cps_float = float(typing_cps)
-                    if typing_cps_float <= 0: typing_cps_float = 30.0
-                except Exception: typing_cps_float = 30.0
-
-                try:
-                    typing_max_delay_float = float(typing_max_delay)
-                except Exception: typing_max_delay_float = 2.5
-
-                # The standard send's parts, so no sentence outgrows a message: typing paces
-                # the sentences inside each part. The marker rides every step but a part's
-                # last, and that last edit is what removes it.
-                for part in _yield_message_chunks(content, PROFILE_MESSAGE_MAX_LENGTH - cursor_room):
-                    sentences = [s for s in _split_into_sentences_with_abbreviations(part) if s.strip()]
-                    displayed_text = ""
-                    sent_message = None
-                    for n, chunk in enumerate(sentences):
-                        delay = max(0.5, min(len(chunk) / typing_cps_float, typing_max_delay_float))
-                        await asyncio.sleep(delay)
-
-                        separator = "\n" if typing_mode == "line" and displayed_text else (" " if displayed_text else "")
-                        displayed_text += separator + chunk
-                        wire_text = displayed_text if n == len(sentences) - 1 else apply_typing_cursor(
-                            displayed_text, cursor_mode, cursor_emoji)
-
-                        if sent_message is None:
-                            first = not sent_messages_list
-                            send_kwargs = {
-                                "content": wire_text,
-                                "username": custom_display_name_to_use,
-                                "avatar_url": custom_avatar_url_to_use,
-                                "embeds": embeds if (first and embeds) else [],
-                                "wait": True
-                            }
-                            if first and file: send_kwargs["file"] = file
-
-                            if first and target_message_to_edit:
-                                try: await target_message_to_edit.delete()
-                                except Exception: pass
-
-                            try:
-                                sent_message = await webhook(channel, "send", signer=signer, **send_kwargs)
-                            except RuntimeError as e:
-                                if "Session is closed" in str(e): return sent_messages_list
-                                raise
-                            if sent_message is None:
-                                raise ValueError("The channel's webhook went away mid-reply.")
-                            sent_messages_list.append(sent_message)
-                            if first and store_prompt_for_id:
-                                self.cog.message_id_to_original_prompt[sent_message.id] = store_prompt_for_id
-                            last_edit_time = time.monotonic()
-                        else:
-                            now = time.monotonic()
-                            if now - last_edit_time < 1.5:
-                                await asyncio.sleep(1.5 - (now - last_edit_time))
-
-                            try:
-                                await webhook(channel, "edit_message", sent_message.id,
-                                              content=wire_text, signer=signer)
-                            except RuntimeError as e:
-                                if "Session is closed" in str(e): return sent_messages_list
-                                print(f"Typing edit failed: {e}")
-                            except Exception as e:
-                                print(f"Typing edit failed: {e}")
-                            last_edit_time = time.monotonic()
-
-                return sent_messages_list
+                sent_messages_list = await pacer.run()
             except asyncio.CancelledError:
-                # Flush the remaining un-sent content immediately on cancel
-                try:
-                    send_kwargs = {
-                        "content": content,
-                        "username": custom_display_name_to_use,
-                        "avatar_url": custom_avatar_url_to_use,
-                        "embeds": embeds,
-                        "wait": True
-                    }
-                    if file: send_kwargs["file"] = file
-
-                    if target_message_to_edit:
-                        try: await target_message_to_edit.delete()
-                        except Exception: pass
-
-                    # If we already sent a partial message, edit it to show the full text instead of double sending
-                    if sent_messages_list:
-                        await webhook(channel, "edit_message", sent_messages_list[0].id,
-                                      content=content, signer=signer)
-                    else:
-                        sent_msg = await webhook(channel, "send", signer=signer, **send_kwargs)
-                        if sent_msg:
-                            sent_messages_list.append(sent_msg)
-                except RuntimeError as e:
-                    if "Session is closed" not in str(e):
-                        print(f"Failed to flush realistic typing on cancel: {e}")
-                except Exception as flush_err:
-                    print(f"Failed to flush realistic typing on cancel: {flush_err}")
-                return sent_messages_list
+                # Shown whole on its way out (`TypingPacer.run`), and kept: the caller records it.
+                return pacer.messages
             except Exception as e:
+                if pacer.messages:
+                    print(f"Realistic typing stopped part way: {e}")
+                    return pacer.messages
                 if file and upload_too_large(e):
                     # Straight to _send_channel_message, which drops the file: the standard
                     # send below would only upload it again for the same answer.
                     raise
                 print(f"Realistic typing failed, falling back to standard send. Error: {e}")
-                traceback.print_exc()
-
-        if reply_to and not is_placeholder and profile_owner_id_for_appearance is not None and profile_name_for_appearance:
-            index = self.cog.profile_manager._get_user_index(profile_owner_id_for_appearance)
-            is_borrowed = profile_name_for_appearance in index.get("borrowed", [])
-            target_profile_settings = self.cog.profile_manager._get_profile_config(profile_owner_id_for_appearance, profile_name_for_appearance, is_borrowed) or {}
-
-            rmode = target_profile_settings.get("response_mode", "regular")
-            if rmode in ["mention", "mention_reply"]:
-                content = f"{reply_to.author.mention} {content}"
+            else:
+                if sent_messages_list and store_prompt_for_id:
+                    self.cog.message_id_to_original_prompt[sent_messages_list[0].id] = store_prompt_for_id
+                return sent_messages_list
 
         is_first_chunk = True
 

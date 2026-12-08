@@ -873,9 +873,11 @@ class StyleGuideView(PanelView):
 
 #: Asked before `MemoryManager.forget_person`. It erases by conversation, so it says so.
 FORGET_ME_PROMPT = (
-    "This erases every memory a character wrote from a conversation you spoke in, on every character "
-    "that holds one, whoever owns it. A memory written from the same conversation goes too, even "
-    "where it is about someone else.\n\n"
+    "This erases every long-term memory a character wrote from a conversation you spoke in, on every "
+    "character that holds one, whoever owns it. A memory written from the same conversation goes too, "
+    "even where it is about someone else.\n\n"
+    "Session logs stay as they are. Deleting one of your messages in Discord while the bot is online "
+    "removes it from its log.\n\n"
     "Memories written before v0.8.4 don't record who was in the conversation, so this can't find them. "
     "To stop new memories being written from your messages, use **Ignore My Messages** as well.\n\n"
     "This can't be undone.")
@@ -914,8 +916,8 @@ class PrivacyDashboardView(PanelView):
             (self.toggle_ignored, "Read My Messages Again", "Characters can answer what you post again.")
             if self.ignored else
             (self.toggle_ignored, "Ignore My Messages", "The bot stops reading what you post, in every server."),
-            (self.forget_me, "Erase Memories of Me",
-             "Erase what characters remember from conversations you spoke in."),
+            (self.forget_me, "Erase Long-Term Memories of Me",
+             "Erase the long-term memories characters wrote from conversations you spoke in."),
         ]
         if self.guild is not None and may_set_data_policy(self.user_id):
             choices.append((self.open_data_policy, "Change Data Policy",
@@ -964,14 +966,14 @@ class PrivacyDashboardView(PanelView):
         async def confirm(i: discord.Interaction):
             await i.response.defer()
             memories, profiles = await self.cog.memory_manager.forget_person(self.user_id)
-            text = (f"Erased **{memories}** {'memory' if memories == 1 else 'memories'} from "
+            text = (f"Erased **{memories}** long-term {'memory' if memories == 1 else 'memories'} from "
                     f"**{profiles}** {'character' if profiles == 1 else 'characters'}." if memories else
-                    "No character holds a memory written from your messages.")
+                    "No character holds a long-term memory written from your messages.")
             await i.edit_original_response(view=closed_panel(text))
 
         await interaction.response.send_message(
             view=build_confirm_view("Erase", confirm, interaction).framed(
-                text_embed(FORGET_ME_PROMPT, title="Erase memories of you?")), ephemeral=True)
+                text_embed(FORGET_ME_PROMPT, title="Erase long-term memories of you?")), ephemeral=True)
 
     async def open_data_policy(self, interaction: discord.Interaction):
         if not may_set_data_policy(interaction.user.id):

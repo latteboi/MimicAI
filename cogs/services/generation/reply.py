@@ -18,7 +18,7 @@ import discord
 from ...utils import follow_ups, mem_probe
 from ...utils.constants import (
     ERR_GENERAL_ERROR, ERR_REASON_EMPTY_RESPONSE, ERR_REASON_EMPTY_STOPPED, ERR_REASON_STALLED,
-    ERR_REASON_TIMEOUT_BOTH, ERR_SAFETY_BLOCK, MEDIA_DESCRIBED_NOTE, MEDIA_UNREADABLE_NOTE,
+    ERR_REASON_OVERTAKEN, ERR_REASON_TIMEOUT_BOTH, ERR_SAFETY_BLOCK, MEDIA_DESCRIBED_NOTE, MEDIA_UNREADABLE_NOTE,
     WARN_BOTH_MODELS_FAILED, WARN_FALLBACK_MODEL_FAILED,
     WARN_FALLBACK_USED, WARN_MAIN_MODEL_FAILED, WARN_MEDIA_DESCRIBED, WARN_MEDIA_UNREADABLE,
 )
@@ -34,6 +34,7 @@ from ...utils.helpers import (
 from ._shared import _strip_neuro_update_and_scrub, take_memory_flag
 from . import latency, tool_loop
 from .tool_loop import FunctionContext
+from .typing_pacer import TypingSource
 from ...managers.session_state import Session
 
 #: Sampling keys a profile may set beyond temperature, top_p and top_k. Sent only when set.
@@ -137,7 +138,8 @@ async def _first_answer(runs: List[_Run], failed: List[_Run]) -> Optional[_Run]:
         # voice, and the fallback only stands in for it.
         for task in sorted(done, key=lambda t: pending[t].is_fallback):
             run = pending.pop(task)
-            if task.result():
+            # Cancelled: the other run began typing its reply (`typing_source`).
+            if not task.cancelled() and task.result():
                 return run
             failed.append(run)
     return None
@@ -310,7 +312,8 @@ class ReplyMixin:
                              probe_label: Optional[str] = None,
                              functions: Sequence[Any] = (), private: bool = False,
                              conversation: bool = False,
-                             function_context: Optional[FunctionContext] = None) -> ReplyAttempt:
+                             function_context: Optional[FunctionContext] = None,
+                             typing_source: Optional[TypingSource] = None) -> ReplyAttempt:
         """Generates with the primary, then the fallback if the primary fails.
 
         A primary that has not answered in `latency.race_after` seconds has the fallback
@@ -332,6 +335,10 @@ class ReplyMixin:
         as a conversation in the server the card is open in (`_instantiate_model`), under
         the safety settings of no channel, since the card can be opened in any. It brings
         its own `function_context`, which bills a search to that same key.
+
+        `typing_source` is Realistic Typing's (`_start_seat_typing`): each run streams into
+        it, and the first to write is the reply, the other run stopped. A round that called
+        a function takes its text back, so a reply never shows words from before a lookup.
         """
         server_id = getattr(getattr(channel, 'guild', None), 'id', None)
         guild_id = None if conversation else server_id
@@ -379,11 +386,16 @@ class ReplyMixin:
             # start from the same conversation rather than inheriting the primary's
             # abandoned lookups -- `tool_loop.run` copies it rather than extending it.
             async def send(turn, cfg):
+                if typing_source is not None:
+                    typing_source.restart(run)
                 run.response, _ = await self._generate_with_heartbeat(
                     run.model, turn, cfg, channel,
                     participant, msg_a_id, is_fallback=run.is_fallback,
                     app_name=app_name, app_avatar=app_avatar, existing_state=state_container,
-                    slow_after=slow_after, on_slow=on_slow)
+                    slow_after=slow_after, on_slow=on_slow,
+                    on_piece=(lambda text: typed(run, text)) if typing_source is not None else None)
+                if typing_source is not None and getattr(run.response, 'function_calls', None):
+                    typing_source.restart(run)
                 if not run.response or not run.response.candidates:
                     raise ValueError("Response blocked or empty")
                 return run.response
@@ -417,6 +429,20 @@ class ReplyMixin:
             if answered:
                 attempt.answered_by = run.model
 
+        def typed(run: _Run, text: str) -> None:
+            """A piece of `run`'s reply for Realistic Typing. The run that writes first is
+            the reply: the other one is stopped, or two replies would race on screen."""
+            if typing_source is not None and typing_source.piece(run, text):
+                for other in (primary, fallback):
+                    if other is not None and other is not run and other.task is not None \
+                            and not other.task.done():
+                        # A primary stopped here was racing: it had stalled first.
+                        reason = (ERR_REASON_OVERTAKEN if other.is_fallback or raced_after is None
+                                  else ERR_REASON_STALLED.format(seconds=f"{raced_after:.0f}"))
+                        other.error = RuntimeError(reason)
+                        other.error.formatted_reason = reason
+                        other.task.cancel()
+
         async def generate_once(model, is_fallback: bool, contents: Optional[List] = None):
             """One run, settled either way. What the attachment retry goes through."""
             run = _Run(is_fallback, model)
@@ -438,6 +464,8 @@ class ReplyMixin:
                 raise
             except Exception as e:
                 run.error = e
+                if typing_source is not None:
+                    typing_source.release(run)
                 return False
 
         init_error = None

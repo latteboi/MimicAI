@@ -76,14 +76,18 @@ def default_profile_avatar_url(name: str) -> str:
     return f"https://cdn.discordapp.com/embed/avatars/{index}.png"
 
 
+#: Words whose full stop ends no sentence. Read by Realistic Typing's units too.
+ABBREVIATIONS = frozenset({
+    'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'rev.', 'hon.', 'st.', 'sr.', 'jr.', 'capt.', 'sgt.', 'col.', 'gen.',
+    'etc.', 'vs.', 'i.e.', 'e.g.', 'cf.', 'et al.', 'viz.',
+    'ave.', 'blvd.', 'rd.',
+    'a.m.', 'p.m.', 'in.', 'ft.', 'yd.', 'mi.',
+    'approx.', 'apt.', 'assn.', 'asst.', 'bldg.', 'co.', 'corp.', 'dept.', 'est.', 'inc.', 'ltd.', 'mfg.', 'vol.'
+})
+
+
 def _split_into_sentences_with_abbreviations(text: str) -> List[str]:
-    abbreviations = {
-        'mr.', 'mrs.', 'ms.', 'dr.', 'prof.', 'rev.', 'hon.', 'st.', 'sr.', 'jr.', 'capt.', 'sgt.', 'col.', 'gen.',
-        'etc.', 'vs.', 'i.e.', 'e.g.', 'cf.', 'et al.', 'viz.',
-        'ave.', 'blvd.', 'rd.',
-        'a.m.', 'p.m.', 'in.', 'ft.', 'yd.', 'mi.',
-        'approx.', 'apt.', 'assn.', 'asst.', 'bldg.', 'co.', 'corp.', 'dept.', 'est.', 'inc.', 'ltd.', 'mfg.', 'vol.'
-    }
+    abbreviations = ABBREVIATIONS
 
     potential_sentences = re.split(r'(?<=[.!?])\s+', text.strip())
 
@@ -439,7 +443,12 @@ def strip_history_envelope(text: str) -> str:
 
 
 def _scrub_response_text(text: str, participant_names: Optional[List[str]] = None) -> str:
-    """Hard-coded filter to remove any leaked script formatting or specific XML tags from the AI's response."""
+    """Hard-coded filter to remove any leaked script formatting or specific XML tags from the AI's response.
+
+    A streamed reply is scrubbed a piece at a time, cut after lines ending a sentence
+    (`typing_pacer._SETTLES`): a rule that removes text ending in sentence punctuation, or
+    reads past a line end after it, scrubs the pieces differently from the reply. Add its
+    text to `pieces` in tests/test_typing_pacer.py."""
     if not text or not text.strip():
         return ""
 
@@ -1664,9 +1673,15 @@ def resolve_typing_cursor(config: Optional[Dict[str, Any]], fallback_emoji: str)
     """
     cfg = config or {}
     mode = str(cfg.get("typing_cursor") or DEFAULT_TYPING_CURSOR).lower()
-    if mode not in ("prefix", "below"):
+    if mode not in _CURSOR_MARKS:
         mode = "off"
     return mode, (cfg.get("placeholder_emoji") or fallback_emoji or "")
+
+
+#: Each visible cursor mode, as text around the emoji. `after` sits on the closing line
+#: of a code block when the text ends with one, where it would read as the fence's
+#: language: there it drops to a line of its own.
+_CURSOR_MARKS = {"prefix": "{e} {t}", "after": "{t} {e}", "below": "{t}\n{e}"}
 
 
 def apply_typing_cursor(text: str, mode: str, emoji: str) -> str:
@@ -1675,9 +1690,13 @@ def apply_typing_cursor(text: str, mode: str, emoji: str) -> str:
     Never called for the final chunk: the last edit writes the bare text, which is
     what removes the marker.
     """
-    if not emoji or not text or mode not in ("prefix", "below"):
+    if not emoji or not text or mode not in _CURSOR_MARKS:
         return text
-    return f"{emoji} {text}" if mode == "prefix" else f"{text}\n{emoji}"
+    if mode == "after":
+        text = text.rstrip()
+        if text.endswith("```"):
+            mode = "below"
+    return _CURSOR_MARKS[mode].format(e=emoji, t=text)
 
 
 def typing_cursor_cost(mode: str, emoji: str) -> int:
@@ -1686,7 +1705,7 @@ def typing_cursor_cost(mode: str, emoji: str) -> int:
     Without this a chunk sized exactly to the limit would produce a decorated body
     Discord rejects, and the edit that carries the marker would be the one that fails.
     """
-    if not emoji or mode not in ("prefix", "below"):
+    if not emoji or mode not in _CURSOR_MARKS:
         return 0
     return len(emoji) + 1
 

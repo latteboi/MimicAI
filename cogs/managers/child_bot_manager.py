@@ -5,6 +5,7 @@ import time
 import uuid
 import base64
 import asyncio
+import dataclasses
 import traceback
 from typing import Dict, Any, Optional, Tuple, List
 
@@ -18,9 +19,9 @@ from ..utils.constants import (
     IMAGE_OUTPUT_KEYS, IMAGE_SAMPLING_KEYS, PROFILE_MESSAGE_MAX_LENGTH,
 )
 from ..utils.constants import IMAGE_REF_ATTACHED, IMAGE_REF_REPLIED, SAFETY_SETTINGS
-from ..utils.helpers import (_split_into_sentences_with_abbreviations,
-                             _yield_message_chunks, apply_typing_cursor, attachment_mime, image_command_prompt, image_rag_enabled,
-                             typing_cursor_cost, upload_too_large)
+from ..utils.helpers import (_yield_message_chunks, attachment_mime, image_command_prompt, image_rag_enabled,
+                             upload_too_large)
+from ..services.generation.typing_pacer import Pace, TypingPacer, TypingSource
 from ..utils.attachment_limits import over_attachment_limit
 from ..utils.http_client import get_capped, get_shared_client
 from .storage_manager import IOManager
@@ -688,17 +689,6 @@ class ChildBotManager:
             return []
 
         attachment_data = payload.get("attachment")
-        typing_cps = payload.get("typing_cps", 30.0)
-        typing_max_delay = payload.get("typing_max_delay", 2.5)
-        typing_mode = payload.get("typing_mode", "sentence")
-        # Resolved by the producer, not here: this manager is handed a payload, not a
-        # profile, and the webhook path resolves the same two values off the config.
-        cursor_mode = payload.get("typing_cursor", "off")
-        # The identity is the exception -- the producer cannot know it. The cursor is the
-        # same custom emoji as the placeholder, and a child bot cannot render the
-        # parent's copy of it.
-        cursor_emoji = await self.resolve_emoji_for_child(
-            bot_id, payload.get("typing_cursor_emoji") or "")
         reply_to_id = payload.get("reply_to_id")
         ping = payload.get("ping", False)
 
@@ -759,65 +749,12 @@ class ChildBotManager:
                 return sent_messages
 
             if realistic_typing and content.strip():
-                # See DeliveryMixin: the standard send's parts, sentences paced inside each,
-                # the marker on every step but a part's last.
-                cursor_room = typing_cursor_cost(cursor_mode, cursor_emoji)
-                last_edit_time = 0
-
-                try:
-                    typing_cps_float = float(typing_cps)
-                    if typing_cps_float <= 0:
-                        typing_cps_float = 30.0
-                except Exception:
-                    typing_cps_float = 30.0
-
-                try:
-                    typing_max_delay_float = float(typing_max_delay)
-                except Exception:
-                    typing_max_delay_float = 2.5
-
-                for part in _yield_message_chunks(content, PROFILE_MESSAGE_MAX_LENGTH - cursor_room):
-                    sentences = [c for c in _split_into_sentences_with_abbreviations(part) if c.strip()]
-                    displayed_text = ""
-                    sent_message = None
-                    for n, chunk in enumerate(sentences):
-                        delay = max(0.5, min(len(chunk) / typing_cps_float, typing_max_delay_float))
-                        await asyncio.sleep(delay)
-
-                        separator = "\n" if typing_mode == "line" and displayed_text else (" " if displayed_text else "")
-                        displayed_text += separator + chunk
-                        wire_text = wire(displayed_text if n == len(sentences) - 1 else apply_typing_cursor(
-                            displayed_text, cursor_mode, cursor_emoji))
-
-                        kwargs = {"content": wire_text}
-                        if sent_message is None:
-                            if not sent_messages:
-                                # Before the first post, or the next beat lands after it.
-                                # Not the later ones: a loop up by then is the next turn's.
-                                _cancel_typing(self.typing_tasks, task_key)
-                                if file_to_send:
-                                    kwargs["file"] = file_to_send
-                                if reply_to_id:
-                                    try:
-                                        ref_msg = await channel.fetch_message(reply_to_id)
-                                        sent_message = await ref_msg.reply(mention_author=ping, **kwargs)
-                                    except Exception:
-                                        sent_message = await channel.send(**kwargs)
-                                else:
-                                    sent_message = await channel.send(**kwargs)
-                            else:
-                                sent_message = await channel.send(**kwargs)
-                            sent_messages.append(sent_message)
-                            last_edit_time = asyncio.get_running_loop().time()
-                        else:
-                            now = asyncio.get_running_loop().time()
-                            if now - last_edit_time < 1.5:
-                                await asyncio.sleep(1.5 - (now - last_edit_time))
-                            try:
-                                await sent_message.edit(content=wire_text)
-                            except Exception:
-                                pass
-                            last_edit_time = asyncio.get_running_loop().time()
+                post, edit, delete = self.typing_transport(
+                    bot_id, channel_id, payload.get("signer"), reply_to_id=reply_to_id, ping=ping)
+                files = (lambda: [file_to_send]) if file_to_send else None
+                pacer = TypingPacer(TypingSource.whole(content), await self.child_pace(bot_id, payload),
+                                    post, edit, delete, files=files)
+                sent_messages.extend(await pacer.run())
             else:
                 first_chunk = True
                 # Short of 2000 on purpose, as DeliveryMixin: room for an edit's line.
@@ -869,6 +806,67 @@ class ChildBotManager:
                 self.cog.refused_sends.pop((str(bot_id), channel_id), None)
             if file_to_send:
                 file_to_send.close()
+
+    async def child_pace(self, bot_id: str, payload: Dict[str, Any]) -> Pace:
+        """The producer's pace (`typing_pace`), its cursor emoji made one this bot can show:
+        the producer resolves the profile, only this side knows the bot."""
+        pace = payload.get("pace") or Pace()
+        if not pace.emoji:
+            return pace
+        return dataclasses.replace(pace, emoji=await self.resolve_emoji_for_child(bot_id, pace.emoji))
+
+    def typing_transport(self, bot_id: str, channel_id: int, signer, *,
+                         reply_to_id: Optional[int] = None, ping: bool = False):
+        """`TypingPacer`'s post, edit and delete, as this child bot, signed as `signer`.
+
+        The first message is a Discord reply to `reply_to_id` when there is one, and
+        stops the bot's typing indicator, which only a send would end.
+        """
+        sign = self._signer(bot_id, {"signer": signer} if signer else {})
+        task_key = (str(bot_id), channel_id)
+
+        async def channel():
+            bot = self.clients.get(str(bot_id))
+            if not bot or not bot.is_ready():
+                raise RuntimeError(f"Child bot {bot_id} is not connected.")
+            return bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+
+        async def post(text: str, files: Optional[list], first: bool):
+            ch = await channel()
+            kwargs: Dict[str, Any] = {"content": self.cog.profile_manager.signed(ch, sign, text)}
+            if files:
+                kwargs["files"] = files
+            if first:
+                _cancel_typing(self.typing_tasks, task_key)
+                if reply_to_id:
+                    kwargs["reference"] = discord.MessageReference(
+                        message_id=reply_to_id, channel_id=channel_id, fail_if_not_exists=False)
+                    kwargs["mention_author"] = ping
+            return await ch.send(**kwargs)
+
+        async def edit(target, text: str, files: Optional[list]):
+            ch = await channel()
+            message = target if hasattr(target, "edit") else ch.get_partial_message(target)
+            kwargs: Dict[str, Any] = {"content": self.cog.profile_manager.signed(ch, sign, text)}
+            if files:
+                kwargs["attachments"] = [*getattr(target, "attachments", ()), *files]
+            return await message.edit(**kwargs)
+
+        async def delete(target):
+            ch = await channel()
+            await ch.get_partial_message(getattr(target, "id", target)).delete()
+
+        return post, edit, delete
+
+    async def drain_edits(self, bot_id: str, message_id: int, limit: float = 10.0) -> None:
+        """Drops the queued edit waiting on `message_id` and waits out the one being made:
+        what Realistic Typing does before writing into a placeholder status lines edit."""
+        key = (str(bot_id), message_id)
+        if key in self._pending_edits:
+            self._pending_edits[key] = None
+        deadline = time.monotonic() + limit
+        while key in self._pending_edits and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
 
     async def execute_typing(self, bot_id: str, payload: Dict[str, Any]):
         bot = self.clients.get(str(bot_id))

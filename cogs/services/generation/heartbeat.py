@@ -5,10 +5,12 @@ import discord
 from typing import Optional
 
 from ...utils.constants import (PLACEHOLDER_EMOJI, DELIVERY_HARD_TIMEOUT_SECONDS, STATUS_QUEUED,
-                                STATUS_THINKING, HEARTBEAT_SECONDS)
+                                STATUS_THINKING, HEARTBEAT_SECONDS, PROFILE_MESSAGE_MAX_LENGTH,
+                                STATUS_SPEAKING, TYPING_EDIT_SECONDS)
 from ...utils.loop_probe import note_reply
 from . import latency
 from .gate import generation_gate
+from .typing_pacer import preview
 
 
 class HeartbeatMixin:
@@ -200,14 +202,58 @@ class HeartbeatMixin:
         """
         return f"# {emoji}\n{line or cls._status_line(STATUS_THINKING, 0)}"
 
+    @staticmethod
+    def _placeholder_lock(state_container) -> asyncio.Lock:
+        """Held by every status write to a turn's placeholder and by Realistic Typing taking
+        it over (`typing_owns`), so a status edit already on its way never lands on typed
+        text. A child bot's edits are queued in order (`_queue_edit`), so they are queued
+        under it too."""
+        return state_container.setdefault('edit_lock', asyncio.Lock())
+
     async def _edit_placeholder_status(self, channel, participant, state_container, text):
         """Writes `text` under the emoji of a placeholder that already exists.
 
         Creates nothing: whoever opened the turn owns its placeholder, and a message made
         here would be one no teardown knows about. Covers the four shapes a placeholder
         takes -- a child bot's own message, a Global Chat card (drawn whole by its `draw`),
-        an embed, a webhook message.
+        an embed, a webhook message. Writes nothing while the reply is being typed into it.
+
+        Once the typed reply is all shown, speech is the one step left to say: its line goes
+        under the reply (`TypingPacer.footnote`), and the audio's arrival takes it off.
         """
+        async with self._placeholder_lock(state_container):
+            if not state_container.get('typing_owns'):
+                await self._write_placeholder_status(channel, participant, state_container, text)
+            elif state_container.get('phase_label') == STATUS_SPEAKING:
+                task, pacer = state_container.get('typing_task'), state_container.get('pacer')
+                if pacer is not None and task is not None and task.done():
+                    await pacer.footnote(text)
+
+    @staticmethod
+    def _with_preview(state_container, content: str):
+        """`content` with the Live Preview under it (`_start_seat_typing`), and who signs it:
+        the seat once it holds the character's words, else no one. Marks what it showed,
+        for `_preview_due`."""
+        source, signer = state_container.get('preview') or (None, None)
+        if source is None:
+            return content, None
+        state_container['preview_mark'] = (source.epoch, len(source.raw), time.monotonic())
+        block = preview(source.said(), PROFILE_MESSAGE_MAX_LENGTH - len(content) - 1)
+        return (f"{content}\n{block}", signer) if block else (content, None)
+
+    @staticmethod
+    def _preview_due(state_container) -> bool:
+        """The Live Preview has text it has not shown, and last wrote `TYPING_EDIT_SECONDS`
+        ago: a status write between heartbeats, at typing's rate (a seat does one or the
+        other, never both)."""
+        source = ((state_container or {}).get('preview') or (None,))[0]
+        if source is None:
+            return False
+        epoch, length, at = state_container.get('preview_mark', (None, None, 0.0))
+        return ((source.epoch, len(source.raw)) != (epoch, length)
+                and time.monotonic() - at >= TYPING_EDIT_SECONDS)
+
+    async def _write_placeholder_status(self, channel, participant, state_container, text):
         msg_a_id = state_container.get('msg_a_id')
         custom_emoji = state_container.get('custom_emoji', PLACEHOLDER_EMOJI)
         if participant and participant.get('method') == 'child_bot':
@@ -215,13 +261,10 @@ class HeartbeatMixin:
                 bot_id = participant.get('bot_id')
                 child_emoji = await self.cog.child_bot_manager.resolve_emoji_for_child(
                     bot_id, custom_emoji)
-                await self.cog.manager_queue.put({
-                    "action": "send_to_child", "bot_id": bot_id,
-                    "payload": {
-                        "action": "regenerate_message", "channel_id": channel.id,
-                        "message_id": msg_a_id, "content": self._placeholder(child_emoji, text),
-                        "signer": None
-                    }
+                content, signer = self._with_preview(state_container, self._placeholder(child_emoji, text))
+                self.cog.child_bot_manager._queue_edit(str(bot_id), {
+                    "action": "regenerate_message", "channel_id": channel.id,
+                    "message_id": msg_a_id, "content": content, "signer": signer
                 })
         elif state_container.get('draw'):
             try:
@@ -236,9 +279,9 @@ class HeartbeatMixin:
                     await msg_obj.edit(embed=embed)
             except Exception: pass
         elif msg_a_id:
+            content, signer = self._with_preview(state_container, self._placeholder(custom_emoji, text))
             await self.cog.server_manager.run_webhook(
-                channel, "edit_message", msg_a_id,
-                content=self._placeholder(custom_emoji, text), signer=None)
+                channel, "edit_message", msg_a_id, content=content, signer=signer)
 
     async def _await_with_status(self, awaitable, label, channel, participant, state_container):
         """Awaits `awaitable`, naming the step on the turn's placeholder at the next heartbeat.
@@ -264,7 +307,8 @@ class HeartbeatMixin:
                 elapsed = time.monotonic() - start
 
                 interval = int(elapsed // HEARTBEAT_SECONDS)
-                if interval > last_interval:
+                # A Live Preview taken back by a function call clears now, not at the mark.
+                if interval > last_interval or self._preview_due(state_container):
                     last_interval = interval
                     try:
                         await self._keep_typing(participant, channel.id)
@@ -281,8 +325,11 @@ class HeartbeatMixin:
                 pass
             raise
 
-    async def _generate_with_heartbeat(self, model, contents, gen_config, channel, participant, msg_a_id, is_fallback=False, app_name='Bot', app_avatar=None, existing_state=None, message_type="text", status_label=None, slow_after=None, on_slow=None):
+    async def _generate_with_heartbeat(self, model, contents, gen_config, channel, participant, msg_a_id, is_fallback=False, app_name='Bot', app_avatar=None, existing_state=None, message_type="text", status_label=None, slow_after=None, on_slow=None, on_piece=None):
         """Runs one generation, writing a running timer onto its placeholder every heartbeat.
+
+        `on_piece(text)` is handed each piece a streaming adapter sends (Realistic Typing's
+        `TypingSource`).
 
         `status_label` names what is being made when it is not a reply
         (STATUS_IMAGINING_IMAGE), and holds through a fallback attempt, which is the same
@@ -294,7 +341,8 @@ class HeartbeatMixin:
         span gives up instead, as a timeout, so a jammed gate cannot hold a turn forever.
 
         `on_slow()` is called once, when the call has held its slot for `slow_after`
-        seconds without answering; the call carries on. A primary that is being raced by
+        seconds without answering or, streamed, without sending anything; the call
+        carries on. A primary that is being raced by
         its fallback (`state_container['fallback_racing']`) stops writing the placeholder,
         which is the fallback's to tick from then on.
         """
@@ -314,12 +362,23 @@ class HeartbeatMixin:
 
         # A fallback's turn has already waited once, so it goes to the front.
         ticket = generation_gate().ticket(front=is_fallback)
+        # When a streaming adapter's first piece arrived: the call is alive from then on.
+        first_piece = None
+
+        def piece(text: str) -> None:
+            nonlocal first_piece
+            if first_piece is None:
+                first_piece = time.time()
+            if on_piece is not None:
+                on_piece(text)
 
         async def _gated_call():
             async with ticket:
-                response = await model.generate_content_async(contents, generation_config=gen_config)
+                response = await model.generate_content_async(
+                    contents, generation_config=gen_config, stream_state=piece)
                 if ticket.admitted_at is not None:
-                    latency.record(getattr(model, 'model_name', None), time.time() - ticket.admitted_at)
+                    latency.record(getattr(model, 'model_name', None),
+                                   (first_piece or time.time()) - ticket.admitted_at)
             note_reply()
             return response
 
@@ -340,7 +399,8 @@ class HeartbeatMixin:
                     held = time.time() - (ticket.admitted_at or start_time)
                     timed_out = held >= hard_timeout
                     timeout_reason = f"Generation timed out after {hard_timeout:.0f} seconds"
-                    if on_slow is not None and slow_after is not None and held >= slow_after:
+                    if (on_slow is not None and slow_after is not None and held >= slow_after
+                            and first_piece is None):
                         on_slow, _slow = None, on_slow
                         _slow()
 
@@ -361,10 +421,11 @@ class HeartbeatMixin:
                     await asyncio.wait((gen_task,), timeout=1)
                     continue
 
-                # On every heartbeat of the turn, update or create the placeholder message
+                # On every heartbeat of the turn, update or create the placeholder message,
+                # and between them as a Live Preview's text arrives.
                 shown = time.monotonic() - turn_start
                 current_interval = int(shown // HEARTBEAT_SECONDS)
-                if current_interval > last_interval:
+                if current_interval > last_interval or self._preview_due(state_container):
                     last_interval = current_interval
 
                     if queued:
@@ -379,14 +440,16 @@ class HeartbeatMixin:
                     custom_emoji = state_container.get('custom_emoji', PLACEHOLDER_EMOJI)
 
                     try:
-                        if participant and participant.get('method') == 'child_bot' and not msg_a_id:
+                        if state_container.get('typing_owns'):
+                            pass  # the reply is being typed into the placeholder
+                        elif participant and participant.get('method') == 'child_bot' and not msg_a_id:
                             bot_id = participant.get('bot_id')
                             # Only spawn a placeholder if generation is actively still running
                             if not gen_task.done():
                                 new_msg_id = await self._send_child_bot_placeholder(bot_id, channel.id, custom_emoji, text)
                                 if new_msg_id:
-                                    if gen_task.done():
-                                        # If generation completed while awaiting placeholder creation, delete immediately
+                                    if gen_task.done() or state_container.get('typing_owns'):
+                                        # If generation completed (or the reply began typing) while awaiting placeholder creation, delete immediately
                                         await self._safe_delete_placeholder(channel, new_msg_id, bot_id=bot_id)
                                     else:
                                         state_container['msg_a_id'] = new_msg_id
@@ -450,50 +513,14 @@ class HeartbeatMixin:
                 label = state_container.get('phase_label') or "Sending"
                 sending_text = self._status_line(label, elapsed)
 
+                # The child bot's emoji is resolved per edit: the container is shared with a
+                # round that may still deliver through the parent, and the two are two identities.
+                who = ({'method': 'child_bot', 'bot_id': bot_id}
+                       if participant_method == 'child_bot' and bot_id else None)
+
                 async def do_update(text):
-                    emoji = state_container.get('custom_emoji', PLACEHOLDER_EMOJI)
-
-                    if state_container.get('draw'):
-                        try:
-                            await state_container['draw'](self._placeholder(emoji, text))
-                        except Exception: pass
-                        return
-
-                    if state_container.get('message_type') == 'embed' and state_container.get('placeholder_msg'):
-                        try:
-                            msg_obj = state_container['placeholder_msg']
-                            if msg_obj and msg_obj.embeds:
-                                embed = msg_obj.embeds[0]
-                                embed.description = self._placeholder(emoji, text)
-                                await msg_obj.edit(embed=embed)
-                        except Exception: pass
-                        return
-
-                    target_msg_id = state_container.get('msg_a_id')
-                    if not target_msg_id:
-                        return
-
                     try:
-                        if participant_method == 'child_bot' and bot_id:
-                            # Resolved per edit rather than once into the container: the
-                            # webhook branch below and the child branch here are two
-                            # identities, and the container is shared with a round that
-                            # may still deliver through the parent.
-                            emoji = await self.cog.child_bot_manager.resolve_emoji_for_child(
-                                bot_id, emoji)
-                            await self.cog.manager_queue.put({
-                                "action": "send_to_child", "bot_id": bot_id,
-                                "payload": {
-                                    "action": "regenerate_message", "channel_id": channel.id,
-                                    "message_id": target_msg_id,
-                                    "content": self._placeholder(emoji, text),
-                                    "signer": None,
-                                }
-                            })
-                        else:
-                            await self.cog.server_manager.run_webhook(
-                                channel, "edit_message", target_msg_id,
-                                content=self._placeholder(emoji, text), signer=None)
+                        await self._edit_placeholder_status(channel, who, state_container, text)
                     except Exception:
                         pass
 
@@ -501,8 +528,13 @@ class HeartbeatMixin:
 
                 # On the turn clock's heartbeats, as generation ticks
                 while True:
-                    await asyncio.sleep(
-                        HEARTBEAT_SECONDS - (time.monotonic() - start_time_mono) % HEARTBEAT_SECONDS)
+                    delay = HEARTBEAT_SECONDS - (time.monotonic() - start_time_mono) % HEARTBEAT_SECONDS
+                    typing_task = state_container.get('typing_task')
+                    if typing_task is not None and not typing_task.done():
+                        # Typed out, the step still running (speech) says so at once.
+                        await asyncio.wait((typing_task,), timeout=delay)
+                    else:
+                        await asyncio.sleep(delay)
 
                     elapsed = time.monotonic() - start_time_mono
                     label = state_container.get('phase_label') or "Sending"
@@ -545,7 +577,7 @@ class HeartbeatMixin:
             """
             if state_container.get('msg_a_id') or participant_method != 'child_bot' or not bot_id:
                 return
-            if state_container.get('spawn_task'):
+            if state_container.get('spawn_task') or state_container.get('typing_owns'):
                 return
             task = asyncio.create_task(self._send_child_bot_placeholder(
                 bot_id, channel.id, state_container.get('custom_emoji', PLACEHOLDER_EMOJI), text))
@@ -630,6 +662,12 @@ class HeartbeatMixin:
             bot_id = state_container.get('bot_id')
 
         async def _teardown():
+            # A reply being typed stops where it got to, cursor taken off (`TypingPacer.run`);
+            # the messages it posted are the reply's, not the placeholder's.
+            typing = state_container.pop('typing_task', None)
+            if typing is not None:
+                typing.cancel()
+                await asyncio.gather(typing, return_exceptions=True)
             await self._stop_sending_heartbeat(state_container)
             if channel is None:
                 # The channel is gone (deleted, or the bot was removed). Nothing to

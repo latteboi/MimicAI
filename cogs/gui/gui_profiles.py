@@ -754,6 +754,11 @@ def _render_response_mode(ctx):
     return "Response Mode", f"`{raw.replace('_', ' ').title()}`", True
 
 
+def _typing_mode(config) -> str:
+    """Chunking as the pacer reads it: a stored `line`, retired, is Sentence."""
+    return "word" if config.get("typing_mode") == "word" else "sentence"
+
+
 def _render_typing(ctx):
     config = ctx["config"]
     if not config.get("realistic_typing_enabled", False):
@@ -763,7 +768,7 @@ def _render_typing(ctx):
         cursor = DEFAULT_TYPING_CURSOR
     return "Realistic Typing", (
         f"{_ON}\n"
-        f"Mode: `{config.get('typing_mode', 'sentence')}`\n"
+        f"Mode: `{_typing_mode(config)}`\n"
         f"Rate: `{config.get('typing_cps', 30.0)}` cps\n"
         f"Max Delay: `{config.get('typing_max_delay', 2.5)}`s\n"
         f"Cursor: `{cursor}`"
@@ -1122,17 +1127,18 @@ PROFILE_ACTIONS = (
     _Action("time", "tools", "Timezone", "Set the timezone the character's clock runs on.",
             _method("_handle_timezone", wants_profile=True, wants_borrowed=True),
             bulk=_Bulk(_bulk_sub("BulkTimezoneView"), scope="all", keys=("timezone",))),
-    _Action("typing", "tools", "Realistic Typing", "Types a reply out a sentence at a time instead of posting it at once.",
+    _Action("typing", "tools", "Realistic Typing", "Types a reply out at a set speed instead of posting it at once.",
             _open_screen("typing"), render=_render_typing,
             screen=_Screen(
                 _Toggle("realistic_typing_enabled", "Realistic Typing"),
                 _Choice("typing_mode", "Chunking",
-                        (("Sentence", "sentence", "A sentence at a time, joined with spaces."),
-                         ("Line", "line", "A sentence at a time, each on a new line.")),
-                        read=lambda c: c.get("typing_mode", "sentence"),
+                        (("Sentence", "sentence", "A sentence or a line at a time, as written."),
+                         ("Word", "word", "A few words at a time, as the speed allows.")),
+                        read=_typing_mode,
                         placeholder="Chunking mode..."),
                 _Choice("typing_cursor", "Cursor",
                         (("Below the text", "below", TYPING_CURSOR_NOTES["below"]),
+                         ("After the last word", "after", TYPING_CURSOR_NOTES["after"]),
                          ("In front of the text", "prefix", TYPING_CURSOR_NOTES["prefix"]),
                          ("Off", "off", TYPING_CURSOR_NOTES["off"])),
                         read=lambda c: (str(c.get("typing_cursor") or DEFAULT_TYPING_CURSOR).lower()
@@ -1141,9 +1147,11 @@ PROFILE_ACTIONS = (
                         placeholder="Typing cursor..."),
                 modal="ProfileTypingSettingsModal", modal_label="Edit speed…",
                 when=lambda c: bool(c.get("realistic_typing_enabled")),
-                note="-# Each sentence waits its length ÷ **characters per second**, between "
-                     "0.5 s and the **max delay**. The cursor is this profile's placeholder "
-                     "emoji, removed by the last edit."),
+                note="-# A sentence takes its length ÷ **characters per second**, from 0.5 s "
+                     "up to the **max delay**. The message is edited once a second at most, so at a "
+                     "fast speed a few sentences appear at once. On a model that streams, typing "
+                     "starts while the reply is still being written. The cursor is this profile's "
+                     "placeholder emoji, and the last edit removes it."),
             bulk=_Bulk(_bulk_modal("ProfileTypingSettingsModal"), scope="all",
                        keys=("realistic_typing_enabled", "typing_mode", "typing_cps",
                              "typing_max_delay", "typing_cursor"))),
@@ -1404,12 +1412,30 @@ PROFILE_ACTIONS = (
 PROFILE_ACTIONS_BY_VALUE = {a.value: a for a in PROFILE_ACTIONS}
 
 
-#: The tabs whose fields are paragraphs under bold labels, as the user laid out Params.
-_PARAGRAPH_TABS = {"params", "memory", "training"}
+def _own_line(line: str) -> bool:
+    """A subtext line, or a model chain's (`*Response* → …`): kept on a line of its own. A bold
+    value (`**`NOT PUBLISHED`**`) opens with a `*` too."""
+    return line.startswith("-#") or (line.startswith("*") and not line.startswith("**"))
 
-#: How long such a value may run on its label's line before it starts on the next: past
-#: this it wraps under the label on a phone anyway.
-_LABEL_LINE = 80
+
+#: Words a section's heading already says, dropped on the dashboard alone: the card shows
+#: these fields with no heading over them, so it keeps them. An unlisted label shows as is.
+_SHORT_LABELS = {"Short-Term Memory": "Short-Term", "Long-Term Memories": "Long-Term",
+                 "Generation Parameters": "Generation", "Training Examples": "",
+                 "Count": "Examples", "Relevance Threshold": "Threshold",
+                 "Memory Search": "Search", "Image Gen": "Generation", "Speech TTS": "Speech"}
+
+#: A setting, `Label: value`: a label of plain words. A pill holding ": " is a value alone.
+_SETTING = re.compile(r"[\w()/ -]+: .+")
+
+
+def _glued(line: str) -> str:
+    """A setting, label shortened and every space no-break: a line of several wraps between
+    settings, never inside one -- `Timezone:` was left at a line's end, its value under it."""
+    label, sep, rest = line.partition(": ")
+    if sep:
+        line = f"{_SHORT_LABELS.get(label, label)}{sep}{rest}"
+    return line.replace(" ", "\u00a0")
 
 
 class ProfileManageView(BlockedGuard, ui.LayoutView):
@@ -1481,31 +1507,30 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         return own or default_profile_avatar_url(self.profile_name)
 
     def _section_text(self, tab: str, actions: List['_Action']) -> str:
-        """A tab's heading and its fields; a tab with no field names what is on it instead.
+        """A tab's `###` heading and its fields; a tab with no field names what is on it instead.
 
-        A field's lines run together with ` · `, but a subtext line or a model chain's keeps
-        its own. An unnamed field, or one named as its tab, shows bare. In `_PARAGRAPH_TABS`
-        fields are paragraphs under bold labels, one too long for the label's line under it.
+        A field's settings share one line, ` · ` between them, its subtext and model chains
+        under it. An unnamed field, or one named as its tab, shows bare; a group of settings
+        under its bold name on a line of its own; a field holding a value alone as `Name: value`.
         """
         fields = []
         for name, value in self._sections.get(tab, ()):
-            rows = []
-            for row in value.splitlines():
-                if rows and not row.startswith(("-#", "*")) and not rows[-1].startswith(("-#", "*")):
-                    rows[-1] += f" · {row}"
-                else:
-                    rows.append(row)
-            value = "\n".join(rows)
+            lines = value.splitlines()
+            own = [line for line in lines if _own_line(line)]
+            rest = [_glued(line) for line in lines if not _own_line(line)]
+            rows = ([" · ".join(rest)] if rest else []) + own
+            name = _SHORT_LABELS.get(name, name)
+            if not rows:
+                continue
             if name.lower() in ("", tab):
-                fields.append(value)
-            elif tab in _PARAGRAPH_TABS:
-                own_line = rows[0].startswith("-#") or len(rows[0]) > _LABEL_LINE
-                fields.append(f"**{name}:**{chr(10) if own_line else ' '}{value}")
+                fields.append("\n".join(rows))
+            elif own or any(_SETTING.fullmatch(line) for line in lines):
+                fields.append(f"**{name}**\n" + "\n".join(rows))
             else:
-                fields.append(f"{name}: {value}" if len(rows) == 1 else f"{name}\n{value}")
+                fields.append(f"{name}: {rows[0]}")
         if not fields:
             fields.append("-# " + " · ".join(a.option(self).label for a in actions if a.tab == tab))
-        return f"**{tab.title()}**\n" + ("\n\n" if tab in _PARAGRAPH_TABS else "\n").join(fields)
+        return f"### {tab.title()}\n" + "\n".join(fields)
 
     def _tab_control(self, tab: str, visible: List['_Action']) -> ui.ActionRow:
         """A row holding `tab`'s dropdown while it is open, else its ✏️."""
@@ -2447,15 +2472,19 @@ def ProfileLTMSummarizationModal(cog, profile_name: str, current_instructions: s
         return {"prompts": {"ltm_summarization_instructions": cog.storage_manager._encrypt_data(ins)}}
     return ConfigModal(cog, profile_name, False, "Set LTM Summarization Instructions", fields, parser, callback, target_user_id)
 
+def _span(bounds) -> str:
+    return f"{bounds[0]:g} to {bounds[1]:g}"
+
+
 def ProfileTypingSettingsModal(cog, profile_name: str, current_params: Dict[str, Any], is_borrowed: bool, values_only: bool = False, callback=None, target_user_id: Optional[int] = None):
     fields = [] if values_only else [
         {"label": "Enable Realistic Typing (on/off)", "custom_id": "realistic_typing_enabled", "default": "on" if current_params.get("realistic_typing_enabled") else "off", "required": True},
-        {"label": "Mode (sentence/line)", "custom_id": "typing_mode", "default": current_params.get("typing_mode", "sentence"), "required": False, "placeholder": "Default: sentence"},
-        {"label": "Cursor (below/prefix/off)", "custom_id": "typing_cursor", "default": str(current_params.get("typing_cursor") or DEFAULT_TYPING_CURSOR), "required": False, "placeholder": f"Default: {DEFAULT_TYPING_CURSOR}"},
+        {"label": "Mode (sentence/word)", "custom_id": "typing_mode", "default": _typing_mode(current_params), "required": False, "placeholder": "Default: sentence"},
+        {"label": "Cursor (below/after/prefix/off)", "custom_id": "typing_cursor", "default": str(current_params.get("typing_cursor") or DEFAULT_TYPING_CURSOR), "required": False, "placeholder": f"Default: {DEFAULT_TYPING_CURSOR}"},
     ]
     fields.extend([
-        {"label": "Characters per Second", "custom_id": "typing_cps", "default": str(current_params.get("typing_cps", 30.0)), "required": False, "placeholder": "Default: 30.0"},
-        {"label": "Max Delay per Chunk (Seconds)", "custom_id": "typing_max_delay", "default": str(current_params.get("typing_max_delay", 2.5)), "required": False, "placeholder": "Default: 2.5"},
+        {"label": f"Characters per Second ({_span(LIMIT_TYPING_CPS)})", "custom_id": "typing_cps", "default": str(current_params.get("typing_cps", 30.0)), "required": False, "placeholder": "Default: 30.0"},
+        {"label": f"Max Delay per Sentence ({_span(LIMIT_TYPING_MAX_DELAY)} s)", "custom_id": "typing_max_delay", "default": str(current_params.get("typing_max_delay", 2.5)), "required": False, "placeholder": "Default: 2.5"},
     ])
     def parser(v):
         c = {}
@@ -2463,11 +2492,15 @@ def ProfileTypingSettingsModal(cog, profile_name: str, current_params: Dict[str,
             c["realistic_typing_enabled"] = _pb(v["realistic_typing_enabled"])
         if "typing_mode" in v:
             m = _ps(v["typing_mode"])
-            if m: c["typing_mode"] = "line" if m.lower() == "line" else "sentence"
-        cps = _pf(v["typing_cps"])
-        if cps is not None: c["typing_cps"] = cps
-        md = _pf(v["typing_max_delay"])
-        if md is not None: c["typing_max_delay"] = md
+            if m: c["typing_mode"] = "word" if m.lower() == "word" else "sentence"
+        for key, name, bounds in (("typing_cps", "Characters per second", LIMIT_TYPING_CPS),
+                                  ("typing_max_delay", "Max delay", LIMIT_TYPING_MAX_DELAY)):
+            number = _pf(v[key])
+            if number is None:
+                continue
+            if not bounds[0] <= number <= bounds[1]:
+                raise ValueError(f"{name} must be from {_span(bounds)}.")
+            c[key] = number
         cur = _ps(v.get("typing_cursor"))
         if cur:
             cur = cur.lower()
@@ -4510,6 +4543,9 @@ class SingleProfileThinkingView(ThinkingPickerMixin, PanelView):
         if self.slot == "response":
             on = str(data.get("thinking_summary_visible") or "off").lower() == "on"
             e.add_field(name="Thought Summary", value="**`ON`**" if on else "`OFF`", inline=True)
+            on = data.get("stream_preview") == "on"
+            e.add_field(name="Live Preview", value=("**`ON`**" if on else "`OFF`") + STREAM_PREVIEW_NOTE,
+                        inline=True)
         else:
             e.add_field(name="Thought Summary", value="`Response only`", inline=True)
 
@@ -4526,14 +4562,16 @@ class SingleProfileThinkingView(ThinkingPickerMixin, PanelView):
         self._add_budget_button(3)
 
         if self.slot == "response":
-            on = str(self._current("thinking_summary_visible") or "off").lower() == "on"
-            async def summary_cb(i: discord.Interaction):
-                self._write("thinking_summary_visible", "off" if on else "on")
-                self._build_view()
-                await i.response.edit_message(**self._render())
-            add_button(self, f"Show Summary: {'ON' if on else 'OFF'}", summary_cb,
-                       style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-                       row=3)
+            for key, label in (("thinking_summary_visible", "Show Summary"),
+                               ("stream_preview", "Live Preview")):
+                on = str(self._current(key) or "off").lower() == "on"
+                async def toggle_cb(i: discord.Interaction, key=key, on=on):
+                    self._write(key, "off" if on else "on")
+                    self._build_view()
+                    await i.response.edit_message(**self._render())
+                add_button(self, f"{label}: {'ON' if on else 'OFF'}", toggle_cb,
+                           style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+                           row=3)
 
         if self.parent_model_view is not None:
             async def back_cb(i: discord.Interaction):
@@ -4956,6 +4994,10 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
             e.add_field(name="Show Summary",
                         value=f"`{'Unchanged' if summary is None else summary.upper()}`",
                         inline=True)
+            staged_preview = self.staged.get("stream_preview")
+            e.add_field(name="Live Preview",
+                        value=f"`{'Unchanged' if staged_preview is None else staged_preview.upper()}`"
+                              + STREAM_PREVIEW_NOTE, inline=True)
 
         if self.staged:
             body = "\n".join(f"\u2022 {setting_label(k)}: `{v}`"
@@ -4974,19 +5016,19 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
         self._add_budget_button(3)
 
         if self.slot == "response":
-            state = self.staged.get("thinking_summary_visible")
-            label = ("Show Summary: Unchanged" if state is None
-                     else f"Show Summary: {state.upper()}")
-            style = (discord.ButtonStyle.secondary if state is None
-                     else (discord.ButtonStyle.success if state == "on" else discord.ButtonStyle.danger))
-            async def summary_cb(i: discord.Interaction):
-                # Tri-state, as the fallback indicator is: the setting can be taken back
-                # out of the changeset without abandoning the efforts beside it.
-                self._write("thinking_summary_visible",
-                            "on" if state is None else ("off" if state == "on" else None))
-                self._build_view()
-                await i.response.edit_message(**self._render())
-            add_button(self, label, summary_cb, style=style, row=3)
+            for key, name in (("thinking_summary_visible", "Show Summary"),
+                              ("stream_preview", "Live Preview")):
+                state = self.staged.get(key)
+                label = f"{name}: Unchanged" if state is None else f"{name}: {state.upper()}"
+                style = (discord.ButtonStyle.secondary if state is None
+                         else (discord.ButtonStyle.success if state == "on" else discord.ButtonStyle.danger))
+                async def toggle_cb(i: discord.Interaction, key=key, state=state):
+                    # Tri-state, as the fallback indicator is: the setting can be taken back
+                    # out of the changeset without abandoning the efforts beside it.
+                    self._write(key, "on" if state is None else ("off" if state == "on" else None))
+                    self._build_view()
+                    await i.response.edit_message(**self._render())
+                add_button(self, label, toggle_cb, style=style, row=3)
 
         self._add_back(4)
         add_button(self, "Stage Thinking", self._stage_callback,

@@ -13,6 +13,16 @@ from ..utils.helpers import (
     resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash)
 from ..utils.bonds import describe as describe_bond
 
+
+def choice(value: Any) -> str:
+    """A value picked from a fixed list, as the dashboard shows it: capitals in a bold pill,
+    whether on or off. A typed or counted value (a name, a number, a date) stays a plain pill."""
+    return f"**`{str(value).upper()}`**"
+
+
+ON, OFF = choice("on"), choice("off")
+
+
 def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[str, str, str, str]:
     """The dashboard's Tools and Behaviour fields, and Media's two halves (images, speech):
     one setting to a line. The card shows the halves as one Media field; the dashboard
@@ -23,13 +33,12 @@ def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[
     how it conducts itself, and what it draws and says aloud. A feature that is on gets
     subtext lines of its detail.
     """
-    on, off = "**`ON`**", "`OFF`"
-    flag = lambda value: on if value else off
-    url = {"native": "**`NATIVE`**", "rag": "**`RAG`**"}.get(resolve_url_mode(config), off)
+    flag = lambda value: ON if value else OFF
+    url = {"native": choice("native"), "rag": choice("rag")}.get(resolve_url_mode(config), OFF)
     # Resolved, not read: the stored value can be anything an import wrote, and this has
     # to say what the profile will actually do with an attachment.
-    unreadable = "**`SIMULATED`**" if resolve_unreadable_media_mode(config) == "simulated" else off
-    response = str(config.get("response_mode", "regular")).replace("_", " ").title()
+    unreadable = choice("simulated") if resolve_unreadable_media_mode(config) == "simulated" else OFF
+    response = str(config.get("response_mode", "regular")).replace("_", " ")
 
     image = speech = neuro = ()
     if config.get("image_generation_enabled"):
@@ -64,13 +73,15 @@ def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[
         details = (" \u00b7 ".join(str(p) for p in row if p) for row in rows)
         return "\n".join([f"{name}: {flag(config.get(key))}", *(f"-# {d}" for d in details if d)])
 
-    tools = [f"Grounding: {grounding_mode_display(config)}",
+    # The helper's Off is a plain pill, as the setting's own screen shows it.
+    tools = [f"Grounding: {grounding_mode_display(config).replace('`OFF`', OFF)}",
              f"URL Context: {url}",
              f"Unreadable Media: {unreadable}",
              f"Help Mode: {flag(config.get('help_mode_enabled'))}"]
-    behaviour = [f"Response Mode: `{response}`",
+    behaviour = [f"Response Mode: {choice(response)}",
                  f"Realistic Typing: {flag(config.get('realistic_typing_enabled'))}",
-                 f"Placeholder: {config.get('placeholder_emoji') or 'Default'}",
+                 # An emoji bare: inside a pill a custom one shows as its `<:name:id>` markup.
+                 f"Placeholder: {config.get('placeholder_emoji') or choice('default')}",
                  f"Timezone: `{config.get('timezone', 'UTC')}`",
                  feature("Neuro Engine", "neuro_engine_enabled", neuro),
                  f"Bonds: {flag(config.get('bond_engine_enabled'))}"]
@@ -140,13 +151,15 @@ class ProfileDashboard:
                 embed.add_field(name=name, value=value, inline=inline)
             if sections is not None and tab and (name.strip("\u200b ") or value.strip("\u200b ")):
                 sections.setdefault(tab, []).append((name.strip("\u200b "), value))
-        profile_type = "Personal"
+        # Decided here, ahead of the field: a System PID was once spotted only after it was added.
+        is_system = not is_borrowed and str(pid_a).startswith("X")
+        profile_type = choice("system" if is_system else "personal")
 
         origin = self.cog.profile_manager.borrow_origin(pid_b) if is_borrowed else None
         if is_borrowed:
             owner_user = self.cog.bot.get_user(effective_owner_id)
             via = {"library": " via the Library", "private": " via a private share"}.get(origin, "")
-            profile_type = f"Borrowed{via} (from {owner_user.name if owner_user else 'Unknown User'})"
+            profile_type = f"{choice('borrowed')}{via} (from {owner_user.name if owner_user else 'Unknown User'})"
 
         # Off this config, as `_get_user_profile_for_model` reads them -- which would read
         # the config and the prompts again, on a worker thread, for these alone.
@@ -158,7 +171,7 @@ class ProfileDashboard:
         prim_model = config.get("primary_model", PRIMARY_MODEL_NAME)
         fall_model = config.get("fallback_model", FALLBACK_MODEL_NAME)
 
-        created_display = f"By <t:{int(born)}:D>" if born else "Unknown"
+        created_display = f"on or before <t:{int(born)}:D>" if born else "Unknown"
         try:
             created_display = f"<t:{int(datetime.datetime.fromisoformat(config['created_at']).timestamp())}:D>"
         except (KeyError, TypeError, ValueError):
@@ -166,15 +179,15 @@ class ProfileDashboard:
 
         display_name = appearance_data.get("custom_display_name") or effective_profile_name
 
-        add("home", "Profile Type", value=f"`{profile_type}`", inline=True)
+        add("home", "Profile Type", value=profile_type, inline=True)
         add("home", "Created", value=created_display, inline=True)
         add("persona", "Display Name", value=f"`{display_name}`", inline=True)
         if held is not None:
             add(None, f"How {display_name} feels about you"[:256],
                 value=describe_bond(held.get(_get_user_hash(viewer_id))), inline=False)
 
-        rating_display = ("⏳ `Held for rating`" if awaiting_rating else
-                          f"{CONTENT_RATING_EMOJI[verdict]} `{CONTENT_RATING_LABELS[verdict]}`")
+        rating_display = (f"⏳ {choice('held for rating')}" if awaiting_rating else
+                          f"{CONTENT_RATING_EMOJI[verdict]} {choice(CONTENT_RATING_LABELS[verdict])}")
 
         # Discord packs inline fields three to a row, so these are emitted as two
         # deliberate rows rather than in the order they were computed: identity in
@@ -190,20 +203,19 @@ class ProfileDashboard:
             left_column = [("Profile ID (PID)", f"`{profile_id}`"),
                            ("\u200b", "\u200b")]
 
-            if profile_id.startswith("X"):
+            if is_system:
                 embed.description = f"\u26a0\ufe0f **System Profile.** Global settings managed by Bot Admin.\n\n" + (embed.description or "")
-                profile_type = "System"
 
         add("home", left_column[0][0], left_column[0][1], True)
         add("home", "Content Rating", rating_display, True)
         add("home", "Channel Access",
-            f"`{CHANNEL_ACCESS_LABELS[enforced]}`", inline=True)
+            choice(CHANNEL_ACCESS_LABELS[enforced]), inline=True)
 
         add("home", left_column[1][0], left_column[1][1], True)
-        library_value = "\U0001f310 `Published`" if is_public else "`Not published`"
+        library_value = f"\U0001f310 {choice('published')}" if is_public else choice("not published")
         if origin == "library" and not is_public:
             # Read live, so the borrower learns it without anything being stored or sent.
-            library_value = "`Taken out of the Library`\nYou keep your borrow."
+            library_value = f"{choice('taken out of the library')}\nYou keep your borrow."
         # The owner's reach; on a borrow the count would be the source's.
         if borrowers and not is_borrowed:
             library_value += f"\n{borrowers} borrowing"
@@ -296,16 +308,15 @@ class ProfileDashboard:
             card=False)
 
         t_summary_raw = config.get("thinking_summary_visible", "off").lower()
-        t_summary = "**`ON`**" if t_summary_raw == "on" else "`OFF`"
+        t_summary = ON if t_summary_raw == "on" else OFF
         thinking = resolve_thinking_params(config, "response", cog=self.cog)
-        t_level = thinking["thinking_level"].title()
         t_budget = thinking["thinking_budget"]
-        budget_display = "Dynamic" if t_budget == -1 else f"{t_budget}"
+        budget_display = choice("dynamic") if t_budget == -1 else f"`{t_budget}`"
 
         thinking_val = (
             f"Summary: {t_summary}\n"
-            f"Effort: `{t_level}`\n"
-            f"Budget: `{budget_display}`"
+            f"Effort: {choice(thinking['thinking_level'])}\n"
+            f"Budget: {budget_display}"
         )
         add(None, "Thinking/Reasoning", thinking_val, True)
         add("params", "Reasoning", thinking_val, False, card=False)
@@ -318,7 +329,7 @@ class ProfileDashboard:
         tools, behaviour, images, speech = feature_fields(config, providers["speech_model"])
         add("tools", "Tools", tools[:1024], True)
         add(None, "Behaviour", behaviour[:1024], True)
-        add("tools", "", behaviour[:1024], False, card=False)
+        add("tools", "Behaviour", behaviour[:1024], False, card=False)
         add(None, "Media", f"{images}\n{speech}"[:1024], False)
         add("images", "", images[:1024], False, card=False)
         add("audio", "", speech[:1024], False, card=False)
@@ -330,7 +341,7 @@ class ProfileDashboard:
         )
         add("training", "Training Examples", train_val, True)
 
-        synopsis_status = "**`ON`**" if always_reads_synopsis(config) else "`OFF`"
+        synopsis_status = ON if always_reads_synopsis(config) else OFF
         stm_val = (
             f"Length: `{config.get('stm_length', defaultConfig.CHATBOT_MEMORY_LENGTH)}`\n"
             f"Always Read Synopsis: {synopsis_status}"
@@ -339,14 +350,14 @@ class ProfileDashboard:
 
         ltm_ctx = config.get("ltm_context_size", 3)
         ltm_rel = config.get("ltm_relevance_threshold", 0.75)
-        ltm_status = "**`ON`**" if config.get("ltm_creation_enabled", False) else "`OFF`"
+        ltm_status = ON if config.get("ltm_creation_enabled", False) else OFF
         # Resolved, not read: absent means on, so a profile written before the toggle
         # existed must not render as though its memory had been switched off.
-        auto_recall_status = "**`ON`**" if ltm_auto_recall_enabled(config) else "`OFF`"
+        auto_recall_status = ON if ltm_auto_recall_enabled(config) else OFF
         # Shown beside the threshold because it changes what that number means: with
         # Memory Search on, the automatic pass runs at LTM_AUTO_THRESHOLD_WITH_TOOL
         # instead, and the stored value applies again the moment this goes off.
-        recall_status = "**`ON`**" if config.get("ltm_recall_tool_enabled", False) else "`OFF`"
+        recall_status = ON if config.get("ltm_recall_tool_enabled", False) else OFF
 
         ltm_val = (
             f"Auto-Creation: {ltm_status}\n"

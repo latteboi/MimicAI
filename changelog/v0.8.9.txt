@@ -1,12 +1,23 @@
 v0.8.9 Beta — 2026-12-07 (UTC)
-Messages sent just before a `/cancel` now stay in the session's history.
+Realistic Typing now types a reply while it is written, and messages sent just before a `/cancel` stay in the session's history.
+## **Added**
+- **Live Preview.** With Realistic Typing off, the placeholder shows a reply's last 10 lines in a code block under the timer while it is written, and the finished reply replaces it. Off by default: `/profile manage` → Params → Thinking Parameters.
+- **A cursor after the last word.** Realistic Typing's Cursor has a new choice, After the last word, which sits on the same line as the text.
 ## **Changed**
-- **`/data` is one dropdown.** Pick from **What would you like to do?**: Request Data Export, Ignore My Messages, Erase Memories of Me, Delete My Account, and Change Data Policy for the bot's owner. Each option says what it does, and the screen above shows whether the bot reads your messages.
+- **Realistic Typing types a reply as the model writes it.** It used to wait for the whole reply and its speech, then play it back. Typing now starts with the first sentence, in the placeholder's message. Speech is added to the reply once it's made, with "Speaking" under the reply until then. On a Google model with Native Grounding or Native URL Context, typing and the Live Preview still wait for the whole reply.
+- **Chunking is Sentence or Word.** Sentence shows a sentence or a line at a time, and Word, which is new, a few words at a time as the speed allows. Line is gone, and profiles that used it now use Sentence.
+- **Typing speed has limits.** Characters per second is 10 to 200, and Max Delay per Sentence 1 to 5 seconds. A slow setting could hold a round for minutes, since the cast speaks one at a time. A saved setting outside the limits is read as the nearest one.
+- **Text written before a search is taken down.** When a character searches the web or its long-term memories partway through a reply, what it typed so far is removed and the placeholder comes back until the final reply.
+- **A reply cut short keeps what was typed.** After a `/cancel`, or a model stopping partway, everything that arrived stays on screen and in the session's history.
+- **`/data` is one dropdown.** Pick from **What would you like to do?**: Request Data Export, Ignore My Messages, Erase Long-Term Memories of Me, Delete My Account, and Change Data Policy for the bot's owner. Each option says what it does, and the screen above shows whether the bot reads your messages.
+- **Erase Memories of Me is now Erase Long-Term Memories of Me.** It always erased long-term memories only, and the name now says so. Its confirmation also says that session logs stay as they are.
+- **`/profile manage` is easier to read.** Section names are larger headings, and each group of settings (Generation, Reasoning, Long-Term) has its name on its own line. A setting is never split across two lines. A value picked from a list, such as ON, OFF, NATIVE or REPLY, is now in capitals and bold; typed values like names and numbers stay as written. Names drop words the heading already says, so Memory shows Short-Term and Long-Term. Response Mode, Timezone, Bonds and the other behaviour settings now have their own Behaviour label in Tools. A profile made before creation dates were recorded now shows "on or before" its date.
 - **`/start`'s Home is one dropdown too.** Manage a character, Session, Library, Settings, Using it, Help and Setup are all under **What would you like to do?**, and Home lists only the setup steps left, not all five. Session stays in the list where you can't use it, and says why.
 - **`/help` is one dropdown as well.** Docs, Ask MimicGuide, MimicGuide here and Tickets are under **What would you like to do?**, and the screen above says how many of your tickets have something new.
 - **`/settings` is one dropdown.** Pick About Me, API Keys or Override Defaults from **What would you like to do?**, and the bot's owner also gets Child Bots. Each screen has a Back button to that list.
 - **Every other screen with buttons now uses the layout `/profile hub` has.** Buttons and steps are where they were. Settings that sat side by side are now listed one under another.
 ## **Fixed**
+- **Realistic Typing lost a reply's paragraphs.** Sentence joined sentences with spaces and Line put each on its own line. Typing now shows the reply's own line breaks, and the channel matches the session's history.
 - **A message sent just before `/cancel` was lost.** A session only keeps a message once a round reads it, so one sent while a round was waiting for the channel to go quiet, or queued behind a round, vanished when an admin cancelled. The next reply never saw it and `/purge` had nothing to delete. These messages now stay in the history, unanswered, and `/cancel` says so.
 - **In threads, the timer under "Thinking" stayed at 0:00.** The bot couldn't edit or delete a character's message there once it was posted, so regenerating, editing, deleting and typing mode failed in threads too.
 - **`/settings`, About Me and Profile Hub Stats showed "Image not found".** They now show the bot's avatar.

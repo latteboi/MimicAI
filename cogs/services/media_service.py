@@ -21,11 +21,12 @@ from ..utils.constants import (
 from ..utils.constants import IMAGE_CONTENT_POLICY, IMAGE_REF_ATTACHED, IMAGE_REF_REPLIED, SAFETY_SETTINGS
 from ..managers.ignored_users import IGNORED
 from ..managers.session_history import build_history_for_participant, compaction_enabled, timestamps_shown
-from ..utils.helpers import _add_inline_citations, _format_api_error, _format_citation_subtext, _scrub_response_text, generated_image_attachment, image_command_prefix, image_command_prompt, image_rag_enabled, image_suffix_for_mime, is_gateway_shutdown, resolve_image_output_params, resolve_typing_cursor, speaks_verbatim, tighten_line_spacing
+from ..utils.helpers import _add_inline_citations, _format_api_error, _format_citation_subtext, _scrub_response_text, generated_image_attachment, image_command_prefix, image_command_prompt, image_rag_enabled, image_suffix_for_mime, is_gateway_shutdown, resolve_image_output_params, speaks_verbatim, tighten_line_spacing
 from ..utils.attachment_limits import over_attachment_limit, refuse_oversized_upload, skipped_attachment_note
 from .api.google_rest import GoogleSpeechModel
 from .generation import tool_loop
 from .generation.reply import _merge_sources
+from .generation.typing_pacer import typing_pace
 from ..utils.http_client import get_capped
 from ..utils.memory_tuning import low_memory, maybe_trim_malloc
 
@@ -560,8 +561,7 @@ class MediaService:
 
                         final_response_text = response_text
                         is_realistic_typing = profile_settings.get("realistic_typing_enabled", False)
-                        typing_cursor_mode, typing_cursor_emoji = resolve_typing_cursor(
-                            profile_settings, PLACEHOLDER_EMOJI)
+                        pace = typing_pace(profile_settings, PLACEHOLDER_EMOJI)
 
                     except Exception as e:
                         final_response_text = f"An unexpected error occurred in the finalization stage: {e}"; print(f"Error in finisher stage: {e}"); traceback.print_exc()
@@ -598,11 +598,7 @@ class MediaService:
                         payload = {
                             "action": "send_message", "channel_id": channel.id, "content": delivery_text,
                             "correlation_id": correlation_id, "realistic_typing": is_realistic_typing,
-                            "typing_cps": profile_settings.get("typing_cps", 30.0),
-                            "typing_max_delay": profile_settings.get("typing_max_delay", 2.5),
-                            "typing_mode": profile_settings.get("typing_mode", "sentence"),
-                            "typing_cursor": typing_cursor_mode,
-                            "typing_cursor_emoji": typing_cursor_emoji,
+                            "pace": pace,
                             "reply_to_id": reply_id, "ping": should_ping,
                             "signer": (package['effective_profile_owner_id'], package['effective_profile_name'])
                         }

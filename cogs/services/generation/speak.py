@@ -20,6 +20,7 @@ from ...managers.session_manager import intern_turn
 from ...managers.session_history import build_history_for_participant, compaction_enabled, timestamps_shown
 from ...utils.signatures import unsign
 from . import tool_loop
+from .typing_pacer import typing_pace
 from ...gui.base_components import INTO_V2, text_embed
 from ...managers.session_state import Session
 
@@ -413,9 +414,7 @@ class SpeakAsMixin:
                 "channel_id": channel.id,
                 "content": display_message,
                 "realistic_typing": profile_data_source.get("realistic_typing_enabled", False),
-                "typing_cps": profile_data_source.get("typing_cps", 30.0),
-                "typing_max_delay": profile_data_source.get("typing_max_delay", 2.5),
-                "typing_mode": profile_data_source.get("typing_mode", "sentence"),
+                "pace": typing_pace(profile_data_source, PLACEHOLDER_EMOJI),
                 "signer": (ctx["user_id"], ctx["profile_name"]),
             }
             sent_messages = await self.cog.child_bot_manager.execute_send(ctx["child_bot_id"], payload)

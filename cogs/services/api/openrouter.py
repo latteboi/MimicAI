@@ -9,9 +9,10 @@ import base64
 import hashlib
 import os
 import time
-from typing import List
+from typing import Any, Dict, List
 
 import httpx
+import orjson
 
 from ...utils.constants import (
     DOCUMENT_MIME_TYPES, OPENROUTER_AUDIO_FORMATS, OPENROUTER_CALL_SECONDS,
@@ -45,6 +46,65 @@ def _grounding_metadata(annotations):
     chunks = [{"web": {"uri": c["url"], "title": c.get("title")}}
               for c in cited if isinstance(c, dict) and c.get("url")]
     return {"grounding_chunks": chunks} if chunks else None
+
+
+async def _read_events(response: httpx.Response, on_delta, started: float) -> dict:
+    """A `stream: true` reply, assembled into the body the same call without it returns.
+
+    `on_delta(text)` is called for every chunk that carries something the model made:
+    its text, or "" for reasoning or a call. A role-only first chunk is not one, so a
+    host that opens the stream and then sits on it still reads as stalled (`latency`).
+
+    Read to `[DONE]`: usage comes after the last content chunk, in a chunk of its own.
+    A stream that ends without it was cut off, and fails as the dropped call it is.
+    """
+    text, reasoning, annotations, calls = [], [], [], {}
+    body, choice = {}, {}
+    async for line in response.aiter_lines():
+        # `: OPENROUTER PROCESSING` keepalives, blank separators.
+        if not line.startswith("data:"):
+            continue
+        event = line[5:].strip()
+        if event == "[DONE]":
+            break
+        chunk = orjson.loads(event)
+        # An error after the 200 has nowhere else to go. Phrased as the body's own is.
+        if chunk.get("error"):
+            raise Exception(f"OpenRouter API Error: {chunk['error']}")
+        for key in ("usage", "service_tier", "provider"):
+            if chunk.get(key) is not None:
+                body[key] = chunk[key]
+        for c in (chunk.get("choices") or ())[:1]:
+            for key in ("finish_reason", "native_finish_reason"):
+                if c.get(key):
+                    choice[key] = c[key]
+            delta = c.get("delta") or {}
+            annotations.extend(delta.get("annotations") or ())
+            for part in delta.get("tool_calls") or ():
+                # Fragments: the first names the call, the rest add to its arguments.
+                slot = calls.setdefault(part.get("index", len(calls)),
+                                        {"id": "", "function": {"name": "", "arguments": ""}})
+                slot["id"] = part.get("id") or slot["id"]
+                fn = part.get("function") or {}
+                slot["function"]["name"] = fn.get("name") or slot["function"]["name"]
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    slot["function"]["arguments"] += args
+                elif args:
+                    slot["function"]["arguments"] = args
+            said, thought = delta.get("content") or "", delta.get("reasoning") or ""
+            text.append(said)
+            reasoning.append(thought)
+            if said or thought or delta.get("tool_calls"):
+                on_delta(said)
+    else:
+        raise Exception(f"OpenRouter Network Error: the stream stopped after "
+                        f"{time.monotonic() - started:.0f}s")
+    choice["message"] = {"content": "".join(text), "reasoning": "".join(reasoning),
+                         "tool_calls": [calls[i] for i in sorted(calls)],
+                         "annotations": annotations}
+    body["choices"] = [choice]
+    return body
 
 
 def _mark_cache_breakpoints(messages: List[dict]) -> None:
@@ -316,7 +376,10 @@ class OpenRouterModel:
 
     async def _dispatch(self, contents, messages, blob_files: List[str], staged_files: List[str],
                         generation_config=None, safety_settings=None, stream_state=None):
-        """Builds the request body around `messages` and makes the call."""
+        """Builds the request body around `messages` and makes the call.
+
+        Given `stream_state`, a callable, the reply streams and each piece is handed to
+        it (`_read_events`); the response returned is the same either way."""
         # Unset is not sent, as on Google: the model's own default, and Claude takes neither.
         temp = None
         top_p = None
@@ -399,7 +462,12 @@ class OpenRouterModel:
             provider["data_collection"] = self.data_collection
             payload["provider"] = provider
 
+        # After the splice too: the reply is read as events, so nothing may turn them off.
+        if stream_state is not None:
+            payload["stream"] = True
+
         headers = {"Authorization": f"Bearer {self.api_key}"}
+        url = "https://openrouter.ai/api/v1/chat/completions"
 
         # Named on every network error: a reply dropped within a second is a dead pooled
         # connection, one dropped after minutes a long generation cut off.
@@ -407,22 +475,32 @@ class OpenRouterModel:
         try:
             client = get_openrouter_client()
             segments = None
+            sent: Dict[str, Any]
             if blob_files:
                 # Explicit Content-Length keeps httpx off chunked encoding, so the
                 # request on the wire matches the buffered one this replaces.
                 segments, content_length = _plan_streamed_body(payload, blob_files)
                 payload.clear()
-                request = client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    content=_aiter_streamed_body(segments),
-                    headers={**headers, "Content-Type": "application/json",
-                             "Content-Length": str(content_length)},
-                    timeout=120.0)
+                sent = dict(content=_aiter_streamed_body(segments),
+                            headers={**headers, "Content-Type": "application/json",
+                                     "Content-Length": str(content_length)},
+                            timeout=120.0)
             else:
-                request = client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers, timeout=120.0)
+                sent = dict(json=payload, headers=headers, timeout=120.0)
+
+            async def request():
+                """The response, and the body read off its events when it streamed."""
+                if stream_state is None:
+                    return await client.post(url, **sent), None
+                async with client.stream("POST", url, **sent) as streamed:
+                    if streamed.status_code != 200:
+                        await streamed.aread()
+                        return streamed, None
+                    return streamed, await _read_events(streamed, stream_state, started)
+
             try:
                 # The whole call, not each read: see OPENROUTER_CALL_SECONDS.
-                response = await asyncio.wait_for(request, OPENROUTER_CALL_SECONDS)
+                response, data = await asyncio.wait_for(request(), OPENROUTER_CALL_SECONDS)
             except asyncio.TimeoutError:
                 # A reply that never came, phrased as the dropped one it is treated as.
                 raise Exception(f"OpenRouter Network Error: no reply after "
@@ -454,7 +532,7 @@ class OpenRouterModel:
                 raise err
 
             try:
-                data = response.json()
+                data = data if data is not None else response.json()
             except ValueError:
                 # OpenRouter holds a slow reply open with whitespace. That and nothing else is
                 # a reply that never came: phrased as a dropped one, it is treated as one.

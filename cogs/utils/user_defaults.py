@@ -384,6 +384,7 @@ SETTING_LABELS = {
     "thinking_level": "Reasoning Effort",
     "thinking_budget": "Thinking Budget",
     "thinking_summary_visible": "Thinking Summary",
+    "stream_preview": "Live Preview",
     "fallback_thinking_level": "Response Fallback \u00b7 Reasoning Effort",
     "fallback_thinking_budget": "Response Fallback \u00b7 Thinking Budget",
     "grounding_thinking_level": "Grounding Summariser \u00b7 Reasoning Effort",

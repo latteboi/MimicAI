@@ -659,13 +659,22 @@ THINKING_SLOT_LABELS = (
 )
 
 #: Every thinking key the profile-wide picker writes, flattened. Used by the bulk row
-#: and, through it, by `user_defaults.defaultable_keys()`.
+#: and, through it, by `user_defaults.defaultable_keys()`. `stream_preview` ("on", absent
+#: is off) is the Live Preview: the reply's tail under the placeholder while Realistic
+#: Typing is off (`typing_pacer.preview`).
 THINKING_ALL_KEYS = tuple(
     key
     for roles in THINKING_SLOT_KEYS.values()
     for pair in roles.values()
     for key in pair
-) + ('thinking_summary_visible',)
+) + ('thinking_summary_visible', 'stream_preview')
+
+#: How many of the reply's last lines the Live Preview shows.
+STREAM_PREVIEW_LINES = 10
+#: Under the Live Preview's setting, on both Thinking screens.
+STREAM_PREVIEW_NOTE = ("\n-# Shows the reply's last lines under the timer while it is written. "
+                       "Has no effect while Realistic Typing is on, or on a Google model with "
+                       "Native Grounding or Native URL Context.")
 
 #: How the shared vocabulary lands per provider, named once rather than at three
 #: adapters. Google has no step above HIGH. Ollama's "max" exists on newer builds only
@@ -3046,19 +3055,43 @@ PLACEHOLDER_EMOJI = defaultConfig.PLACEHOLDER_EMOJI
 #:   off    -- no marker; the pre-existing behaviour.
 #:   prefix -- in front of the text. Reads as a speech tag, but the reply shifts right
 #:             and jumps back when the last edit drops it.
+#:   after  -- straight after the last word shown, on the same line: a text cursor.
 #:   below  -- its own line under the text. Nothing on screen moves, hence the default.
 #:
 #: An absent `typing_cursor` reads as "below", so a profile that already had Realistic
 #: Typing on gets the effect without being re-saved. Reached only inside that branch.
-TYPING_CURSOR_MODES = ('off', 'prefix', 'below')
+TYPING_CURSOR_MODES = ('off', 'prefix', 'after', 'below')
 
 DEFAULT_TYPING_CURSOR = 'below'
 
 TYPING_CURSOR_NOTES = {
     'off': 'No marker. The message looks finished between edits.',
     'prefix': "In front of the text. Shifts the reply while it's typing.",
+    'after': 'Right after the last word, like a text cursor.',
     'below': 'On its own line underneath. Nothing on screen moves.',
 }
+
+#: How Realistic Typing steps through a reply (`typing_mode`): whole sentences, or as many
+#: words as the pace allows each edit. A stored `line`, retired, reads as `sentence`.
+TYPING_MODES = ('sentence', 'word')
+
+#: The least time between two typing edits of one reply, with one edit in flight at a time,
+#: and between two Live Preview edits (`HeartbeatMixin._preview_due`): a seat does one or the other.
+#: 60 a minute: under the commonly reported per-webhook figure (5 per 2 s), past the
+#: per-channel one (30 a minute) if edits count against it, which nobody has confirmed: on
+#: trial, and back to 2.0 if dev logs `is rate limited`. Discord publishes only the global
+#: 50 a second; discord.py waits out a drained bucket, which only makes the typing chunkier
+#: for a moment. DOCS/STREAMING_TYPING_PLAN.md.
+TYPING_EDIT_SECONDS = 1.0
+
+#: Realistic Typing's speed, in characters a second, and the longest one sentence may take.
+#: Neither sets how often Discord is called (`TYPING_EDIT_SECONDS` does): the floor keeps
+#: the text moving on every edit, the ceiling is where typing becomes posting, and the
+#: delay cap holds a full message to ~100 s, since seats speak one after another. A max
+#: delay under the edit interval could not be seen, so the interval is its floor. The modal
+#: refuses values outside them; the pacer clamps on read, for values stored before.
+LIMIT_TYPING_CPS = (10.0, 200.0)
+LIMIT_TYPING_MAX_DELAY = (TYPING_EDIT_SECONDS, 5.0)
 
 #: Line Spacing (Misc tab), read by `tighten_line_spacing`: what happens to the gap at
 #: each end of a reply once its blank lines are being removed. `merge` drops it, `keep`
@@ -3730,6 +3763,8 @@ ERR_REASON_EMPTY_RESPONSE = "AI produced no text content"
 ERR_REASON_EMPTY_STOPPED = "AI produced no text content; stopped: {finish}"
 #: A primary still working when its fallback, started beside it, answered first.
 ERR_REASON_STALLED = "No reply after {seconds}s, so the fallback was started"
+#: A model stopped because the other one had begun typing the reply (Realistic Typing).
+ERR_REASON_OVERTAKEN = "Stopped when the other model started replying"
 ERR_REASON_REPETITIVE_CONTENT = "Model Collapse"
 ERR_REASON_PROVIDER_ERROR = "Provider Error"
 ERR_REASON_TIMEOUT_MAIN = "Timed-out"

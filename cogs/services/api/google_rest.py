@@ -161,6 +161,67 @@ class _RetryWithoutBuiltins(Exception):
     """Internal signal, as RetryUncapped: redo this call now `_NO_CIRCULATION` knows."""
 
 
+_TEXT_KEYS = {"text", "thought", "thoughtSignature"}
+
+
+def _add_part(parts: List[dict], part: dict) -> None:
+    """One streamed part onto the reply's parts, as the same call unstreamed returns them:
+    text pieces join the text part before them (thought to thought), and a signature that
+    arrives on its own, with no text, signs that part. A call, or text after a signed part,
+    is a part of its own. A function call's signature rides its own part either way, which
+    is the one Gemini 3 refuses a function round without."""
+    last = parts[-1] if parts else None
+    if (last is not None and "text" in last and "thoughtSignature" not in last
+            and set(last) <= _TEXT_KEYS and set(part) <= _TEXT_KEYS
+            and (bool(last.get("thought")) == bool(part.get("thought")) or not part.get("text"))):
+        last["text"] += part.get("text") or ""
+        if part.get("thoughtSignature"):
+            last["thoughtSignature"] = part["thoughtSignature"]
+    else:
+        parts.append(dict(part))
+
+
+async def _read_events(response: httpx.Response, on_piece, started: float) -> dict:
+    """A `:streamGenerateContent?alt=sse` reply, assembled into the body `:generateContent`
+    returns. `on_piece(text)` is called for every event carrying something the model made:
+    its text, or "" for a thought or a call (`OpenRouterModel`'s contract).
+
+    The candidate's other fields (finishReason, safety ratings) and the usage come late,
+    the last of each standing. A reply with no finishReason was cut off, unless the prompt
+    itself was blocked, which ends with no candidate at all.
+    """
+    parts: List[dict] = []
+    body: Dict[str, Any] = {}
+    candidate: Dict[str, Any] = {}
+    async for line in response.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        chunk = json.loads(line[5:])
+        error = chunk.get("error")
+        if error:
+            raise Exception(f"Google API Error {error.get('code', '')}: {json.dumps(error).decode()}")
+        for key, value in chunk.items():
+            if key != "candidates":
+                body[key] = value
+        for c in (chunk.get("candidates") or ())[:1]:
+            said, made = "", False
+            for part in (c.get("content") or {}).get("parts") or ():
+                _add_part(parts, part)
+                if part.get("text") and not part.get("thought"):
+                    said += part["text"]
+                made = made or bool(part.get("text") or "functionCall" in part)
+            candidate.update({k: v for k, v in c.items() if k != "content"})
+            if made:
+                on_piece(said)
+    if not candidate.get("finishReason") and not (body.get("promptFeedback") or {}).get("blockReason"):
+        raise Exception(f"Google API Network Error: the stream stopped after "
+                        f"{time.monotonic() - started:.0f}s")
+    if candidate or parts:
+        candidate["content"] = {"role": "model", "parts": parts}
+        body["candidates"] = [candidate]
+    return body
+
+
 class GoogleRESTModel:
     """Google Gemini over raw REST, satisfying the same adapter interface as
     OpenRouterModel and OllamaModel: generate_content_async(contents,
@@ -637,6 +698,16 @@ class GoogleRESTModel:
 
             model_path = self.model_name if self.model_name.startswith("models/") else f"models/{self.model_name}"
 
+            # A text reply streams (`stream_state`, Realistic Typing and the Live Preview).
+            # Not an image call, whose blob is diverted to a file below. Not one with a
+            # built-in tool (Native search, URL context): its citations are offsets into
+            # the text, and whether a streamed reply's are offsets into the whole of it is
+            # unconfirmed (DOCS/STREAMING_TYPING_PLAN.md, Phase 4).
+            streams = (stream_state is not None and not self.image_params
+                       and "-image" not in self.model_name.lower()
+                       and all(isinstance(t, dict) and "functionDeclarations" in t
+                               for t in payload.get("tools") or ()))
+
             body = json.dumps(payload)
             payload.clear()
 
@@ -648,12 +719,15 @@ class GoogleRESTModel:
         # the image weighs.
         extractor = InlineBlobExtractor()
         wire_bytes = 0
+        streamed = None
+        started = time.monotonic()
         try:
             client = get_google_rest_client()
             with mem_probe.probe("    api: stream+extract"):
                 async with client.stream(
                     "POST",
-                    f"/v1beta/{model_path}:generateContent",
+                    f"/v1beta/{model_path}:"
+                    + ("streamGenerateContent?alt=sse" if streams else "generateContent"),
                     content=body,
                     headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
                 ) as response:
@@ -679,10 +753,13 @@ class GoogleRESTModel:
                             raise _RetryWithoutBuiltins()
                         raise Exception(f"Google API Error {response.status_code}: {detail}")
 
-                    async for chunk in response.aiter_bytes(_DOWNLOAD_CHUNK_BYTES):
-                        wire_bytes += len(chunk)
-                        extractor.feed(chunk)
-                    skeleton, blob_paths = extractor.finish()
+                    if streams:
+                        streamed = await _read_events(response, stream_state, started)
+                    else:
+                        async for chunk in response.aiter_bytes(_DOWNLOAD_CHUNK_BYTES):
+                            wire_bytes += len(chunk)
+                            extractor.feed(chunk)
+                        skeleton, blob_paths = extractor.finish()
         except httpx.RequestError as e:
             extractor.cleanup()
             raise Exception(f"Google API Network Error: {str(e)}")
@@ -699,6 +776,12 @@ class GoogleRESTModel:
             # blob would otherwise be left behind.
             extractor.cleanup()
             raise
+
+        if streamed is not None:
+            result = GoogleRESTResponse(streamed)
+            if not asked_tier:
+                result.service_tier = None
+            return result
 
         if mem_probe.ENABLED:
             # The skeleton is the part that still has to be parsed into the heap, so

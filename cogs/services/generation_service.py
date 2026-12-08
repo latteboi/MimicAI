@@ -37,7 +37,7 @@ from ..utils.helpers import (
     image_command_prompt, image_rag_enabled, is_gateway_shutdown, kickstart_note, whisper_recap,
     resolve_grounding_mode,
     resolve_thinking_params, resolve_url_mode,
-    resolve_typing_cursor, links_to_read,
+    links_to_read,
 )
 from ..utils import follow_ups, mem_probe
 from ..utils.attachment_limits import upload_limit_bytes
@@ -73,6 +73,7 @@ from .generation.ltm_capture import LtmCaptureMixin
 from .generation.turn_deletion import TurnDeletionMixin
 from .generation.describe import MediaDescriptionMixin
 from .generation.reply import ReplyAttempt, ReplyMixin, reply_gen_config, reply_meta
+from .generation.typing_pacer import typing_pace
 
 
 @dataclass(slots=True)
@@ -1431,6 +1432,67 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         if session.runtime.worker_task == ctask:
             session.runtime.worker_task = None
 
+    @staticmethod
+    def _seat_reply_shape(rnd: "Round", i: int, participant: dict, profile_settings: dict) -> dict:
+        """How a seat's typed reply answers the round's message (Response Mode): a mention in
+        front of it, or a child bot's Discord reply. The first seat only, as the plain send."""
+        anchor = rnd.anchor_message if i == 0 else None
+        if anchor is None:
+            return {}
+        rmode = profile_settings.get("response_mode", "regular")
+        child = participant.get('method') == 'child_bot'
+        mentions = ("mention",) if child else ("mention", "mention_reply")
+        return {"lead": f"{anchor.author.mention} " if rmode in mentions else "",
+                "reply_to_id": anchor.id if child and rmode in ("reply", "mention_reply") else None,
+                "ping": rmode == "mention_reply"}
+
+    @staticmethod
+    def _round_image_files(rnd: "Round"):
+        """The round's drawn image as a typed reply's first attachment, made when it is sent."""
+        path = rnd.generated_image_path_for_round
+        if not path:
+            return None
+        name = generated_image_attachment(path, rnd.generator_display_name, rnd.image_gen_prompt)[0]
+        return lambda: [discord.File(path, filename=name)]
+
+    async def _keep_typed_reply(self, pacer, state_container, rnd: "Round", turn_object,
+                                owner_id: int, profile_name: str, speaker_display_name: str,
+                                timezone_str: str) -> None:
+        """A seat's turn cancelled while its reply was typed: the reply stays as far as it
+        got, cursor off (`TypingPacer.run`), and the log says what the channel shows -- the
+        turn's messages, or a turn for a reply cut short before it was logged."""
+        task = state_container.pop('typing_task', None) if state_container else None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if not pacer.messages:
+            return
+        # Cancelled while speaking: the "Speaking..." line under the reply goes too.
+        if state_container:
+            async with self._placeholder_lock(state_container):
+                await pacer.footnote(None)
+        session = rnd.session
+        ids = [m.id for m in pacer.messages]
+        if turn_object is not None:
+            turn_object["message_ids"] = [*turn_object.get("message_ids", []),
+                                          *(m for m in ids if m not in turn_object.get("message_ids", []))]
+        else:
+            said = pacer.source.said()
+            if not said:
+                return
+            turn = {
+                "turn_id": str(uuid.uuid4()), "is_user": False,
+                "speaker_pid": self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name),
+                "owner_id": owner_id, "profile_name": profile_name, "message_ids": ids,
+                "content": _format_history_entry(
+                    speaker_display_name, datetime.datetime.now(datetime.timezone.utc), said, timezone_str,
+                    entity_id=self.cog.profile_manager._get_profile_id(owner_id, profile_name)),
+                "meta": {"cut_off": True},
+            }
+            session.unified_log.append(intern_turn(turn))
+        session.runtime.last_bot_message_id = ids[-1]
+        await self.cog.session_manager.flush_session((rnd.channel_id, None, None), rnd.session_type)
+
     async def _run_seat_turn(self, rnd: Round, i: int, participant: dict) -> bool:
         """One seat's turn in `rnd`: True to go on to the next seat, False to end the round.
 
@@ -1490,6 +1552,10 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             # its reply set, for the meta block -- same hazard as the four above.
             raised_follow_up = None
             set_follow_up = None
+            # Realistic Typing's pacer, once the reply is asked for, and the turn once logged:
+            # what a cancel keeps (`_keep_typed_reply`).
+            typing = None
+            turn_object = None
 
             if not self._may_still_speak(session, participant):
                 return True
@@ -1830,6 +1896,19 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # Waited on, never awaited directly: an await cancelled the send
                 # along with the turn, losing the id of a message Discord had
                 # already posted. The send records that id on the container itself.
+                # Typing off, the Live Preview streams the reply into the placeholder.
+                typing_on = profile_settings.get("realistic_typing_enabled", False)
+                if (typing_on or profile_settings.get("stream_preview") == "on") and isinstance(
+                        channel, (discord.TextChannel, discord.Thread)):
+                    typing = await self._start_seat_typing(
+                        channel, participant, state_container, profile_settings,
+                        owner_id=owner_id, profile_name=profile_name,
+                        participant_names=all_participant_names,
+                        guild=server_context_guild(session, channel),
+                        **self._seat_reply_shape(rnd, i, participant, profile_settings),
+                        files=self._round_image_files(rnd) if is_generator else None,
+                        preview=not typing_on)
+
                 await self._await_turn_feedback(state_container)
                 msg_a_id = state_container.get('msg_a_id')
                 attempt = await self._attempt_reply(
@@ -1840,7 +1919,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     gen_config=gen_config, msg_a_id=msg_a_id, app_name=app_name,
                     app_avatar=app_avatar, state_container=state_container,
                     participant_names=all_participant_names, log_context="multi_profile",
-                    probe_label=f"  participant turn {i}", functions=functions)
+                    probe_label=f"  participant turn {i}", functions=functions,
+                    typing_source=typing.source if typing is not None else None)
                 response = attempt.response
 
                 reply = self._reply_text(attempt, p_settings, owner_id, profile_name, all_participant_names,
@@ -1914,6 +1994,12 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             if thought_text:
                 sentences = _split_into_sentences_with_abbreviations(thought_text)
                 thought_text = "\n".join(sentences)
+
+            if typing is not None:
+                # A reply that failed part way stands as far as it was typed: it is on screen.
+                if (was_blocked or generation_failed) and typing.source.said():
+                    response_text = typing.source.said()
+                typing.source.finish(typing.source.lead + response_text)
 
             # Update Display Text and Prepare Thought File
             display_text = response_text
@@ -2100,9 +2186,23 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                                 filename=sent_file_name(speaker_display_name, response_text,
                                                         os.path.splitext(turn_audio_path)[1], "voice"))
 
+            typed = await self._typed_messages(typing, state_container) if typing is not None else None
+            if typed:
+                # Under the lock, so a "Speaking..." line on its way under the reply lands
+                # first; the audio's edit, or failing it the footnote's, takes the line off.
+                async with self._placeholder_lock(state_container):
+                    if audio_file_for_send:
+                        try:
+                            audio_carriers.append(await typing.attach([audio_file_for_send]))
+                        except Exception as e:
+                            print(f"Speech could not be added to the typed reply: {e}")
+                    await typing.footnote(None)
+
             file_to_send = None
             extra_audio_file = None
-            if is_generator and rnd.generated_image_path_for_round:
+            if typed:
+                pass  # the image rode the first message, the speech was added to it
+            elif is_generator and rnd.generated_image_path_for_round:
                 file_to_send = discord.File(
                     rnd.generated_image_path_for_round,
                     filename=generated_image_attachment(
@@ -2113,8 +2213,6 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 file_to_send = audio_file_for_send
 
             is_realistic_typing = profile_settings.get("realistic_typing_enabled", False)
-            typing_cursor_mode, typing_cursor_emoji = resolve_typing_cursor(
-                profile_settings, PLACEHOLDER_EMOJI)
 
             # Realistic typing streams its own first chunk instead of editing the
             # placeholder, so the placeholder has to come down before the send --
@@ -2124,7 +2222,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             # at all for the whole duration of the TTS round-trip. Deferring it to
             # here keeps the placeholder (and its "Sending..." heartbeat) up until
             # the turn is genuinely ready to be delivered.
-            if is_realistic_typing:
+            if is_realistic_typing and not typed:
                 await self._stop_sending_heartbeat(state_container)
                 msg_a_to_delete = state_container.get('msg_a_id') if state_container else msg_a_id
                 msg_b_to_delete = state_container.get('msg_b_id') if state_container else None
@@ -2164,11 +2262,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 payload = {
                     "channel_id": channel.id, "content": display_text,
                     "realistic_typing": is_realistic_typing,
-                    "typing_cps": profile_settings.get("typing_cps", 30.0),
-                    "typing_max_delay": profile_settings.get("typing_max_delay", 2.5),
-                    "typing_mode": profile_settings.get("typing_mode", "sentence"),
-                    "typing_cursor": typing_cursor_mode,
-                    "typing_cursor_emoji": typing_cursor_emoji,
+                    "pace": typing_pace(profile_settings, PLACEHOLDER_EMOJI),
                     "reply_to_id": reply_id, "ping": should_ping,
                     # The seat, which on a borrow is not the bot's own profile.
                     "signer": (owner_id, profile_name)
@@ -2200,8 +2294,9 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                         file_to_send = None
 
                 # Direct in-process execution (replaces 45-second queue wait)
-                sent_child_messages = await self.cog.child_bot_manager.execute_send(participant['bot_id'], payload)
-                if audio_file_for_send and not extra_audio_file:
+                sent_child_messages = typed or await self.cog.child_bot_manager.execute_send(
+                    participant['bot_id'], payload)
+                if audio_file_for_send and not extra_audio_file and not typed:
                     audio_carriers.extend(sent_child_messages or [])
                 
                 if sent_child_messages:
@@ -2256,12 +2351,12 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     await self.cog.session_manager.flush_session((channel_id, None, None), session_type)
 
             else: # Webhook logic
-                sent_messages = await self._send_channel_message(
+                sent_messages = list(typed) if typed else await self._send_channel_message(
                     channel, display_text, target_message_to_edit=None,
                     profile_owner_id_for_appearance=owner_id, profile_name_for_appearance=profile_name,
                     file=file_to_send, reply_to=(rnd.anchor_message if i == 0 else None)
                 )
-                if audio_file_for_send and not extra_audio_file:
+                if audio_file_for_send and not extra_audio_file and not typed:
                     audio_carriers.extend(sent_messages)
                 
                 if sources_text_list:
@@ -2495,6 +2590,12 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             # would have caught anyway.
 
             return True
+        except asyncio.CancelledError:
+            if typing is not None:
+                await asyncio.shield(self._keep_typed_reply(
+                    typing, state_container, rnd, turn_object, owner_id, profile_name,
+                    speaker_display_name, profile_settings.get("timezone", "UTC")))
+            raise
         finally:
             await self._abandon_state_container(
                 channel, state_container, session=session, bot_id=participant.get('bot_id'))
