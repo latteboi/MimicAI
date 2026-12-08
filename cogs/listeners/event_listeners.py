@@ -362,10 +362,8 @@ class EventListeners:
 
             for bot_id in mentioned_child_ids:
                 if self.child_bots.get(bot_id):
-                    asyncio.create_task(self.manager_queue.put({
-                        "action": "send_to_child", "bot_id": bot_id,
-                        "payload": {"action": "start_typing", "channel_id": message.channel.id}
-                    }))
+                    # Direct, not queued: it never suspends, so no later stop can run first.
+                    await self.child_bot_manager.execute_typing(bot_id, {"channel_id": message.channel.id})
 
             # A bare `!image` is not an image request: the image handler has nothing to
             # draw and answers with silence, where an ordinary mention gets a reply.

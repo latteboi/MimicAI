@@ -3055,14 +3055,14 @@ PLACEHOLDER_EMOJI = defaultConfig.PLACEHOLDER_EMOJI
 #:   off    -- no marker; the pre-existing behaviour.
 #:   prefix -- in front of the text. Reads as a speech tag, but the reply shifts right
 #:             and jumps back when the last edit drops it.
-#:   after  -- straight after the last word shown, on the same line: a text cursor.
-#:   below  -- its own line under the text. Nothing on screen moves, hence the default.
+#:   after  -- straight after the last word shown, on the same line: a text cursor. The default.
+#:   below  -- its own line under the text. Nothing on screen moves.
 #:
-#: An absent `typing_cursor` reads as "below", so a profile that already had Realistic
+#: An absent `typing_cursor` reads as "after", so a profile that already had Realistic
 #: Typing on gets the effect without being re-saved. Reached only inside that branch.
 TYPING_CURSOR_MODES = ('off', 'prefix', 'after', 'below')
 
-DEFAULT_TYPING_CURSOR = 'below'
+DEFAULT_TYPING_CURSOR = 'after'
 
 TYPING_CURSOR_NOTES = {
     'off': 'No marker. The message looks finished between edits.',
@@ -3092,6 +3092,9 @@ TYPING_EDIT_SECONDS = 1.0
 #: refuses values outside them; the pacer clamps on read, for values stored before.
 LIMIT_TYPING_CPS = (10.0, 200.0)
 LIMIT_TYPING_MAX_DELAY = (TYPING_EDIT_SECONDS, 5.0)
+#: What an absent `typing_cps` / `typing_max_delay` reads as.
+DEFAULT_TYPING_CPS = 10.0
+DEFAULT_TYPING_MAX_DELAY = 1.0
 
 #: Line Spacing (Misc tab), read by `tighten_line_spacing`: what happens to the gap at
 #: each end of a reply once its blank lines are being removed. `merge` drops it, `keep`

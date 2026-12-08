@@ -26,7 +26,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable, List, Optional, Tuple
 
-from ...utils.constants import (LIMIT_TYPING_CPS, LIMIT_TYPING_MAX_DELAY, PATTERN_WHITESPACE_CLEANUP,
+from ...utils.constants import (DEFAULT_TYPING_CPS, DEFAULT_TYPING_MAX_DELAY, LIMIT_TYPING_CPS, LIMIT_TYPING_MAX_DELAY, PATTERN_WHITESPACE_CLEANUP,
                                 PROFILE_MESSAGE_MAX_LENGTH, STREAM_PREVIEW_LINES, TYPING_EDIT_SECONDS)
 from ...utils.helpers import (ABBREVIATIONS, _yield_message_chunks, apply_typing_cursor,
                               resolve_typing_cursor, typing_cursor_cost)
@@ -54,8 +54,8 @@ _TAG_STARTED = re.compile(r'<[A-Za-z_/]')
 @dataclasses.dataclass(frozen=True)
 class Pace:
     """One profile's Realistic Typing settings, clamped (`typing_pace`)."""
-    cps: float = 30.0
-    max_delay: float = 2.5
+    cps: float = DEFAULT_TYPING_CPS
+    max_delay: float = DEFAULT_TYPING_MAX_DELAY
     word: bool = False
     cursor: str = "off"
     emoji: str = ""
@@ -75,8 +75,8 @@ def typing_pace(config: Optional[dict], fallback_emoji: str) -> Pace:
     """A profile's pace, inside the limits whatever was stored before them."""
     cfg = config or {}
     cursor, emoji = resolve_typing_cursor(cfg, fallback_emoji)
-    return Pace(cps=_clamped(cfg.get("typing_cps", 30.0), LIMIT_TYPING_CPS, 30.0),
-                max_delay=_clamped(cfg.get("typing_max_delay", 2.5), LIMIT_TYPING_MAX_DELAY, 2.5),
+    return Pace(cps=_clamped(cfg.get("typing_cps"), LIMIT_TYPING_CPS, DEFAULT_TYPING_CPS),
+                max_delay=_clamped(cfg.get("typing_max_delay"), LIMIT_TYPING_MAX_DELAY, DEFAULT_TYPING_MAX_DELAY),
                 word=cfg.get("typing_mode") == "word", cursor=cursor, emoji=emoji)
 
 

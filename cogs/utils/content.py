@@ -1432,8 +1432,8 @@ DEFAULT_HELP_DOCS = {
     ),
     "features/typing_simulation.txt": (
         "Concept: Realistic Typing splits a reply on sentence boundaries and streams it with human-like delays instead of posting one block.\n"
-        "Configuration: `/profile manage` -> Tools -> Realistic Typing. Set the characters-per-second rate, a maximum delay cap, the chunking mode, and the cursor.\n"
-        "Cursor: While the reply is still being edited in, the profile's placeholder emoji is attached to the message so a partial reply is not mistaken for a finished one. 'below' puts it on its own line underneath (the default -- nothing already on screen moves), 'prefix' puts it in front of the text, and 'off' restores the old behaviour. The final edit removes it. The emoji is the profile's own placeholder (Misc -> Generation Visual), falling back to the bot-wide one.\n"
+        "Configuration: `/profile manage` -> Tools -> Realistic Typing. Set the characters-per-second rate, a maximum delay cap, the chunking mode, and the cursor. Defaults: Sentence, After the last word, 10 characters per second, 1 second max delay.\n"
+        "Cursor: While the reply is still being edited in, the profile's placeholder emoji is attached to the message so a partial reply is not mistaken for a finished one. 'after' puts it right after the last word (the default), 'below' puts it on its own line underneath (nothing already on screen moves), 'prefix' puts it in front of the text, and 'off' restores the old behaviour. The final edit removes it. The emoji is the profile's own placeholder (Misc -> Generation Visual), falling back to the bot-wide one.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'Messages take far too long to arrive.' Fix: Raise the characters-per-second value or lower the maximum delay cap. Long replies multiply the effect."
     ),

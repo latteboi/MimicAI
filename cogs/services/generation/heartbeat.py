@@ -149,7 +149,7 @@ class HeartbeatMixin:
             if msg_id:
                 state_container['msg_a_id'] = msg_id
             # Recorded first: the id is the only thing that can take the placeholder down.
-            await self._keep_typing(participant, channel.id)
+            await self._keep_typing(participant, channel.id, state_container)
             return msg_id
 
         state_container['feedback_task'] = asyncio.create_task(_post())
@@ -175,7 +175,7 @@ class HeartbeatMixin:
         if not task.cancelled() and task.exception() is not None:
             print(f"Feedback task error: {task.exception()}")
 
-    async def _keep_typing(self, participant, channel_id):
+    async def _keep_typing(self, participant, channel_id, state_container):
         """A child bot types beside its placeholder, from the moment it posts to the reply.
 
         After the post, never before it: a child bot's send ends its own typing, and
@@ -183,7 +183,12 @@ class HeartbeatMixin:
         restarts it if a send in between (a warning) ended it, and costs nothing while it
         runs. Direct rather than through manager_queue: a start queued on the last tick
         could run after the reply's send, which is direct, and type on beneath the answer.
+
+        Only a new message ends the indicator, so not where none is coming: once the reply
+        is posted and being typed (`typing_owns`), or on a regeneration, which only edits.
         """
+        if state_container.get('typing_owns') or not state_container.get('placeholder_owned', True):
+            return
         if participant and participant.get('method') == 'child_bot' and participant.get('bot_id'):
             await self.cog.child_bot_manager.execute_typing(
                 participant['bot_id'], {"channel_id": channel_id})
@@ -311,7 +316,7 @@ class HeartbeatMixin:
                 if interval > last_interval or self._preview_due(state_container):
                     last_interval = interval
                     try:
-                        await self._keep_typing(participant, channel.id)
+                        await self._keep_typing(participant, channel.id, state_container)
                         await self._edit_placeholder_status(
                             channel, participant, state_container, self._status_line(label, elapsed))
                     except Exception:
@@ -456,7 +461,7 @@ class HeartbeatMixin:
                                         msg_a_id = new_msg_id
                         else:
                             await self._edit_placeholder_status(channel, participant, state_container, text)
-                        await self._keep_typing(participant, channel.id)
+                        await self._keep_typing(participant, channel.id, state_container)
                     except Exception:
                         pass
 

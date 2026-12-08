@@ -637,10 +637,6 @@ class ChildBotManager:
                         self._queue_edit(bot_id, payload)
                     elif child_action == "delete_message":
                         asyncio.create_task(self.execute_delete(bot_id, payload))
-                    elif child_action == "start_typing":
-                        # Awaited, not a task: it never suspends, and as a task a stop_typing
-                        # queued right behind it ran first and left a loop nothing stopped.
-                        await self.execute_typing(bot_id, payload)
                     elif child_action == "stop_typing":
                         ch_id = payload.get("channel_id")
                         t_key = (bot_id, ch_id)
@@ -857,16 +853,6 @@ class ChildBotManager:
             await ch.get_partial_message(getattr(target, "id", target)).delete()
 
         return post, edit, delete
-
-    async def drain_edits(self, bot_id: str, message_id: int, limit: float = 10.0) -> None:
-        """Drops the queued edit waiting on `message_id` and waits out the one being made:
-        what Realistic Typing does before writing into a placeholder status lines edit."""
-        key = (str(bot_id), message_id)
-        if key in self._pending_edits:
-            self._pending_edits[key] = None
-        deadline = time.monotonic() + limit
-        while key in self._pending_edits and time.monotonic() < deadline:
-            await asyncio.sleep(0.05)
 
     async def execute_typing(self, bot_id: str, payload: Dict[str, Any]):
         bot = self.clients.get(str(bot_id))
@@ -1091,23 +1077,14 @@ class ChildBotManager:
         channel_id = message_data.get("channel_id")
         guild_id = message_data.get("guild_id")
 
-        if channel_id in self.cog.multi_profile_channels:
+        # A draft is no session: a child bot's ordinary answer leaves one in the channel.
+        if self.cog.session_manager.is_started(self.cog.multi_profile_channels.get(channel_id)):
             return
 
         async def send_notification_to_child(content: str):
             await self.execute_send(bot_id, {"channel_id": channel_id, "content": f"(Notice for {message_data['author_name']}): {content}"})
 
         try:
-            if self.cog.image_request_queue.full():
-                await send_notification_to_child("The image generation backlog is currently full. Please try again in a moment.")
-                return
-
-            if self.cog.image_gen_semaphore.locked():
-                qsize = self.cog.image_request_queue.qsize() + self.cog.text_request_queue.qsize()
-                await send_notification_to_child(f"Your image generation request has been queued. You are #{qsize + 1} in line.")
-            else:
-                await self.execute_typing(bot_id, {"channel_id": channel_id})
-
             bot_config = self.cog.child_bots.get(bot_id)
             if not bot_config:
                 return
@@ -1122,6 +1099,19 @@ class ChildBotManager:
             is_borrowed = profile_name in index.get("borrowed", [])
             profile_data = self.cog.profile_manager._get_profile_config(owner_id, profile_name, is_borrowed) or {}
 
+            prompt_text = image_command_prompt(message_data.get("content", ""))
+            if not prompt_text or not profile_data.get("image_generation_enabled", False):
+                await self.stop_typing(bot_id, channel_id)  # the mention started it
+                return
+
+            if self.cog.image_request_queue.full():
+                await send_notification_to_child("The image generation backlog is currently full. Please try again in a moment.")
+                return
+
+            if self.cog.image_gen_semaphore.locked():
+                qsize = self.cog.image_request_queue.qsize() + self.cog.text_request_queue.qsize()
+                await send_notification_to_child(f"Your image generation request has been queued. You are #{qsize + 1} in line.")
+
             placeholder_message_obj = None
             placeholder_emoji = profile_data.get("placeholder_emoji") or PLACEHOLDER_EMOJI
             msg_id = await self.cog.generation_service._send_child_bot_placeholder(bot_id, channel_id, placeholder_emoji)
@@ -1131,15 +1121,8 @@ class ChildBotManager:
                     placeholder_message_obj = await ch.fetch_message(msg_id)
                 except Exception:
                     pass
-            # After the post, which ended the typing started above.
+            # After the post, which ended any typing already running.
             await self.execute_typing(bot_id, {"channel_id": channel_id})
-
-            prompt_text = image_command_prompt(message_data.get("content", ""))
-            if not prompt_text:
-                return
-
-            if not profile_data.get("image_generation_enabled", False):
-                return
 
             dynamic_safety_settings = SAFETY_SETTINGS
 

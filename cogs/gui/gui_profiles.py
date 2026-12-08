@@ -769,8 +769,8 @@ def _render_typing(ctx):
     return "Realistic Typing", (
         f"{_ON}\n"
         f"Mode: `{_typing_mode(config)}`\n"
-        f"Rate: `{config.get('typing_cps', 30.0)}` cps\n"
-        f"Max Delay: `{config.get('typing_max_delay', 2.5)}`s\n"
+        f"Rate: `{config.get('typing_cps', DEFAULT_TYPING_CPS)}` cps\n"
+        f"Max Delay: `{config.get('typing_max_delay', DEFAULT_TYPING_MAX_DELAY)}`s\n"
         f"Cursor: `{cursor}`"
     ), True
 
@@ -2480,11 +2480,11 @@ def ProfileTypingSettingsModal(cog, profile_name: str, current_params: Dict[str,
     fields = [] if values_only else [
         {"label": "Enable Realistic Typing (on/off)", "custom_id": "realistic_typing_enabled", "default": "on" if current_params.get("realistic_typing_enabled") else "off", "required": True},
         {"label": "Mode (sentence/word)", "custom_id": "typing_mode", "default": _typing_mode(current_params), "required": False, "placeholder": "Default: sentence"},
-        {"label": "Cursor (below/after/prefix/off)", "custom_id": "typing_cursor", "default": str(current_params.get("typing_cursor") or DEFAULT_TYPING_CURSOR), "required": False, "placeholder": f"Default: {DEFAULT_TYPING_CURSOR}"},
+        {"label": "Cursor (after/below/prefix/off)", "custom_id": "typing_cursor", "default": str(current_params.get("typing_cursor") or DEFAULT_TYPING_CURSOR), "required": False, "placeholder": f"Default: {DEFAULT_TYPING_CURSOR}"},
     ]
     fields.extend([
-        {"label": f"Characters per Second ({_span(LIMIT_TYPING_CPS)})", "custom_id": "typing_cps", "default": str(current_params.get("typing_cps", 30.0)), "required": False, "placeholder": "Default: 30.0"},
-        {"label": f"Max Delay per Sentence ({_span(LIMIT_TYPING_MAX_DELAY)} s)", "custom_id": "typing_max_delay", "default": str(current_params.get("typing_max_delay", 2.5)), "required": False, "placeholder": "Default: 2.5"},
+        {"label": f"Characters per Second ({_span(LIMIT_TYPING_CPS)})", "custom_id": "typing_cps", "default": str(current_params.get("typing_cps", DEFAULT_TYPING_CPS)), "required": False, "placeholder": f"Default: {DEFAULT_TYPING_CPS:g}"},
+        {"label": f"Max Delay per Sentence ({_span(LIMIT_TYPING_MAX_DELAY)} s)", "custom_id": "typing_max_delay", "default": str(current_params.get("typing_max_delay", DEFAULT_TYPING_MAX_DELAY)), "required": False, "placeholder": f"Default: {DEFAULT_TYPING_MAX_DELAY:g}"},
     ])
     def parser(v):
         c = {}

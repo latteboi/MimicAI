@@ -65,8 +65,8 @@ class DeliveryMixin:
 
         The turn's placeholder becomes the reply's first message (`take`), and comes back
         when a round that called a function takes its text back (`give_back`) -- with the
-        status line, until the next round writes. A child bot's reply to a message cannot
-        be an edit: its placeholder comes down and the reply is posted.
+        status line, until the next round writes. A child bot's placeholder comes down
+        instead and the reply is posted: an edit would leave its "typing..." showing.
 
         `preview`, the Live Preview with typing off: the reply streams into the
         placeholder's status writes (`state_container['preview']`, signed as the seat), and
@@ -99,11 +99,7 @@ class DeliveryMixin:
                 state_container['typing_owns'] = True
             await self._await_turn_feedback(state_container)
             msg_id, state_container['msg_a_id'] = state_container.get('msg_a_id'), None
-            if not msg_id:
-                return None
-            if bot_id:
-                await self.cog.child_bot_manager.drain_edits(bot_id, msg_id)
-            if reply_to_id:
+            if msg_id and bot_id:
                 await self._safe_delete_placeholder(channel, msg_id, bot_id=bot_id)
                 return None
             return msg_id
