@@ -32,3 +32,4 @@ Realistic Typing now types a reply while it is written, and messages sent just b
 - **In threads, the timer under "Thinking" stayed at 0:00.** The bot couldn't edit or delete a character's message there once it was posted, so regenerating, editing, deleting and typing mode failed in threads too.
 - **`/settings`, About Me and Profile Hub Stats showed "Image not found".** They now show the bot's avatar.
 - **A reply could end in "()"** when a model wrote its Neuro Engine levels in brackets.
+- **Deleting a reply while it was typed didn't delete it.** Typing went on into the deleted message, the reply stayed in the session's history, and its other parts stayed in the channel. Typing now stops, and the whole reply goes from the channel and the history once the round ends.

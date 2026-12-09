@@ -1492,6 +1492,18 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             session.unified_log.append(intern_turn(turn))
         session.runtime.last_bot_message_id = ids[-1]
         await self.cog.session_manager.flush_session((rnd.channel_id, None, None), rnd.session_type)
+        await self._drop_if_deleted(session, rnd.channel_id, ids)
+
+    async def _drop_if_deleted(self, session, channel_id: int, message_ids) -> bool:
+        """A turn just logged loses all of it when part was deleted before it was logged --
+        typed into, most often. The listener found no turn and only noted the id, so this
+        does what it would have done for a logged one (deferred while the round runs)."""
+        gone = session.deleted_unlogged_messages.intersection(message_ids)
+        if not gone:
+            return False
+        session.deleted_unlogged_messages -= gone
+        await self.on_turn_messages_deleted(channel_id, gone)
+        return True
 
     async def _run_seat_turn(self, rnd: Round, i: int, participant: dict) -> bool:
         """One seat's turn in `rnd`: True to go on to the next seat, False to end the round.
@@ -2414,6 +2426,10 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             if audio_file_for_send and turn_object.get("message_ids") and not any(
                     m.attachments for m in audio_carriers):
                 turn_warnings.append(WARN_VOICE_SYNTHESIS_FAILED.format(reason=ERR_REASON_AUDIO_NOT_UPLOADED))
+
+            # A reply deleted while it was typed warns about nothing.
+            if await self._drop_if_deleted(session, channel_id, turn_object.get("message_ids", ())):
+                turn_warnings.clear()
 
             await self._dispatch_warnings(channel, participant.get('method', 'webhook'), participant.get('bot_id'), turn_warnings, owner_id, profile_name, session, turn_object)
 

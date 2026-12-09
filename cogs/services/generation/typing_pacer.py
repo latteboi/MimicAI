@@ -41,6 +41,12 @@ _UNIT_FLOOR = 0.5
 _IDLE_GATHER = 1.0
 #: The longest the pacer sleeps without looking whether its text was taken back.
 _TAKE_BACK_CHECK = 0.5
+#: Discord's Unknown Message: someone deleted a message the reply is being typed into.
+_UNKNOWN_MESSAGE = 10008
+
+
+class _Deleted(Exception):
+    """A message of the reply was deleted by hand: typing stops where it is."""
 
 #: Where a unit ends: after a sentence's closing punctuation, and whatever closes around it
 #: (a quote, a bracket, emphasis), when space follows; or at the end of a line.
@@ -413,9 +419,14 @@ class TypingPacer:
 
     async def run(self) -> List[Any]:
         """Types the reply out; the messages it is in. Cancelled (a `/cancel`), it shows
-        everything that arrived, with no cursor, before it stops."""
+        everything that arrived, with no cursor, before it stops. A message of it deleted
+        by hand stops it too, with nothing more posted: the messages are returned as they
+        stand, dead one included, so the turn they are logged on is deleted whole
+        (`on_turn_messages_deleted`)."""
         try:
             return await self._run()
+        except _Deleted:
+            return self.messages
         except asyncio.CancelledError:
             try:
                 await asyncio.shield(self._render(self.source.cut_off(), True))
@@ -495,10 +506,13 @@ class TypingPacer:
         self.shown, self.bare = text, final
 
     async def _edit(self, message: Any, text: str) -> Any:
-        """An edit that fails is reported and passed over: the next one carries the text."""
+        """An edit that fails is reported and passed over: the next one carries the text.
+        Bar a deleted message, which no later edit reaches."""
         try:
             return await self.edit(message, text, None) or message
         except Exception as e:
+            if getattr(e, "code", None) == _UNKNOWN_MESSAGE:
+                raise _Deleted() from e
             print(f"Typing edit failed: {e}")
             return message
 
