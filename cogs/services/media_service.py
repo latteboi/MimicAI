@@ -61,8 +61,8 @@ class MediaService:
 
         A thin call into `APIService._instantiate_model`, which keys the model for
         whichever provider `raw_name` routes to and applies the data policy to it: the
-        free-tier Gemini refusal, and -- for an OpenRouter image model, which cannot carry
-        `data_collection` -- the check that its one host does not train. The call sites
+        free-tier Gemini refusal, and -- for an OpenRouter image model -- `data_collection` and
+        the catalogue check behind it. The call sites
         used to resolve a Gemini key themselves and hand it in, which the data policy could
         not see and no OpenRouter model could use.
 

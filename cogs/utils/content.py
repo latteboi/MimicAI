@@ -469,7 +469,7 @@ HELP_CATEGORIES = {
             "the text profile's. Blank sends nothing, which is the right answer for most profiles: Google asks that the Gemini 3 family be left "
             "at its default temperature.\n\n"
             "**Gemini image models require a paid-tier Google key** -- Google blocks them on free-tier keys entirely. OpenRouter image models "
-            "run on an OpenRouter key instead, and are offered to everyone only when their one host is known not to train on prompts."
+            "run on an OpenRouter key instead, and are offered to everyone only when some host serves them without training on prompts."
         ),
         "Speech and the Director's Desk": (
             "TTS is a generative model, not a synthesiser reading text -- so it is directed with description rather than tuned with sliders.\n\n"

@@ -339,18 +339,17 @@ EMBEDDING_MODEL_NAME = 'GOOGLE/gemini-embedding-001'
 
 # The Google ids offered by name; everything else is typed or browsed.
 ALLOWED_MODELS = Literal[
-    'gemini-pro-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.6-flash',
+    'gemini-pro-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.6-flash',
     'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-robotics-er-2-preview',
     'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'
 ]
 
 IMAGE_MODELS = Literal[
-    'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'
+    'gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-3-pro-image', 'gemini-2.5-flash-image'
 ]
 
 AUDIO_MODELS = Literal[
-    'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts',
-    'gemini-3.1-flash-tts-preview', 'gemini-2.5-pro-preview-tts', 'gemini-2.5-flash-preview-tts'
+    'gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'
 ]
 
 #: Slots whose option list is the image or audio catalogue rather than the text one --
@@ -693,7 +692,7 @@ THINKING_LEVELS_TO_GOOGLE_BINARY = {
     'low': 'LOW', 'minimal': 'LOW', 'none': 'LOW',
 }
 
-#: Gemini 4 Argon and Carbon publish LOW, MEDIUM and HIGH -- no MINIMAL.
+#: Gemini 4 and 3.8 Flash take no MINIMAL (`google_thinking_caps`).
 THINKING_LEVELS_TO_GOOGLE_NO_MINIMAL = {**THINKING_LEVELS_TO_GOOGLE, 'minimal': 'LOW', 'none': 'LOW'}
 
 #: False means "think: false"; a string is Ollama's own level. None is unreachable
@@ -750,7 +749,9 @@ IMAGE_THINKING_LEVELS_ALL = ('MINIMAL', 'MEDIUM', 'HIGH')
 _GOOGLE_IMAGE_CAPS_SHARED = {'quality': (), 'formats': (), 'max_refs': None, 'sampling': True}
 
 IMAGE_MODEL_CAPS = {
-    # 1K, 2K and 4K -- no 512, unlike 3.1 Flash. The only image model taking MEDIUM thinking.
+    # 1K, 2K and 4K -- no 512, unlike 3.1 Flash. The only models taking MEDIUM thinking.
+    # Nano Banana 3 also draws 8K, left out: ~66 MP, too big for the 1 GB host and Discord.
+    'gemini-nano-banana-3':        {'sizes': ('1K', '2K', '4K'),  'ratios': IMAGE_ASPECT_RATIOS_FULL,   'thinking': True,  'thinking_levels': IMAGE_THINKING_LEVELS_ALL, 'modalities': ('IMAGE',), 'grounding': True,  'image_search': True,  **_GOOGLE_IMAGE_CAPS_SHARED},
     'gemini-nano-banana-2.1':      {'sizes': ('1K', '2K', '4K'),  'ratios': IMAGE_ASPECT_RATIOS_FULL,   'thinking': True,  'thinking_levels': IMAGE_THINKING_LEVELS_ALL, 'modalities': ('IMAGE',), 'grounding': True,  'image_search': True,  **_GOOGLE_IMAGE_CAPS_SHARED},
     'gemini-3.1-flash-image':      {'sizes': ('512', '1K', '2K', '4K'), 'ratios': IMAGE_ASPECT_RATIOS_FULL,   'thinking': True,  'modalities': ('IMAGE',),          'grounding': True,  'image_search': True,  **_GOOGLE_IMAGE_CAPS_SHARED},
     # 1K and nothing else. It was listed with ('512', '1K') from the 3.1 Flash row; the
@@ -799,7 +800,7 @@ IMAGE_SIZE_NOTES = {
 
 IMAGE_THINKING_NOTES = {
     'MINIMAL': 'Draw straight away.',
-    'MEDIUM': 'Plan the composition briefly. Nano Banana 2.1 only.',
+    'MEDIUM': 'Plan the composition briefly. Nano Banana 3 and 2.1 only.',
     'HIGH': 'Refine the composition first. Slower, and billed for the thinking.',
 }
 

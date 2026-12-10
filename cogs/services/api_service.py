@@ -281,18 +281,15 @@ class APIService:
 
         `image_config` makes it an image model: the profile's image output and sampling
         keys, resolved here for the model named. Every image path builds through here
-        (MediaService.build_image_model), because an OpenRouter image request cannot carry
-        `data_collection` -- the Image API takes no such field. Where a text model is told to
-        deny training hosts, an image model is refused outright unless the image catalogue
-        knows its one host does not train; an id the catalogue does not list is refused
-        too, since there is no per-request deny to fall back on.
+        (MediaService.build_image_model). Where a text model is told to deny training hosts,
+        an OpenRouter image model is too, and is also refused unless the image catalogue
+        knows some host of it does not train; an id the catalogue does not list is refused.
 
         `speech=True` makes it a speech model: an adapter whose `synthesise(transcript,
         directed_prompt, voice_name, temperature)` returns the path of an audio file. Built
         here for the reason images are -- the key gate and the rate-limit cooldown live in
         this one place, and speech that resolved its own key was subject to neither. An
-        OpenRouter speech model is judged as an image model is: its endpoint takes no
-        `data_collection` either, so the speech catalogue decides.
+        OpenRouter speech model is handled as an image model is, with the speech catalogue.
         """
         if speech and image_config is not None:
             raise TypeError("a model is an image model or a speech model, not both")
@@ -356,20 +353,21 @@ class APIService:
                 self.cog.server_manager._get_server_index(str(policy_guild)) if policy_guild else None)
                 if gated else None)
             if speech:
-                # No `data_collection` to send here either, so the model itself is judged.
+                # Refused here as well as denied on the request: see the docstring.
                 if data_collection == "deny" and not self.speech_catalogue.is_open(actual_name):
                     raise _refusal(OPENROUTER_DATA_POLICY_BLOCKED)
                 model = OpenRouterSpeechModel(actual_name, api_key,
                                               voices=self.speech_catalogue.voices(actual_name),
-                                              clones=self.speech_catalogue.clones(actual_name))
+                                              clones=self.speech_catalogue.clones(actual_name),
+                                              data_collection=data_collection)
                 return _with_key_cooldown_tracking(self.cog, model, api_key, actual_name, "synthesise")
             if image_config is not None:
-                # No `data_collection` to send, so the model itself is judged -- see above.
                 if data_collection == "deny" and not self.image_catalogue.is_open(actual_name):
                     raise _refusal(OPENROUTER_DATA_POLICY_BLOCKED)
                 model = OpenRouterImageModel(
                     actual_name, api_key=api_key, system_instruction=system_instruction,
-                    image_params=resolve_image_output_params(image_config, f"OPENROUTER/{actual_name}"))
+                    image_params=resolve_image_output_params(image_config, f"OPENROUTER/{actual_name}"),
+                    data_collection=data_collection)
                 return _with_key_cooldown_tracking(self.cog, model, api_key, actual_name)
             server = ({**OPENROUTER_SERVER_TOOLS, "google_search": resolve_research_search(p_settings)}
                       if research else OPENROUTER_SERVER_TOOLS)
@@ -792,9 +790,10 @@ class APIService:
     #: Official Google Gemini standard-tier pricing, per 1M tokens in USD. OpenRouter's
     #: come from its own listing on every sync.
     GOOGLE_RATES = {
-        # Launch price, to 2026-11-30; Google doubles it to 4.00 / 20.00 on 2026-12-01.
-        "GOOGLE/gemini-4-carbon": {"input_1m": 2.00, "output_1m": 10.00},
-        "GOOGLE/gemini-4-argon": {"input_1m": 2.00, "output_1m": 10.00},
+        "GOOGLE/gemini-4-carbon": {"input_1m": 4.00, "output_1m": 20.00},
+        "GOOGLE/gemini-4-argon": {"input_1m": 4.00, "output_1m": 20.00},
+        "GOOGLE/gemini-4-neon": {"input_1m": 3.00, "output_1m": 15.00},
+        "GOOGLE/gemini-4-hydrogen": {"input_1m": 1.50, "output_1m": 7.50},
         # Launch price, to 2026-12-31; Google doubles it to 1.50 / 7.50 on 2027-01-01.
         "GOOGLE/gemini-3.8-flash": {"input_1m": 0.75, "output_1m": 3.75},
         # No longer offered; kept so profiles still set to it estimate right.

@@ -9,10 +9,8 @@ documented API only:
   host takes a voice sample (`supports_voice_cloning`);
 - `/api/v1/models/user?output_modalities=speech`, read with the bot owner's key.
 
-The speech endpoint takes no `provider.data_collection` either, so the image catalogue's two
-answers hold here for the same reasons: **one host company, or not listed**, and the account
-listing says which models avoid training only in a sync whose text listing proved the account
-filters at all. See that module's docstring.
+A request takes `provider.data_collection` as an image one does, so the image catalogue's rule on
+hosts and its reading of the account listing hold here. See that module's docstring.
 """
 import datetime
 import os
@@ -44,7 +42,7 @@ class SpeechModelInfo(NamedTuple):
     #: pickers show both per million without naming it.
     price_in: Optional[float]
     price_out: Optional[float]
-    #: Whether its host takes a voice sample with the request.
+    #: Whether every company hosting it takes a voice sample: a request may reach any of them.
     clones: bool
     #: As OpenRouterImageCatalogue's: False when a filtering account listing kept it, True
     #: when one left it out, None when none ever covered it.
@@ -56,7 +54,7 @@ def _hosting(body: Optional[bytes]):
     None if unreadable.
 
     Companies rather than endpoints: Mistral's standard, EU and zero-retention endpoints are
-    one host under one policy. The company leads the endpoint's `tag` ("mistral/eu").
+    one host. The company leads the endpoint's `tag` ("mistral/eu").
     """
     if not body:
         return None
@@ -73,26 +71,27 @@ def _hosting(body: Optional[bytes]):
     hosts: Set[str] = set()
     rates_in: List[float] = []
     rates_out: List[float] = []
-    clones = False
+    cloning: Set[str] = set()
     for endpoint in endpoints:
         if not isinstance(endpoint, dict):
             continue
         company = str(endpoint.get("tag") or endpoint.get("provider_name") or "").split("/", 1)[0]
         if company:
             hosts.add(company.lower())
+            if endpoint.get("supports_voice_cloning") is True:
+                cloning.add(company.lower())
         pricing = endpoint.get("pricing") if isinstance(endpoint.get("pricing"), dict) else {}
         for key, rates in (("prompt", rates_in), ("completion", rates_out)):
             try:
                 rates.append(float(pricing[key]))
             except (KeyError, TypeError, ValueError):
                 continue
-        clones = clones or endpoint.get("supports_voice_cloning") is True
     return (hosts, min(rates_in) if rates_in else None,
-            min(rates_out) if rates_out else None, clones)
+            min(rates_out) if rates_out else None, bool(hosts) and cloning == hosts)
 
 
 def _open_to_all(info: SpeechModelInfo) -> bool:
-    """Whether its one host is known not to train on prompts. Unknown counts as no."""
+    """Whether some host of it is known not to train on prompts. Unknown counts as no."""
     return info.trains is False
 
 
@@ -180,7 +179,7 @@ class OpenRouterSpeechCatalogue:
                 price_in, price_out, clones = last.price_in, last.price_out, last.clones
             else:
                 hosts, price_in, price_out, clones = hosting
-                if len(hosts) != 1:
+                if not hosts:
                     continue
 
             if kept is not None:
@@ -259,10 +258,9 @@ class OpenRouterSpeechCatalogue:
         return info is None or _open_to_all(info)
 
     def is_open(self, model_id: str) -> bool:
-        """For the model factory: listed, and its one host known not to train.
+        """For the model factory: listed, and some host of it known not to train.
 
-        Stricter than `open_to_all`, because a speech request has no `data_collection` to
-        fall back on when the listing does not know a model.
+        Stricter than `open_to_all`: a second check behind the request's `data_collection`.
         """
         info = self.models.get(model_id)
         return info is not None and _open_to_all(info)
@@ -323,7 +321,7 @@ class OpenRouterSpeechCatalogue:
             lines.append("Clones voices: a profile with a voice sample speaks in that voice.")
         lines.append("Sent the reply alone: the Director's Desk reaches Google speech models only.")
         if not _open_to_all(info):
-            lines.append(("Its host may train on prompts" if info.trains
-                          else "Not yet checked whether its host trains on prompts")
+            lines.append(("Its hosts may train on prompts" if info.trains
+                          else "Not yet checked for a host that avoids training on prompts")
                          + ", so it is offered to the bot owner alone")
         return "\n".join(lines)

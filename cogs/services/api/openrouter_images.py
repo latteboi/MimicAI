@@ -12,9 +12,8 @@ The image arrives as base64 in `data[].b64_json` and goes through the same
 socket rather than in the heap. Reference images go the way the text adapter's do: a URL is
 sent as a URL, and a local file is spliced into the body as it streams.
 
-Nothing here sends `provider.data_collection` -- the endpoint takes no such field. Whether a
-model may serve a server at all is decided before a request exists, in
-`APIService._instantiate_model`.
+`data_collection` is the server's data policy and goes out as `provider.data_collection`.
+`APIService._instantiate_model` also refuses a model with no host known to avoid training.
 """
 
 import asyncio
@@ -73,7 +72,7 @@ def _content_refusal(status: int, detail: str) -> Optional[str]:
 
 
 class OpenRouterImageModel:
-    def __init__(self, model_name, api_key, system_instruction=None, image_params=None):
+    def __init__(self, model_name, api_key, system_instruction=None, image_params=None, data_collection=None):
         self.model_name = model_name.replace("OPENROUTER/", "")
         self.api_key = api_key
         #: The profile's image style prompt. The Image API has no system field, so it leads
@@ -82,6 +81,7 @@ class OpenRouterImageModel:
         #: resolve_image_output_params for this model: aspect_ratio, image_size, quality,
         #: output_format and max_refs, each present only when the model takes it.
         self.image_params = image_params or {}
+        self.data_collection = data_collection
 
     def _build_payload(self, contents) -> Tuple[dict, List[str]]:
         """The request body, and the local files its placeholders stand for."""
@@ -133,6 +133,8 @@ class OpenRouterImageModel:
             # After the empty-prompt refusal, which a legend alone must not get past.
             prompt += "\n\n" + "\n".join([IMAGE_REF_LEGEND, *labels])
         payload = {"model": self.model_name, "prompt": prompt, "n": 1}
+        if self.data_collection:
+            payload["provider"] = {"data_collection": self.data_collection}
         for stored, wire in (("aspect_ratio", "aspect_ratio"), ("image_size", "resolution"),
                              ("quality", "quality"), ("output_format", "output_format")):
             if self.image_params.get(stored):

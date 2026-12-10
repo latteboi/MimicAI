@@ -13,9 +13,8 @@ voice has to be one the model lists, which differs per model -- see `_voice_for`
 whose host clones voices is sent the profile's voice sample in place of a preset voice,
 spliced into the body as it streams like every other file this bot sends a provider.
 
-Nothing here sends `provider.data_collection` -- the endpoint takes no such field. Whether a
-model may serve a server at all is decided before a request exists, in
-`APIService._instantiate_model`.
+`data_collection` is the server's data policy and goes out as `provider.data_collection`.
+`APIService._instantiate_model` also refuses a model with no host known to avoid training.
 """
 
 import os
@@ -98,7 +97,7 @@ def _remove(path: Optional[str]) -> None:
 
 class OpenRouterSpeechModel:
     def __init__(self, model_name: str, api_key: str, voices: Optional[Sequence[str]] = None,
-                 clones: bool = False):
+                 clones: bool = False, data_collection: Optional[str] = None):
         self.model_name = model_name.replace("OPENROUTER/", "")
         self.api_key = api_key
         #: The voices the speech catalogue lists for this model, or None when it does not
@@ -106,6 +105,7 @@ class OpenRouterSpeechModel:
         self.voices = tuple(voices) if voices is not None else None
         #: Whether the catalogue lists a host of this model that takes a voice sample.
         self.clones = clones
+        self.data_collection = data_collection
 
     async def synthesise(self, transcript: str, directed_prompt: Optional[str] = None,
                          voice_name: Optional[str] = None, temperature: float = 1.0,
@@ -141,6 +141,8 @@ class OpenRouterSpeechModel:
         payload = {"model": self.model_name, "input": text, "response_format": "mp3"}
         if speed:
             payload["speed"] = speed
+        if self.data_collection:
+            payload["provider"] = {"data_collection": self.data_collection}
         if sample:
             # A cloned voice takes the place of a preset one rather than competing with it.
             audio = {"data": f"data:{sample['mime_type']};base64,{_FILE_BLOB_TOKEN.format(0)}"}

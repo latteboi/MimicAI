@@ -8,22 +8,18 @@ documented API only:
 - `/api/v1/images/models/{id}/endpoints`, once per model -- who hosts it, and the price;
 - `/api/v1/models/user?output_modalities=image`, read with the bot owner's key.
 
-Two rules decide what is listed at all, and both answer something the text catalogue never
-has to.
+Two rules decide what is listed at all.
 
-**One host company, or not listed.** A text request carries `provider.data_collection:
-"deny"`, which keeps it off a host that trains whichever host would otherwise serve it. The
-Image API takes no such field, so an image request routes by the privacy settings of the
-account whose key pays -- a server's, not the bot owner's. What the bot owner's listing says
-about a model with one host holds for that host under any key; about a model with two, it
-only says that one of them avoids training. That leaves out the Gemini image models, which
-the Google tab runs natively anyway.
+**A host.** A model no endpoint serves is left out. How many companies host it does not matter:
+a request made under a server's data policy carries `provider.data_collection: "deny"`, as a
+text request does, which keeps it off a host that trains.
 
 **Discord has to be able to show the result.** A model that answers only in SVG is left out,
 and so is one that refuses a request without a reference image.
 
 Whether a listed model avoids training is read off the account listing, but only in a sync
-whose *text* listing proved the account filters training hosts at all. Every image host may
+whose *text* listing proved the account filters training hosts at all. The account keeps a model
+that any one host serves without training. Every image host may
 well be allowed, and a listing that holds every image model cannot tell that apart from
 privacy settings that filter nothing.
 """
@@ -163,7 +159,7 @@ def _ranking(ranking_body: Optional[bytes]) -> Tuple[List[str], Dict[str, str]]:
 
 
 def _open_to_all(info: ImageModelInfo) -> bool:
-    """Whether its one host is known not to train on prompts. Unknown counts as no."""
+    """Whether some host of it is known not to train on prompts. Unknown counts as no."""
     return info.trains is False
 
 
@@ -270,7 +266,7 @@ class OpenRouterImageCatalogue:
                 unit, low, high = last.price_unit, last.price_min, last.price_max
             else:
                 hosts, unit, low, high = hosted
-                if len(hosts) != 1:
+                if not hosts:
                     continue
 
             if kept is not None:
@@ -359,10 +355,9 @@ class OpenRouterImageCatalogue:
         return info is None or _open_to_all(info)
 
     def is_open(self, model_id: str) -> bool:
-        """For the model factory: listed, and its one host known not to train.
+        """For the model factory: listed, and some host of it known not to train.
 
-        Stricter than `open_to_all`, because an image request has no `data_collection` to
-        fall back on when the listing does not know a model.
+        Stricter than `open_to_all`: a second check behind the request's `data_collection`.
         """
         info = self.models.get(model_id)
         return info is not None and _open_to_all(info)
@@ -410,8 +405,8 @@ class OpenRouterImageCatalogue:
         if info.ratios:
             lines.append("Ratios: " + ", ".join(info.ratios))
         if not _open_to_all(info):
-            lines.append(("Its host may train on prompts" if info.trains
-                          else "Not yet checked whether its host trains on prompts")
+            lines.append(("Its hosts may train on prompts" if info.trains
+                          else "Not yet checked for a host that avoids training on prompts")
                          + ", so it is offered to the bot owner alone")
         return "\n".join(lines)
 
