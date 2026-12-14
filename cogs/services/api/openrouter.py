@@ -197,16 +197,17 @@ class OpenRouterThoughtResponse:
 
 class OpenRouterModel:
     def __init__(self, model_name, api_key, system_instruction=None, thinking_params=None,
-                 image_detail=None, service_tier=None, data_collection=None, endpoint=None,
+                 image_detail=None, media_resolution=None, service_tier=None, data_collection=None, endpoint=None,
                  tools=None, server_tools=None, **kwargs):
         self.model_name = model_name.replace("OPENROUTER/", "").replace("GOOGLE/", "")
         self.api_key = api_key
         self.system_instruction = system_instruction
         self.thinking_params = thinking_params or {} # [NEW]
-        #: OpenRouter's answer to Google's mediaResolution, and a coarser one: the
-        #: OpenAI-compatible per-part `detail` hint, "low" or "high". None means send
-        #: nothing and let the route decide, which is what this adapter always did.
+        #: What a non-Gemini model is sent for the media-resolution setting: the OpenAI-compatible
+        #: per-part `detail` hint, "low" or "high". None means send nothing and let the route
+        #: decide. A Gemini model is sent `media_resolution` instead (below), in Google's enum.
         self.image_detail = image_detail
+        self.media_resolution = media_resolution
         #: "flex", "priority" or None. Resolved once in `_instantiate_model` from the
         #: profile, so every OpenRouter slot the profile uses asks for the same tier.
         self.service_tier = service_tier
@@ -226,6 +227,10 @@ class OpenRouterModel:
         #: as they are and run on OpenRouter's side: the model gets the result, and we
         #: get the reply and its citations. See OPENROUTER_SERVER_TOOLS.
         self.server_tools = server_tools or []
+
+    @property
+    def _is_gemini(self) -> bool:
+        return self.model_name.startswith("google/gemini")
 
     async def generate_content_async(self, contents, generation_config=None, safety_settings=None, stream_state=None):
         messages = []
@@ -247,7 +252,7 @@ class OpenRouterModel:
             _discard_staged(staged_files)
             raise
 
-        if self.image_detail:
+        if self.image_detail and not (self._is_gemini and self.media_resolution):
             for message in messages:
                 body = message.get("content")
                 if not isinstance(body, list):
@@ -407,6 +412,10 @@ class OpenRouterModel:
                 include_thoughts = generation_config.thinking_config.include_thoughts
 
         payload = {"model": self.model_name, "messages": messages}
+        # Request-level, and validated against Google's enum on a Gemini route only: another
+        # model ignores it, so it is not sent there.
+        if self.media_resolution and self._is_gemini:
+            payload["media_resolution"] = self.media_resolution
         # Ahead of the advanced splice, like the tier: an operator's own id wins.
         if self.system_instruction:
             payload["session_id"] = _session_id(self.system_instruction)

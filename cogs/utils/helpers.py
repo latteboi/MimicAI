@@ -42,7 +42,7 @@ from .constants import (
     SESSION_THINKING_SLOTS,
     THINKING_SLOT_MODELS,
     THINKING_LEVELS_TO_GOOGLE, THINKING_LEVELS_TO_GOOGLE_BINARY,
-    MEDIA_RESOLUTION_VALUES, MEDIA_RESOLUTION_TO_OPENROUTER_DETAIL,
+    MEDIA_RESOLUTION_VALUES, MEDIA_RESOLUTION_TO_OPENROUTER_DETAIL, MEDIA_RESOLUTION_TO_OPENROUTER_REQUEST,
     GROUNDING_MODE_LABELS, GROUNDING_TIMING_LABELS, OPENROUTER_RESEARCH_SEARCH,
     RESEARCH_SEARCH_ENGINES,
     DEFAULT_KICKSTART_CONTINUE, DEFAULT_KICKSTART_IDLE, DEFAULT_KICKSTART_UNANSWERED,
@@ -1592,15 +1592,17 @@ def media_kinds(parts: List[Any]) -> str:
 
 
 def resolve_openrouter_image_detail(config: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The same setting as OpenRouter's per-part `detail` hint, or None.
-
-    OpenRouter carries no request-level media-resolution field; what it forwards is the
-    OpenAI-compatible `detail` on an `image_url` part, which has two useful values
-    against Google's four. Folding four onto two loses precision, but the alternative
-    is a setting that silently does nothing on one of the two providers that can
-    actually read images.
-    """
+    """The same setting as the OpenAI-compatible per-part `detail` hint, or None: what a
+    non-Gemini model on OpenRouter is sent. Two useful values against Google's four, so
+    folding loses precision; the alternative is a setting that does nothing there."""
     return MEDIA_RESOLUTION_TO_OPENROUTER_DETAIL.get(resolve_media_resolution(config))
+
+
+def resolve_openrouter_media_resolution(config: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The same setting as the request-level `media_resolution` a Gemini model on OpenRouter
+    takes, in Google's enum, or None. `ULTRA_HIGH` is capped at HIGH: OpenRouter refuses it."""
+    value = resolve_media_resolution(config)
+    return MEDIA_RESOLUTION_TO_OPENROUTER_REQUEST.get(value, value) or None
 
 
 def resolve_openrouter_service_tier(config: Optional[Dict[str, Any]]) -> Optional[str]:

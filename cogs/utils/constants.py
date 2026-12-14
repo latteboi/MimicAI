@@ -1052,15 +1052,21 @@ MEDIA_RESOLUTIONS = (
     ('MEDIA_RESOLUTION_LOW', 'Low', 'Cheapest: 280 tokens per image on Gemini 3.'),
     ('MEDIA_RESOLUTION_MEDIUM', 'Medium', '560 tokens per image.'),
     ('MEDIA_RESOLUTION_HIGH', 'High', '1120 tokens per image -- the Gemini 3 default.'),
-    ('MEDIA_RESOLUTION_ULTRA_HIGH', 'Ultra High', '2240 tokens per image. Images only.'),
+    ('MEDIA_RESOLUTION_ULTRA_HIGH', 'Ultra High', '2240 tokens per image. Images only. OpenRouter sends High.'),
 )
 
 #: The stored values, for validating what a modal or an import hands us.
 MEDIA_RESOLUTION_VALUES = frozenset(v for v, _l, _d in MEDIA_RESOLUTIONS if v)
 
-#: OpenRouter forwards only the OpenAI-compatible per-part `detail` hint: two useful
-#: steps rather than four, meaning whatever the model underneath makes of it. Mapped
-#: rather than ignored, so the one setting means something on both. Ollama drops it.
+#: A Gemini model on OpenRouter takes a request-level `media_resolution` in Google's own enum
+#: (probed 2026-12-14: LOW 263, MEDIUM 536, HIGH 1096 tokens on gemini-3.8-flash). ULTRA_HIGH
+#: is refused there with a 400, so it is sent as HIGH. `prod_tests/media_resolution_probe.py`.
+MEDIA_RESOLUTION_TO_OPENROUTER_REQUEST = {'MEDIA_RESOLUTION_ULTRA_HIGH': 'MEDIA_RESOLUTION_HIGH'}
+
+#: Every other OpenRouter model gets the OpenAI-compatible per-part `detail` hint: two useful
+#: steps rather than four, and a model may ignore it (Gemma, gpt-4.1-mini did; gpt-4o-mini
+#: honoured it). Mapped rather than dropped, so the one setting means something where it can.
+#: Ollama drops it.
 MEDIA_RESOLUTION_TO_OPENROUTER_DETAIL = {
     'MEDIA_RESOLUTION_LOW': 'low',
     'MEDIA_RESOLUTION_MEDIUM': 'low',

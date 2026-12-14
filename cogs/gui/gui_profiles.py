@@ -161,6 +161,20 @@ def ProfileBirthdayModal(cog, profile_name: str, current: Optional[Dict[str, int
 PROFILE_TABS = ("home", "persona", "params", "tools", "images", "audio", "memory",
                 "training", "sharing", "misc")
 
+#: Each category's line in the dashboard's "What would you like to do?" dropdown (100 characters
+#: at most). Home is not offered there: it is always on the panel.
+TAB_ABOUT = {
+    "persona": "Who the character is, how it looks, its birthday",
+    "params": "Models, how random its replies are, how hard it thinks",
+    "tools": "Web search, links, timezone, typing, neuro engine",
+    "images": "Whether it draws pictures, and how",
+    "audio": "Whether it speaks aloud, and in what voice",
+    "memory": "What it remembers, and how it recalls it",
+    "training": "Example replies, style guide and lorebook",
+    "sharing": "The Public Library, shares, clones and borrowers",
+    "misc": "Error message, typing placeholder, line spacing",
+}
+
 #: Tab buttons to an action row, for the bulk wizard's strips: Discord's own limit, and its
 #: two strips share it so they cannot wrap differently.
 _TAB_BUTTONS_PER_ROW = 5
@@ -953,7 +967,7 @@ PROFILE_ACTIONS = (
                        description="Permanently delete the selected profiles.")),
 
     # --- Persona (tab hidden entirely for borrowed profiles) ---
-    _Action("edit_persona", "persona", "Persona", "Edit character, backstory, traits, likes and dislikes.",
+    _Action("edit_persona", "persona", "Persona", "The character, backstory, traits, likes and dislikes it is written from.",
             _method("_act_edit_persona", wants_profile=True),
             bulk=_Bulk(_bulk_method("_bulk_edit_persona"), scope="personal", destructive=True,
                        prompt_keys=("persona",),
@@ -970,13 +984,13 @@ PROFILE_ACTIONS = (
                                "and sets each guidance box as you left it. All four left blank only turns "
                                "the ticked boxes on. Not recoverable.")),
     _Action("view_guidance", "persona", "MimicAI's Guidance",
-            "Read what each guidance box in Instructions adds, and which are on.",
+            "What each of MimicAI's guidance boxes in Instructions adds, and which are on.",
             _method("_act_view_guidance")),
     _Action("edit_appearance", "persona", "Appearance", "The display name and avatar it posts with, and what it looks like.",
             _method("_handle_appearance"), _own),
     # Identity, so it is stored with the persona and a borrow reads the original's. No
     # bulk form: one birthday stamped onto forty characters means nothing.
-    _Action("birthday", "persona", "Birthday", "Set the character's birthday, and the year if it has one.",
+    _Action("birthday", "persona", "Birthday", "The character's birthday, and the year if it has one.",
             _method("_act_birthday"), _own),
 
     # --- Params ---
@@ -1034,8 +1048,8 @@ PROFILE_ACTIONS = (
                                "media_input_resolution": "" if v == _MEDIA_RES_DEFAULT else v}),
                        scope="all",
                        keys=("media_input_resolution",))),
-    _Action("unreadable_media", "params", "Unreadable Attachments",
-            "What this profile does with an image or audio file its models cannot read.",
+    _Action("unreadable_media", "tools", "Unreadable Attachments",
+            "What it does with an image or audio file its models cannot read.",
             _open_screen("unreadable_media"), render=_render_unreadable_media,
             screen=_Screen(
                 _Choice("unreadable_media_mode", "Unreadable Attachments",
@@ -1110,7 +1124,7 @@ PROFILE_ACTIONS = (
                                                           "url_fetching_enabled": v == "rag"}),
                        scope="all", label="URL Context Mode",
                        keys=("url_mode", "url_fetching_enabled"))),
-    _Action("cycle_response", "tools", "Response Mode", "Choose how a reply attaches to your message.",
+    _Action("cycle_response", "tools", "Response Mode", "How a reply attaches to your message: plain, mention, reply or both.",
             _open_screen("cycle_response"), render=_render_response_mode,
             screen=_Screen(_Choice(
                 "response_mode", "Response Mode", _RESPONSE_MODES,
@@ -1124,7 +1138,7 @@ PROFILE_ACTIONS = (
     # Time awareness is always on, so the zone is the whole setting and the row opens its
     # picker directly. The on/off toggle that used to sit on a screen here is retired with
     # `time_tracking_enabled`, which nothing reads any more.
-    _Action("time", "tools", "Timezone", "Set the timezone the character's clock runs on.",
+    _Action("time", "tools", "Timezone", "The timezone the character's clock runs on.",
             _method("_handle_timezone", wants_profile=True, wants_borrowed=True),
             bulk=_Bulk(_bulk_sub("BulkTimezoneView"), scope="all", keys=("timezone",))),
     _Action("typing", "tools", "Realistic Typing", "Types a reply out at a set speed instead of posting it at once.",
@@ -1155,7 +1169,7 @@ PROFILE_ACTIONS = (
             bulk=_Bulk(_bulk_modal("ProfileTypingSettingsModal"), scope="all",
                        keys=("realistic_typing_enabled", "typing_mode", "typing_cps",
                              "typing_max_delay", "typing_cursor"))),
-    _Action("neuro", "tools", "Neuro-Endocrine Engine", "Simulate hormonal states for dynamic emotions, and feelings about each person.",
+    _Action("neuro", "tools", "Neuro-Endocrine Engine", "Simulated hormonal states for changing emotions, and feelings about each person.",
             _open_screen("neuro"), render=_render_neuro,
             screen=_Screen(_Toggle("neuro_engine_enabled", "Neuro Engine"),
                            _Toggle("bond_engine_enabled", "Bonds"),
@@ -1185,7 +1199,7 @@ PROFILE_ACTIONS = (
                        scope="all", label="Help Mode", keys=("help_mode_enabled",))),
 
     # --- Images (what a profile draws; the image models stay in Models) ---
-    _Action("image_toggle", "images", "Image Generation", "Allow this profile to generate images via !image/!imagine.",
+    _Action("image_toggle", "images", "Image Generation", "Whether it can generate images with !image or !imagine.",
             _open_screen("image_toggle"), render=_render_image_toggle,
             screen=_Screen(_Toggle("image_generation_enabled", "Image Generation"),
                            modal="ProfileImageGenSettingsModal", modal_label="Edit prompt…",
@@ -1213,7 +1227,7 @@ PROFILE_ACTIONS = (
 
     # --- Audio (how a profile sounds; the speech models stay in Models) ---
     _Action("speech_settings", "audio", "Speech Settings",
-            "Turn TTS on or off, and set its temperature and speed.",
+            "Whether it speaks aloud, and its temperature and speed.",
             _open_screen("speech_settings"), render=_render_speech,
             screen=_Screen(_Toggle("speech_tts_enabled", "TTS"),
                            modal="ProfileSpeechSettingsModal", modal_label="Edit temperature & speed…",
@@ -1225,13 +1239,13 @@ PROFILE_ACTIONS = (
                                "-# Not included in the MimicAI subscription.")),
             bulk=_Bulk(_bulk_modal("ProfileSpeechSettingsModal"), scope="all",
                        keys=("speech_tts_enabled", "speech_temperature", "speech_speed"))),
-    _Action("voice", "audio", "TTS Voice", "Pick a voice from the ones its speech model offers.",
+    _Action("voice", "audio", "TTS Voice", "The voice it speaks in, from those its speech model offers.",
             _method("_act_voice", wants_profile=True), _voice,
             bulk=_Bulk(_bulk_sub("VoiceApplyView"), scope="all",
                        description="Stage a voice for the TTS model staged in Models.",
                        keys=("speech_voice",), needs=("speech_model",))),
     _Action("speech_language", "audio", "TTS Language",
-            "Pin the language a Gemini voice speaks, or let it detect one.",
+            "The language a Gemini voice speaks, pinned or detected.",
             _open_screen("speech_language"), _gemini_tts, render=_render_speech_language,
             screen=_Screen(
                 _Choice("speech_language", "Language", _SPEECH_LANGUAGE_CHOICES,
@@ -1243,7 +1257,7 @@ PROFILE_ACTIONS = (
                        scope="all", keys=("speech_language",))),
     # Owner-only, as it was: the Persona tab it moved from is hidden on a borrow, and that
     # was the only thing keeping a borrower out of it.
-    _Action("tts_instructions", "audio", "TTS Instructions", "Direct its voice: archetype, accent, acoustics, style and pacing. Gemini voices only.",
+    _Action("tts_instructions", "audio", "TTS Instructions", "How its voice is directed: archetype, accent, acoustics, style, pacing. Gemini voices only.",
             _modal("ProfileDirectorDeskModal", pass_borrowed=False), _own_gemini_tts,
             bulk=_Bulk(_bulk_modal("ProfileDirectorDeskModal", pass_borrowed=False),
                        scope="personal",
@@ -1258,7 +1272,7 @@ PROFILE_ACTIONS = (
             _modal("ProfileSTMParamsModal"), render=_render_stm,
             bulk=_Bulk(_bulk_modal("ProfileSTMParamsModal"), scope="all",
                        keys=("stm_length", "always_read_synopsis"))),
-    _Action("manage_ltm", "memory", "Long-Term Memories", "Browse, search, add, edit or delete its long-term memories.",
+    _Action("manage_ltm", "memory", "Long-Term Memories", "Its long-term memories: browse, search, add, edit or delete them.",
             _method("_act_manage_ltm", wants_profile=True),
             # Editing memories one at a time has no bulk form; wiping them does.
             bulk=_Bulk(_bulk_sub("BulkResetView"), scope="all", terminal=True,
@@ -1307,7 +1321,7 @@ PROFILE_ACTIONS = (
             bulk=_Bulk(_bulk_modal("ProfileLTMParamsModal", pass_borrowed=False), scope="all",
                        keys=("ltm_creation_interval", "ltm_context_size",
                              "ltm_relevance_threshold"))),
-    _Action("ltm_summarization", "memory", "LTM Summarization Prompt", "Customize how the AI creates memories.",
+    _Action("ltm_summarization", "memory", "LTM Summarization Prompt", "The instructions the AI follows when it writes a memory.",
             _method("_act_ltm_summarization", wants_profile=True), _own_ltm_creating,
             bulk=_Bulk(_bulk_modal("ProfileLTMSummarizationModal",
                                    action_key="update_prompts", pass_borrowed=False,
@@ -1323,7 +1337,7 @@ PROFILE_ACTIONS = (
     _Action("manage_fixed_examples", "training", "Fixed Examples",
             "Examples of how the character speaks, sent with every reply.",
             _method("_act_manage_fixed_examples", wants_profile=True), _own),
-    _Action("style_guide", "training", "Style Guide", "View, turn on or off, or regenerate the style guide written from training examples.",
+    _Action("style_guide", "training", "Style Guide", "The style guide written from training examples: view, turn on or off, or regenerate it.",
             _method("_act_style_guide", wants_profile=True), _own),
     _Action("manage_lore", "training", "Lorebook", "What the character knows, handed to it when a keyword comes up.",
             _method("_act_manage_lore", wants_profile=True), _own),
@@ -1341,21 +1355,21 @@ PROFILE_ACTIONS = (
     _Action("publish", "sharing",
             lambda v: "Unpublish from Library" if v.cog.library._is_profile_public(
                 v.user_id, v.profile_name) else "Publish to Library",
-            "List this profile in the Public Library, rating it first if it needs one.",
+            "Whether it is listed in the Public Library, rated first if it needs a rating.",
             _method("_handle_publish"), _shareable, menu_label="Publish / Unpublish"),
     _Action("share", "sharing", "Share Profile",
-            "Offer it to people you choose, as a borrow that follows your edits.",
+            "A borrow offered to people you choose; it follows your edits.",
             _method("_handle_share"), _shareable),
     _Action("clone", "sharing", "Send as Clone",
-            "Offer it as an independent copy, without memories, that never follows your edits.",
+            "An independent copy, without memories, that never follows your edits.",
             _method("_handle_share", True), _shareable),
     _Action("borrowers", "sharing", "Borrowers",
-            "See who borrows it, and withdraw it from them.",
+            "Who borrows it, and withdrawing it from them.",
             _method("_handle_borrowers"), _shareable),
     # No bulk form, which is also what keeps it out of /settings -> Defaults: one intro
     # stamped across forty characters describes none of them.
     _Action("library_intro", "sharing", "Library Intro",
-            "Write the introduction shown on this profile's Public Library listing.",
+            "The introduction shown on this profile's Public Library listing.",
             _method("_act_library_intro"), _own),
 
     # --- Misc (neither identity nor an operation on the profile) ---
@@ -1375,7 +1389,7 @@ PROFILE_ACTIONS = (
     # channel sees -- stays `_own` and stays inside the hidden persona tab: presenting
     # someone else's character under a different face is a different act from picking
     # the emoji that sits on your own screen while it types.
-    _Action("error_response", "misc", "Custom Error Message", "Set the message shown when generation fails.",
+    _Action("error_response", "misc", "Custom Error Message", "The message shown when generation fails.",
             _method("_act_error_response", wants_profile=True),
             bulk=_Bulk(_bulk_method("_bulk_error_response"), scope="all",
                        keys=("error_response",))),
@@ -1390,7 +1404,7 @@ PROFILE_ACTIONS = (
     # (`author_config`): the setting shapes the format the prompt asks for, and a borrower
     # cannot change the prompt. No `render`: it has no line on the dashboard.
     _Action("line_spacing", "misc", "Line Spacing",
-            "Remove the blank lines a model pads replies with.",
+            "Removes the blank lines a model pads replies with.",
             _open_screen("line_spacing"), _own,
             screen=_Screen(
                 _Toggle("line_spacing_enabled", "Remove Blank Lines"),
@@ -1441,13 +1455,14 @@ def _glued(line: str) -> str:
 
 
 class ProfileManageView(BlockedGuard, ui.LayoutView):
-    """The profile dashboard, in Components V2: every tab a section of its own -- its settings,
-    with a ✏️ that opens its dropdown in its place -- under the name and avatar.
+    """The profile dashboard, in Components V2: Home under the name and avatar, then the one
+    category open -- each setting with its value and a line on what it does, its own dropdown,
+    and under that the "What would you like to do?" dropdown that changes category. Home's
+    own dropdown (rename, delete...) is always under it.
 
-    The sections are the tab strip, so they cost it nothing: ten sections and the header come
-    to 35 of Discord's 40 components, the open one's dropdown taking its button's place, and
-    the row under them the rest. A component more on the panel needs one taken off first --
-    `LayoutView` refuses the 41st inside `_build_view`, and the dashboard does not open.
+    One category at a time keeps the panel well inside Discord's 40 components, but a
+    component more than `LayoutView` takes is refused inside `_build_view`, and the
+    dashboard does not open.
 
     The V2 flag never comes off a message, so every screen this one swaps itself for is V2
     as well (`PanelView`): Token Advice, a setting's own screen, Content Safety, and what the
@@ -1481,7 +1496,8 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         # Whose profile this is in /mod, handed on to Content Safety. Kept separate from
         # self.user_id because a system profile rewrites that to the bot owner's id.
         self.mod_return_user_id = target_user_id
-        self.current_tab = "home"
+        #: The open category (never "home", which is always shown); `_build_view` settles it.
+        self.current_tab = "persona"
         self.is_read_only = self.is_system and original_interaction.user.id != owner_id
         #: The dashboard's words as `dashboard_parts` last read them: the embed (title, notes,
         #: avatar) and each tab's fields. Empty until `render`, which every paint goes through.
@@ -1509,12 +1525,23 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         return own or default_profile_avatar_url(self.profile_name)
 
     def _section_text(self, tab: str, actions: List['_Action']) -> str:
-        """A tab's `###` heading and its fields; a tab with no field names what is on it instead.
+        """A category's `###` heading, then each of its settings in the dropdown's order: its
+        value (`dashboard_parts`' "settings"; the label in bold where it has none, as Share
+        does), a `-#` line on what it does, and a blank line before the next.
 
-        A field's settings share one line, ` · ` between them, its subtext and model chains
-        under it. An unnamed field, or one named as its tab, shows bare; a group of settings
-        under its bold name on a line of its own; a field holding a value alone as `Name: value`.
+        Home's is its fields as `dashboard_parts` gave them, beside the avatar: a field's
+        settings share one line, ` · ` between them, its subtext and model chains under it; an
+        unnamed field, or one named as its tab, shows bare; a group of settings under its bold
+        name on a line of its own; a field holding a value alone as `Name: value`.
         """
+        if tab != "home":
+            values = dict(self._sections.get("settings", ()))
+            blocks = []
+            for option in (a.option(self) for a in actions if a.tab == tab):
+                blocks.append(values.get(option.value) or f"**{option.label}**")
+                if option.description:
+                    blocks[-1] += f"\n-# {option.description}"
+            return f"### {tab.title()}\n" + "\n\n".join(blocks)
         fields = []
         for name, value in self._sections.get(tab, ()):
             lines = value.splitlines()
@@ -1530,18 +1557,12 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
                 fields.append(f"**{name}**\n" + "\n".join(rows))
             else:
                 fields.append(f"{name}: {rows[0]}")
-        if not fields:
-            fields.append("-# " + " · ".join(a.option(self).label for a in actions if a.tab == tab))
         return f"### {tab.title()}\n" + "\n".join(fields)
 
-    def _tab_control(self, tab: str, visible: List['_Action']) -> ui.ActionRow:
-        """A row holding `tab`'s dropdown while it is open, else its ✏️."""
+    def _home_control(self, visible: List['_Action']) -> ui.ActionRow:
         row = ui.ActionRow()
-        if tab == self.current_tab:
-            add_select(row, [a.option(self) for a in visible if a.tab == tab],
-                       self.dropdown_callback, placeholder=f"{tab.title()}: choose a setting…")
-        else:
-            add_button(row, None, self.create_nav_callback(tab), emoji="✏️")
+        add_select(row, [a.option(self) for a in visible if a.tab == "home"],
+                   self.dropdown_callback, placeholder="Home: choose a setting…")
         return row
 
     def _build_view(self):
@@ -1553,36 +1574,43 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
             self.user_id, self.profile_name, self.is_borrowed) or {}
         visible = [a for a in PROFILE_ACTIONS if a.visible(self)]
 
-        # A tab with nothing on it is not offered: every row can be gated, so a tab can
-        # empty out entirely on a borrowed profile, and its button used to open a screen
-        # with no dropdown under it at all.
+        # A category with nothing on it is not offered: every row can be gated, so one can
+        # empty out entirely on a borrowed profile, and offering it opened an empty section.
         valid_tabs = [t for t in PROFILE_TABS
                       if (t != "persona" or not self.is_borrowed)
                       and any(a.tab == t for a in visible)]
-        if self.current_tab not in valid_tabs and valid_tabs:
-            self.current_tab = valid_tabs[0]
+        categories = [t for t in valid_tabs if t != "home"]
+        if self.current_tab not in categories:
+            self.current_tab = categories[0] if categories else None
+        shown = [t for t in ("home", self.current_tab) if t in valid_tabs]
 
-        head, *texts = fit_texts([self._header(), *(self._section_text(t, visible) for t in valid_tabs)])
-        tabs = dict(zip(valid_tabs, texts))
+        head, *texts = fit_texts([self._header(), *(self._section_text(t, visible) for t in shown)])
+        tabs = dict(zip(shown, texts))
         panel = ui.Container(accent_colour=discord.Colour.blue())
-        # The avatar sets the header's height, so a title alone left a thumbnail's height of
-        # blank under it. Home's fields sit beside the avatar instead, its control under them,
-        # at the component count it had as a section of its own.
         home = tabs.pop("home", None)
-        panel.add_item(ui.Section(*(ui.TextDisplay(t) for t in (head, home) if t),
-                                  accessory=ui.Thumbnail(self._avatar())))
-        if home is not None and not self.is_read_only:
-            panel.add_item(self._tab_control("home", visible))
+        panel.add_item(ui.Section(ui.TextDisplay(head), accessory=ui.Thumbnail(self._avatar())))
+        if home is not None:
+            panel.add_item(ui.Separator())
+            panel.add_item(ui.TextDisplay(home))
+            if not self.is_read_only:
+                panel.add_item(self._home_control(visible))
         panel.add_item(ui.Separator())
-        for tab, text in tabs.items():
-            if self.is_read_only or tab == self.current_tab:
-                panel.add_item(ui.TextDisplay(text))
-                if not self.is_read_only:
-                    panel.add_item(self._tab_control(tab, visible))
-            else:
-                button = ui.Button(emoji="✏️", style=discord.ButtonStyle.secondary)
-                button.callback = self.create_nav_callback(tab)
-                panel.add_item(ui.Section(ui.TextDisplay(text), accessory=button))
+        if tabs:
+            panel.add_item(ui.TextDisplay(tabs[self.current_tab]))
+            if not self.is_read_only:
+                row = ui.ActionRow()
+                add_select(row, [a.option(self) for a in visible if a.tab == self.current_tab],
+                           self.dropdown_callback,
+                           placeholder=f"{self.current_tab.title()}: choose a setting…")
+                panel.add_item(row)
+                # Two selects back to back would read as one.
+                panel.add_item(ui.Separator())
+            # Offered read-only too: someone looking at a System profile can still browse it.
+            row = ui.ActionRow()
+            add_select(row, [discord.SelectOption(label=t.title(), value=t, description=TAB_ABOUT[t])
+                             for t in categories], self._pick_category,
+                       placeholder="What would you like to do?")
+            panel.add_item(row)
         self.add_item(panel)
         if self.is_read_only:
             return
@@ -1592,8 +1620,9 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         add_button(controls, f"Token Advice · {large}" if large else "Token Advice",
                    self._show_token_advice, emoji="💡")
         add_button(controls, "Refresh", self._repaint, emoji="🔄")
-        more = self.original_interaction.user.id in self.cog.dashboard_all_models
-        add_button(controls, "Show Fewer Models" if more else "Show More Models", self._toggle_models)
+        if self.current_tab == "params":   # the Models setting is the one it changes
+            more = self.original_interaction.user.id in self.cog.dashboard_all_models
+            add_button(controls, "Show Fewer Models" if more else "Show More Models", self._toggle_models)
         self.add_item(controls)
 
     def _token_advice(self):
@@ -1620,13 +1649,10 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         view = TokenAdviceView(self)
         await interaction.response.edit_message(view=view.framed(view.embed()))
 
-    def create_nav_callback(self, tab_name):
-        """A section's ✏️: its dropdown opens in its place, and the open one closes."""
-        async def callback(interaction: discord.Interaction):
-            self.current_tab = tab_name
-            self._build_view()
-            await interaction.response.edit_message(view=self)
-        return callback
+    async def _pick_category(self, interaction: discord.Interaction):
+        self.current_tab = interaction.data["values"][0]
+        self._build_view()
+        await interaction.response.edit_message(view=self)
 
     async def _refresh_dashboard(self, interaction: Optional[discord.Interaction] = None):
         """Repaint the dashboard on the message the view owns, from what is stored now.

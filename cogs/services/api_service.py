@@ -31,7 +31,7 @@ from ..utils.helpers import (_format_api_error, billable_output_tokens, is_real_
                             resolve_google_service_tier,
                             google_thinking_caps, resolve_image_output_params,
                             resolve_image_tools, resolve_media_resolution,
-                            resolve_native_tools, resolve_openrouter_image_detail,
+                            resolve_native_tools, resolve_openrouter_image_detail, resolve_openrouter_media_resolution,
                             resolve_research_search,
                             openrouter_routing, resolve_auto_models,
                             resolve_thinking_params, system_model)
@@ -316,13 +316,14 @@ class APIService:
 
         t_params = thinking_params or {}
         p_settings = profile_settings or {}
-        # One setting, two wire shapes: Google takes a request-level mediaResolution
-        # enum, OpenRouter the coarser per-part `detail` hint. Ollama has neither and
-        # is handed nothing. Resolved here rather than at each call site because this
+        # One setting, three wire shapes: Google takes a request-level mediaResolution
+        # enum, and so does a Gemini model on OpenRouter; any other OpenRouter model gets
+        # the coarser per-part `detail` hint. Ollama has none and is handed nothing. Resolved here rather than at each call site because this
         # is the one constructor every provider goes through, and the profile config
         # it needs is already in hand.
         media_res = resolve_media_resolution(p_settings)
         image_detail = resolve_openrouter_image_detail(p_settings)
+        openrouter_media_res = resolve_openrouter_media_resolution(p_settings)
         # A MimicAI Auto model goes where the bot owner routed its tier, not the profile.
         endpoint, service_tier = openrouter_routing(self.cog, p_settings, raw_model_name)
 
@@ -371,7 +372,7 @@ class APIService:
                 return _with_key_cooldown_tracking(self.cog, model, api_key, actual_name)
             server = ({**OPENROUTER_SERVER_TOOLS, "google_search": resolve_research_search(p_settings)}
                       if research else OPENROUTER_SERVER_TOOLS)
-            model = OpenRouterModel(actual_name, api_key=api_key, system_instruction=system_instruction, thinking_params=t_params, image_detail=image_detail, service_tier=service_tier, data_collection=data_collection,
+            model = OpenRouterModel(actual_name, api_key=api_key, system_instruction=system_instruction, thinking_params=t_params, image_detail=image_detail, media_resolution=openrouter_media_res, service_tier=service_tier, data_collection=data_collection,
                                     endpoint=endpoint,
                                     tools=declarations(functions),
                                     server_tools=[server[k] for t in tools or () for k in t if k in server])

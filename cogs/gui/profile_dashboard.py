@@ -8,10 +8,13 @@ from typing import Dict, List, Set, Any, Optional, Tuple
 from ..utils.user_defaults import (
     MODEL_SLOT_PAIRS, chain_lines, model_chain, model_provider, short_model_name, subscription_chain)
 from ..utils.constants import (
-    defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, TTS_VOICE_GENDER, TTS_VOICE_CHARACTER, CONTENT_RATING_LABELS, CHANNEL_ACCESS_LABELS, CONTENT_RATING_REASON_LABELS, CONTENT_RATING_REASON_FALLBACK, CONTENT_RATING_PENDING, CONTENT_RATING_ADULT, CONTENT_RATING_EMOJI, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_VOICE, SPEECH_LANGUAGE_NAMES, IMAGE_GROUNDING_LABELS)
+    defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, TTS_VOICE_GENDER, TTS_VOICE_CHARACTER, CONTENT_RATING_LABELS, CHANNEL_ACCESS_LABELS, CONTENT_RATING_REASON_LABELS, CONTENT_RATING_REASON_FALLBACK, CONTENT_RATING_PENDING, CONTENT_RATING_ADULT, CONTENT_RATING_EMOJI, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_VOICE, SPEECH_LANGUAGE_NAMES, IMAGE_GROUNDING_LABELS,
+    MEDIA_RESOLUTIONS, INSTRUCTION_TICKS, LINE_SPACING_GAP_MODES)
 from ..utils.helpers import (
-    resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash, is_guide)
+    resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash, is_guide, is_shipped_ltm_prompt)
 from ..utils.bonds import describe as describe_bond
+from ..utils.birthdays import MONTH_NAMES, valid_birthday
+from ..utils import fixed_examples, lorebook
 
 
 def choice(value: Any) -> str:
@@ -90,6 +93,72 @@ def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[
             feature("Speech TTS", "speech_tts_enabled", speech))
 
 
+def _line(*pairs) -> str:
+    """Settings on one line, ` · ` between them, each kept whole: a line of several wraps
+    between settings, never inside one."""
+    return " \u00b7 ".join(f"{k}: {v}".replace(" ", "\u00a0") for k, v in pairs if v is not None)
+
+
+def feature_values(config: Dict[str, Any], speech_providers: Set[str]) -> Dict[str, str]:
+    """The dashboard's words for each Tools, Images and Audio setting, keyed by its
+    `PROFILE_ACTIONS` value. `feature_fields` is the card's version of the same resolves."""
+    flag = lambda value: ON if value else OFF
+    url = {"native": choice("native"), "rag": choice("rag")}.get(resolve_url_mode(config), OFF)
+    unreadable = choice("simulated") if resolve_unreadable_media_mode(config) == "simulated" else OFF
+    on = lambda key: config.get(key)
+    out = {
+        "grounding": f"Grounding: {grounding_mode_display(config).replace('`OFF`', OFF)}",
+        "url_toggle": f"URL Context: {url}",
+        "unreadable_media": f"Unreadable Attachments: {unreadable}",
+        "help_mode": f"Help Mode: {flag(on('help_mode_enabled'))}",
+        "cycle_response": f"Response Mode: {choice(str(config.get('response_mode', 'regular')).replace('_', ' '))}",
+        "time": f"Timezone: `{config.get('timezone', 'UTC')}`",
+        "typing": f"Realistic Typing: {flag(on('realistic_typing_enabled'))}",
+        "image_toggle": f"Image Generation: {flag(on('image_generation_enabled'))}",
+        "speech_settings": f"Speech: {flag(on('speech_tts_enabled'))}",
+        "tts_instructions": "TTS Instructions: `%d / 5` set" % sum(bool(config.get(k)) for k in (
+            "speech_archetype", "speech_accent", "speech_pacing", "speech_dynamics", "speech_style")),
+    }
+    neuro = [f"Neuro Engine: {flag(on('neuro_engine_enabled'))}"]
+    if on("neuro_engine_enabled"):
+        state = neuro_levels(config)
+        neuro += [" \u00b7 ".join(f"{axis.title()} {state[axis]}" for axis in pair)
+                  for pair in (("dopamine", "cortisol"), ("oxytocin", "adrenaline"))]
+    out["neuro"] = "\n".join([*neuro, f"Bonds: {flag(on('bond_engine_enabled'))}"])
+
+    default = lambda key: f"`{config[key]}`" if config.get(key) not in (None, "") else choice("default")
+    out["image_sampling"] = "**Image Sampling**\n" + _line(
+        ("Temp", default("image_temperature")), ("Top P", default("image_top_p")),
+        ("Top K", default("image_top_k")))
+    if on("image_generation_enabled"):
+        # Resolved rather than read, so this reports what the request will carry.
+        model = config.get("image_generation_model") or DEFAULT_IMAGE_MODEL
+        output = resolve_image_output_params(config, model)
+        grounded = resolve_image_tools(config, model) or image_rag_enabled(config)
+        text = _line(*((k, f"`{v}`") for k, v in (
+            ("Ratio", output.get("aspect_ratio")), ("Size", output.get("image_size")),
+            ("Quality", output.get("quality")), ("Thinking", output.get("thinking_level")),
+            ("Search", grounded and IMAGE_GROUNDING_LABELS.get(config.get("image_grounding_mode"))))
+            if v))
+        if text:
+            out["image_output"] = f"**Image Output**\n{text}"
+    if on("speech_tts_enabled"):
+        voice = config.get("speech_voice", DEFAULT_SPEECH_VOICE)
+        described = " \u00b7 ".join(d for d in (TTS_VOICE_GENDER.get(voice),
+                                                TTS_VOICE_CHARACTER.get(voice)) if d)
+        out["voice"] = f"Voice: `{voice}`" + (f" ({described})" if described else "")
+        gemini, openrouter = "gemini" in speech_providers, "openrouter" in speech_providers
+        speed = config.get("speech_speed")
+        extra = _line(*((("Temperature", f"`{config.get('speech_temperature', 1.0)}`"),) if gemini else ()),
+                      *((("Speed", f"`{speed}\u00d7`"),) if openrouter and speed is not None else ()))
+        if extra:
+            out["speech_settings"] += "\n" + extra
+        if gemini:
+            language = config.get("speech_language") or ""
+            out["speech_language"] = f"Language: {SPEECH_LANGUAGE_NAMES.get(language, language) or choice('auto-detect')}"
+    return out
+
+
 class ProfileDashboard:
     """The profile dashboard embed. Reached as `cog.profile_dashboard`."""
 
@@ -105,7 +174,8 @@ class ProfileDashboard:
         character feels about them, where Bonds is on. `all_models` lists every model
         category, where the Response chain alone is the default. `sections`, handed a dict,
         is filled with each field under the `PROFILE_TABS` tab whose settings it shows --
-        what the V2 dashboard lays out (`dashboard_parts`); a spacer goes under none.
+        what the V2 dashboard lays out (`dashboard_parts`); a spacer goes under none. Every
+        setting but Home's goes under "settings", as `(action value, its words)`.
 
         Every profile and memory read in one worker thread: a cache miss is a decrypt, and
         both dashboards repaint on every edit. Discord's own caches are read on the loop."""
@@ -138,10 +208,14 @@ class ProfileDashboard:
                     self.cog.content_rating.is_held(user_id, profile_name),
                     self.cog.library.distribution_of(user_id, profile_name), ids,
                     self.cog.user_settings.provider_preference(user_id),
-                    self.cog.storage_manager.subscription_payer(guild_id, user_id))
+                    self.cog.storage_manager.subscription_payer(guild_id, user_id),
+                    self.cog.profile_manager._get_profile_prompts(eff_owner, eff_name) or {},
+                    not is_shipped_ltm_prompt(
+                        self.cog.profile_manager.resolve_ltm_summarization_instructions(user_id, profile_name),
+                        self.cog.profile_manager._default_ltm_summarization_instructions()))
         (is_borrowed, effective_owner_id, effective_profile_name, config, born, ltm_count, train_count,
          held, appearance_data, enforced, (verdict, verdict_reason), awaiting_rating,
-         (is_public, borrowers), (pid_a, pid_b), preferred, paid) = await asyncio.to_thread(_read)
+         (is_public, borrowers), (pid_a, pid_b), preferred, paid, prompts, custom_summary) = await asyncio.to_thread(_read)
 
         embed = discord.Embed(title=f"Profile Dashboard: '{profile_name}'", color=discord.Color.blue())
 
@@ -181,7 +255,7 @@ class ProfileDashboard:
 
         add("home", "Profile Type", value=profile_type, inline=True)
         add("home", "Created", value=created_display, inline=True)
-        add("persona", "Display Name", value=f"`{display_name}`", inline=True)
+        add(None, "Display Name", value=f"`{display_name}`", inline=True)
         if held is not None:
             add(None, f"How {display_name} feels about you"[:256],
                 value=describe_bond(held.get(_get_user_hash(viewer_id))), inline=False)
@@ -219,7 +293,7 @@ class ProfileDashboard:
         # The owner's reach; on a borrow the count would be the source's.
         if borrowers and not is_borrowed:
             library_value += f"\n{borrowers} borrowing"
-        add("sharing", "Public Library", library_value, True)
+        add(None, "Public Library", library_value, True)
         embed.add_field(name="\u200b", value="\u200b", inline=True)
 
         if verdict == CONTENT_RATING_PENDING and verdict_reason and not awaiting_rating:
@@ -283,9 +357,9 @@ class ProfileDashboard:
             model_lines.extend(chain_lines(label, primary, fallbacks, shown))
 
         add(None, "Models", "\n".join(model_lines)[:1024], False)
-        # The dashboard's category labels in italics, under its own bold field labels.
-        add("params", "Models", "\n".join(re.sub(r"^\*\*(.+?)\*\*", r"*\1*", line)
-                                         for line in model_lines)[:1024], False, card=False)
+        # The dashboard's category labels in italics, under its own bold setting label.
+        values = {"models": "**Models**\n" + "\n".join(
+            re.sub(r"^\*\*(.+?)\*\*", r"*\1*", line) for line in model_lines)}
 
         gen_val = (
             f"Temp: `{temp}`\n"
@@ -303,9 +377,11 @@ class ProfileDashboard:
                 ("Freq P", "frequency_penalty"), ("Pres P", "presence_penalty"),
                 ("Rep P", "repetition_penalty"), ("Min P", "min_p"), ("Top A", "top_a")))
             add(None, "Advanced Sampling", adv_val, True)
-        # One field on the dashboard: the sampling parameters, whichever the provider takes.
-        add("params", "Generation Parameters", gen_val + (f"\n{adv_val}" if adv_val else ""), False,
-            card=False)
+        values["gen_params"] = "**Generation**\n" + _line(("Temp", f"`{temp}`"), ("Top P", f"`{top_p}`"),
+                                                         ("Top K", f"`{top_k}`"))
+        if adv_val:
+            values["adv_params"] = "**Advanced Sampling**\n" + _line(
+                *(line.split(": ", 1) for line in adv_val.splitlines()))
 
         t_summary_raw = config.get("thinking_summary_visible", "off").lower()
         t_summary = ON if t_summary_raw == "on" else OFF
@@ -319,7 +395,8 @@ class ProfileDashboard:
             f"Budget: {budget_display}"
         )
         add(None, "Thinking/Reasoning", thinking_val, True)
-        add("params", "Reasoning", thinking_val, False, card=False)
+        values["thinking_params"] = "**Reasoning**\n" + _line(
+            ("Summary", t_summary), ("Effort", choice(thinking["thinking_level"])), ("Budget", budget_display))
         if not providers["primary_model"] - {"gemini"}:
             # A blank third, where Advanced Sampling would be: Discord fills a row with up to
             # three inline fields, so without it Tools would be pulled up beside Thinking.
@@ -329,26 +406,24 @@ class ProfileDashboard:
         # MimicGuide reads the documentation whatever its stored switch says (`is_guide`).
         shown = {**config, "help_mode_enabled": True} if is_guide(user_id, profile_name) else config
         tools, behaviour, images, speech = feature_fields(shown, providers["speech_model"])
-        add("tools", "Tools", tools[:1024], True)
+        add(None, "Tools", tools[:1024], True)
         add(None, "Behaviour", behaviour[:1024], True)
-        add("tools", "Behaviour", behaviour[:1024], False, card=False)
         add(None, "Media", f"{images}\n{speech}"[:1024], False)
-        add("images", "", images[:1024], False, card=False)
-        add("audio", "", speech[:1024], False, card=False)
+        values.update(feature_values(shown, providers["speech_model"]))
 
         train_val = (
             f"Count: `{train_count}`\n"
             f"Context Size: `{train_ctx}`\n"
             f"Relevance Threshold: `{train_rel}`"
         )
-        add("training", "Training Examples", train_val, True)
+        add(None, "Training Examples", train_val, True)
 
         synopsis_status = ON if always_reads_synopsis(config) else OFF
         stm_val = (
             f"Length: `{config.get('stm_length', defaultConfig.CHATBOT_MEMORY_LENGTH)}`\n"
             f"Always Read Synopsis: {synopsis_status}"
         )
-        add("memory", "Short-Term Memory", stm_val, True)
+        add(None, "Short-Term Memory", stm_val, True)
 
         ltm_ctx = config.get("ltm_context_size", 3)
         ltm_rel = config.get("ltm_relevance_threshold", 0.75)
@@ -370,7 +445,64 @@ class ProfileDashboard:
             f"Relevance Threshold: `{ltm_rel}`\n"
             f"Memory Search: {recall_status}"
         )
-        add("memory", "Long-Term Memories", ltm_val, True)
+        add(None, "Long-Term Memories", ltm_val, True)
+
+        # The rest of the dashboard's settings, each under the action that changes it. A setting
+        # with no state of its own (Share, Clone) has none here and shows its label alone.
+        persona = prompts.get("persona") or {}
+        decrypt = self.cog.storage_manager._decrypt_data
+        # A box holds text, however it is stored: a string, or a list of them.
+        filled = lambda v: any(str(decrypt(x) or "").strip() for x in (v if isinstance(v, list) else [v]))
+        sections_of_persona = [k for k in self.cog.persona_modal_sections_order if k != "appearance"]
+        guidance = [k for k, *rest in INSTRUCTION_TICKS if rest[-1]]
+        birthday = valid_birthday(prompts.get("birthday"))
+        error = str(config.get("error_response") or "An error has occurred.").replace("`", "'")
+        gap = lambda key: choice(config.get(key) if config.get(key) in LINE_SPACING_GAP_MODES else "merge")
+        values.update({
+            "edit_persona": "Persona: `%d / %d` written" % (
+                sum(filled(persona.get(k)) for k in sections_of_persona), len(sections_of_persona)),
+            "edit_instructions": "Instructions: `%d / 4` written" % sum(
+                filled(part) for part in (prompts.get("ai_instructions") or [])[:4]),
+            "view_guidance": "Guidance: `%d / %d` on" % (sum(bool(prompts.get(k)) for k in guidance), len(guidance)),
+            "edit_appearance": f"Display Name: `{display_name}`\nAvatar: "
+                               + choice("custom" if appearance_data.get("custom_avatar_url") else "default"),
+            "birthday": "Birthday: " + (f"`{birthday['day']} {MONTH_NAMES[birthday['month'] - 1]}"
+                                        + (f" {birthday['year']}" if birthday.get("year") else "") + "`"
+                                        if birthday else choice("not set")),
+            "media_resolution": "Media Input Resolution: " + choice(next(
+                (l for v, l, _d in MEDIA_RESOLUTIONS if v == str(config.get("media_input_resolution") or "")),
+                "Model default")),
+            "stm_params": "**Short-Term Memory**\n" + _line(
+                ("Length", f"`{config.get('stm_length', defaultConfig.CHATBOT_MEMORY_LENGTH)}`"),
+                ("Always Read Synopsis", synopsis_status)),
+            "manage_ltm": "Long-Term Memories: " + (f"`{ltm_count:,} / {defaultConfig.LIMIT_LTM:,}` in this server"
+                                                    if guild_id else f"`{ltm_count:,}` in all servers"),
+            "ltm_settings": "**Memory Settings**\n" + _line(
+                ("Auto-Creation", ltm_status), ("Auto-Recall", auto_recall_status), ("Memory Search", recall_status)),
+            "ltm_params": "**LTM Parameters**\n" + _line(
+                ("Every", f"`{config.get('ltm_creation_interval', 10)}` replies"), ("Context Size", f"`{ltm_ctx}`"),
+                ("Relevance Threshold", f"`{ltm_rel}`")),
+            "ltm_summarization": "LTM Summarization Prompt: " + choice("custom" if custom_summary else "default"),
+            "manage_training": f"Training Examples: `{train_count}`",
+            "manage_fixed_examples": f"Fixed Examples: `{len(fixed_examples.entries(prompts.get('fixed_examples')))}`",
+            "style_guide": f"Style Guide: {ON if prompts.get('style_guide_enabled') else OFF}",
+            "manage_lore": f"Lorebook: `{len(lorebook.entries(prompts.get('lorebook')))}` entries",
+            "train_params": "**Training Parameters**\n" + _line(
+                ("Context Size", f"`{train_ctx}`"), ("Relevance Threshold", f"`{train_rel}`")),
+            "publish": f"Public Library: {library_value}".replace("\n", " \u00b7 "),
+            "borrowers": f"Borrowers: `{borrowers}`",
+            "library_intro": "Library Intro: " + (ON if config.get("library_intro") else OFF),
+            "error_response": f"Custom Error Message: `{error[:60]}`",
+            "generation_visual": f"Placeholder: {config.get('placeholder_emoji') or choice('default')}",
+            "line_spacing": "Line Spacing: " + (ON if config.get("line_spacing_enabled") else OFF)
+                            + ("\n" + _line(("Opening", gap("line_spacing_opening")),
+                                            ("Closing", gap("line_spacing_closing")),
+                                            ("Markdown", choice("merge" if config.get("line_spacing_markdown") == "merge"
+                                                                else "protect")))
+                               if config.get("line_spacing_enabled") else ""),
+        })
+        if sections is not None:
+            sections["settings"] = list(values.items())
 
         if appearance_data.get("custom_avatar_url"):
             embed.set_thumbnail(url=appearance_data["custom_avatar_url"])
