@@ -1455,7 +1455,7 @@ def _glued(line: str) -> str:
 
 
 class ProfileManageView(BlockedGuard, ui.LayoutView):
-    """The profile dashboard, in Components V2: Home under the name and avatar, then the one
+    """The profile dashboard, in Components V2: Home under the name, with the avatar beside it, then the one
     category open -- each setting with its value and a line on what it does, its own dropdown,
     and under that the "What would you like to do?" dropdown that changes category. Home's
     own dropdown (rename, delete...) is always under it.
@@ -1588,10 +1588,12 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
         tabs = dict(zip(shown, texts))
         panel = ui.Container(accent_colour=discord.Colour.blue())
         home = tabs.pop("home", None)
-        panel.add_item(ui.Section(ui.TextDisplay(head), accessory=ui.Thumbnail(self._avatar())))
-        if home is not None:
+        if home is None:   # no Home on it: the avatar stays with the name
+            panel.add_item(ui.Section(ui.TextDisplay(head), accessory=ui.Thumbnail(self._avatar())))
+        else:
+            panel.add_item(ui.TextDisplay(head))
             panel.add_item(ui.Separator())
-            panel.add_item(ui.TextDisplay(home))
+            panel.add_item(ui.Section(ui.TextDisplay(home), accessory=ui.Thumbnail(self._avatar())))
             if not self.is_read_only:
                 panel.add_item(self._home_control(visible))
         panel.add_item(ui.Separator())
