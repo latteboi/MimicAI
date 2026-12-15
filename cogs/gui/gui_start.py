@@ -152,14 +152,14 @@ WIZARD_STEPS = (
     _Step("provider", "Create your account",
           ("1. Getting Started", "API Keys and Where They Apply"),
           lambda s: bool(s["provider"]), repeatable=True,
-          done_detail=lambda s: PROVIDER_CHOICES.get(s["provider"], s["provider"])),
+          done_detail=lambda s: f"`{PROVIDER_CHOICES.get(s['provider'], s['provider'])}`"),
     _Step("key", "Add your API key",
           ("1. Getting Started", "API Keys and Where They Apply"),
           # In a server you run, not done until it has a key: Personal alone runs no session
           # here, and step 4 would refuse with nothing pointing back to this one.
           lambda s: s["has_key"] and (s["server_key"] or not s["is_admin"]), requires="provider",
           actions=("_act_get_key", "_act_paste_key"),
-          done_detail=lambda s: s["key_detail"] or "using this server's key"),
+          done_detail=lambda s: f"`{s['key_detail']}`" if s["key_detail"] else "using this server's key"),
     # Done once a character has something written: a borrow and a Generate draft arrive
     # that way, and a blank `/profile create` is not yet a character to talk to.
     _Step("profile", "Get a character",
@@ -241,7 +241,7 @@ def _permission_lines(flags: List[str]) -> str:
 
 def _permission_warning(mine: List[str], children: List[Tuple[str, Optional[List[str]]]]) -> str:
     """The banner's warning: what each bot lacks in this channel, and what that stops."""
-    parts = ["⚠️ **Missing permissions in this channel.** An admin can grant them in the "
+    parts = ["**Missing permissions in this channel.** An admin can grant them in the "
              "channel's **Permissions** settings."]
     if mine:
         parts.append("**Me:**\n" + _permission_lines(mine))
@@ -309,12 +309,12 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
             slots = [s for s in (keys_data.get("slots") or {}).values()
                      if isinstance(s, dict) and s.get("key")]
             names = {"gemini": "Gemini", "openrouter": "OpenRouter"}
-            labels = [f"Subscription · {tier_name(sub.get('tier'))}"] if subscribed else []
+            labels = [f"Subscription, {tier_name(sub.get('tier'))}"] if subscribed else []
             for provider in sorted({s.get("provider", "?") for s in slots},
                                    key=lambda p: (p != "openrouter", p)):
                 mine = [s for s in slots if s.get("provider", "?") == provider]
                 tiers = "/".join(sorted({str(s.get("tier", "free")).title() for s in mine}))
-                label = f"{names.get(provider, provider)} · {tiers} tier"
+                label = f"{names.get(provider, provider)}, {tiers} tier"
                 if (provider == "gemini" and not gemini_open_here
                         and not any(is_paid_gemini_slot(s) for s in mine)):
                     label += " (not used in servers or Global Chat)"
@@ -399,6 +399,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
     # Every key added here is Personal; the picker under the key step is for servers.
     _OFFER_PERSONAL = False
     strip_on_timeout = True
+    ruled = True
 
     def __init__(self, cog: "MimicCog", interaction: discord.Interaction,
                  state: Dict[str, Any]):
@@ -526,7 +527,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
                     "when you reach it.")
 
         guild, channel = s["guild"], s["channel"]
-        where = f"**You're in** #{getattr(channel, 'name', 'this channel')} on **{guild.name}**\n"
+        where = f"**You're in** `#{getattr(channel, 'name', 'this channel')}` on `{guild.name}`\n"
         # A subscription is assigned to a server like any key, so where it is sold it is named.
         what = "subscription or API key" if s.get("sells") else "API key"
         if s["server_has_key"]:
@@ -546,8 +547,8 @@ class StartWizardView(KeyScopeMixin, PanelView):
             pitch = ("" if s["server_has_key"]
                      else "\n\n" + (SERVER_KEY_UNASSIGNED.format(server=guild.name)
                                     if s.get("usable_slot") else server_key_pitch(s.get("sells"))))
-            return f"{where}**Your role** Server administrator\n{key_line}{pitch}"
-        role = "**Your role** Member (not an administrator)\n"
+            return f"{where}**Your role** `Server administrator`\n{key_line}{pitch}"
+        role = "**Your role** `Member`, not an administrator\n"
         # Who may seat a character, said on the step that seats one, and on Home until one is.
         if (self.focus.key != "seat") if self.focus else s["seated"]:
             return f"{where}{role}{key_line}"
@@ -556,17 +557,17 @@ class StartWizardView(KeyScopeMixin, PanelView):
                     "can add them here yourself.")
         else:
             note = ("Only admins can add characters to this channel.\n\n"
-                    "**Want somewhere to test freely?** Make your own server. It's free "
-                    "and takes about thirty seconds (**+** in your server list → *Create My "
-                    "Own*). You'll be its admin, and `/invite` adds me to it. Your profiles "
-                    "come with you: they belong to you, not to a server.")
+                    "**To test freely,** make your own server. It's free and takes about "
+                    "thirty seconds (**+** in your server list → *Create My Own*). You'll be "
+                    "its admin, and `/invite` adds me to it. Your profiles come with you: "
+                    "they belong to you, not to a server.")
         return f"{where}{role}{key_line}\n\n{note}"
 
     def _mark(self, step: _Step) -> str:
         if self._done(step):
             return "✅"
         if not step.available(self.state):
-            return "🔒" if step.in_context(self.state) else "↗️"
+            return "🔒"
         return "⬜"
 
     def _checklist(self, left_only: bool = False) -> str:
@@ -576,26 +577,22 @@ class StartWizardView(KeyScopeMixin, PanelView):
             mark = self._mark(step)
             if left_only and mark == "✅":
                 continue
+            line = f"{mark} **{number}. {step.title}**"
             if mark == "✅":
                 detail = step.done_detail(self.state) if step.done_detail else ""
+                line += f": {detail}" if detail else ""
             elif mark != "⬜":
-                detail = step.blocker(self.state)
-            else:
-                detail = "← you are here" if step is focus else ""
-            padded = f"{mark} **{number}. {step.title}**"
-            lines.append(f"{padded}  ·  {detail}" if detail else padded)
+                line += f": {step.blocker(self.state)}"
+            elif step is focus:
+                line += " ← you are here"
+            lines.append(line)
         return "\n".join(lines)
 
     def _step_text(self, step: _Step) -> str:
-        """The focused step's field: what to do, then where it stands."""
-        parts = [step.blurb(self.state)]
-        mark = self._mark(step)
-        if mark == "✅":
-            detail = step.done_detail(self.state) if step.done_detail else ""
-            parts.append("✅ **Done**" + (f" · {detail}" if detail else ""))
-        elif mark != "⬜":
-            reason = step.blocker(self.state)
-            parts.append(f"{mark} **Not yet** — {reason[0].upper()}{reason[1:]}.")
+        """The focused step's field: what to do, or once done how to change it. Where it
+        stands, and why it is shut, are the checklist's line and not said twice."""
+        parts = [(WIZARD_COPY.get(f"{step.key}_done") if self._mark(step) == "✅" else None)
+                 or step.blurb(self.state)]
         if step.key == "key" and self.selected_slot:
             parts.append("**In use:** " + _fit_list(self._scope_labels(self.selected_scopes),
                                                     ", ", 300))
@@ -619,7 +616,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
         e = discord.Embed(title="Getting Started", description=self._banner(),
                           color=(discord.Color.green() if done == len(WIZARD_STEPS)
                                  else discord.Color.blurple()))
-        e.add_field(name=f"Setup — {done} of {len(WIZARD_STEPS)} done",
+        e.add_field(name=f"Setup: {done} of {len(WIZARD_STEPS)} done",
                     value=self._checklist(), inline=False)
         e.add_field(name=f"Step {WIZARD_STEPS.index(focus) + 1}. {focus.title}",
                     value=self._step_text(focus), inline=False)
@@ -659,7 +656,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
             for button in self._action_buttons(focus):
                 self.add_item(button)
         if done and self.step_key and self._next_incomplete() is not None:
-            add_button(self, "Next step ▸", self._act_next,
+            add_button(self, "Next step", self._act_next,
                        style=discord.ButtonStyle.primary, row=0)
         if focus.key == "key" and self.selected_slot and self.admin_guilds:
             self._add_scope_select(row=1, placeholder="Use this key in servers you run...")
@@ -668,9 +665,8 @@ class StartWizardView(KeyScopeMixin, PanelView):
         for number, step in enumerate(WIZARD_STEPS, start=1):
             options.append(discord.SelectOption(
                 label=f"{self._mark(step)} {number}. {step.title}"[:100], value=step.key,
-                description=step.blurb(self.state).replace("**", "").split("\n")[0][:100] or None,
-                default=step is focus))
-        add_select(self, options, self._act_pick_step, placeholder="Jump to a step...", row=2)
+                description=step.blurb(self.state).replace("**", "").split("\n")[0][:100] or None))
+        add_select(self, options, self._act_pick_step, placeholder="Jump to step...", row=2)
 
         add_button(self, "🔄 Refresh", self._act_refresh, style=discord.ButtonStyle.secondary,
                    row=3)
@@ -733,7 +729,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
         "_act_create_account": ("Create Account", discord.ButtonStyle.success),
         "_act_terms": ("📜 Read the Terms", discord.ButtonStyle.secondary),
         "_act_library": ("🏛️ Browse Library", discord.ButtonStyle.success),
-        "_act_generate": ("✨ Generate one", discord.ButtonStyle.primary),
+        "_act_generate": ("Generate one", discord.ButtonStyle.primary),
         "_act_cast": ("Open Cast Editor", discord.ButtonStyle.success),
     }
 
@@ -744,21 +740,13 @@ class StartWizardView(KeyScopeMixin, PanelView):
         chosen = "openrouter" if chosen == PROVIDER_SUBSCRIPTION else chosen
         return [chosen] if chosen in KEY_PAGES else list(KEY_PAGES)
 
-    def _provider_buttons(self) -> List[ui.Button]:
-        """A switch of provider, one button per choice offered, the recommended first."""
-        buttons = []
-        for n, provider in enumerate(offered_providers(self.cog.subscriptions.sells)):
-            btn = ui.Button(label=PROVIDER_CHOICES[provider] + (" (recommended)" if n == 0 else ""),
-                            emoji="⭐" if provider == PROVIDER_SUBSCRIPTION else None, row=0,
-                            style=discord.ButtonStyle.success if n == 0 else discord.ButtonStyle.secondary)
-            btn.callback = lambda i, p=provider: self._prefer(i, p)
-            buttons.append(btn)
-        return buttons
-
     def _action_buttons(self, step: _Step) -> List[ui.Button]:
         if step.key == "provider":
             if self._done(step):
-                return self._provider_buttons()
+                # The form again, as only the provider: the Terms are not asked twice.
+                change = ui.Button(label="Change provider", row=0, style=discord.ButtonStyle.secondary)
+                change.callback = self._act_create_account
+                return [change]
             return [self._make_action_button(name) for name in ("_act_create_account", "_act_terms")]
         if step.key != "key":
             return [self._make_action_button(name) for name in step.actions]
@@ -784,10 +772,10 @@ class StartWizardView(KeyScopeMixin, PanelView):
             name = MODEL_PROVIDERS[provider]
             # A link: Discord opens it, and no interaction reaches us.
             if provider == "openrouter" and openrouter_signin.enabled():
-                buttons.append(ui.Button(label="Sign in with OpenRouter ↗", row=0,
+                buttons.append(ui.Button(label="Sign in with OpenRouter", row=0,
                                          url=self._sign_in_link()))
             else:
-                buttons.append(ui.Button(label=f"Get {name} key ↗" if named else "Get a key ↗",
+                buttons.append(ui.Button(label=f"Get {name} key" if named else "Get a key",
                                          row=0, url=KEY_PAGES[provider]))
             paste = ui.Button(label=f"🔑 Paste {name} key" if named else "🔑 Paste key",
                               style=discord.ButtonStyle.success, row=0)
@@ -929,15 +917,6 @@ class StartWizardView(KeyScopeMixin, PanelView):
         await self.cog.send_legal(interaction, LEGAL_DOCUMENTS,
                                   "MimicAI Terms of Service & Privacy Policy")
 
-    async def _prefer(self, interaction: discord.Interaction, provider: str):
-        """A provider button, which switches an account's provider. One left on a wizard
-        drawn before its account was deleted opens the Create Account form instead: an
-        account is never made without the Terms accepted."""
-        if not self.cog.user_settings.is_registered(self.user_id):
-            await interaction.response.send_modal(CreateAccountModal(self))
-            return
-        await self._choose(interaction, provider)
-
     async def _choose(self, interaction: discord.Interaction, provider: str):
         """Asked here, stored by the setter Override Defaults uses, and changed in either.
         The first answer registers the user: see `UserSettings.is_registered`."""
@@ -994,7 +973,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: ui.Item):
         print(f"Error in StartWizardView: {type(error).__name__}({error})")
         try:
-            message = "Something went wrong there. Try again, or run `/start` again."
+            message = "That didn't work. Try again, or run `/start` again."
             if interaction.response.is_done():
                 await interaction.followup.send(embed=text_embed(message), ephemeral=True)
             else:
@@ -1092,12 +1071,10 @@ _ACCOUNT_PROVIDERS = {
     "gemini": ("Google", "Your own key. Google's models only; needs billing on."),
 }
 
-#: What Create Account must have ticked, every one. An account is 18+ (Terms 1), as
-#: OpenRouter's and Google's API terms are; Discord tells a bot nothing of a user's age
-#: (only `nsfw` commands are gated on it), so the tick is the user's word.
-_CONSENTS = {"terms": "I accept the Terms of Service",
-             "privacy": "I have read the Privacy Policy",
-             "age": "I am 18 or older"}
+#: What Create Account must have ticked. An account is 18+ (Terms 1), as OpenRouter's and
+#: Google's API terms are; Discord tells a bot nothing of a user's age (only `nsfw` commands
+#: are gated on it), so the tick is the user's word.
+_CONSENT = "I am 18 or older and agree to the Terms & Privacy Policy"
 
 
 class CreateAccountModal(ui.Modal):
@@ -1106,32 +1083,41 @@ class CreateAccountModal(ui.Modal):
     One form rather than an accept step ahead of the provider step, so there is never an
     account without a provider for `is_registered` to answer about. Nothing new is stored:
     `registered_at` is when the Terms were accepted, and which Terms is the version in
-    force that day.
+    force that day. Once registered the same form is only the provider, to change it: the
+    Terms are not asked twice.
     """
 
     def __init__(self, wizard: StartWizardView):
-        super().__init__(title="Create Your Account")
+        registered = wizard.cog.user_settings.is_registered(wizard.user_id)
+        super().__init__(title="Change Provider" if registered else "Create Your Account")
         self.wizard = wizard
-        self.add_item(ui.TextDisplay(WIZARD_COPY["account"].format(date=LEGAL_EFFECTIVE_DATE)))
-        self.consent = ui.CheckboxGroup(
-            min_values=len(_CONSENTS), max_values=len(_CONSENTS),
-            options=[discord.CheckboxGroupOption(label=label, value=value)
-                     for value, label in _CONSENTS.items()])
-        self.add_item(ui.Label(text="Tick all three to continue", component=self.consent))
+        self.consent = None
+        if not registered:
+            self.add_item(ui.TextDisplay(WIZARD_COPY["account"].format(date=LEGAL_EFFECTIVE_DATE)))
+            self.consent = ui.CheckboxGroup(
+                min_values=1, max_values=1,
+                options=[discord.CheckboxGroupOption(label=_CONSENT, value="agree")])
+            self.add_item(ui.Label(text="Terms & Privacy Policy", component=self.consent))
         self.offered = offered_providers(wizard.cog.subscriptions.sells)
+        current = wizard.state.get("provider") if registered else None
+        # The current choice comes ticked; one no longer offered (None, a paused subscription) leaves the first.
+        chosen = current if current in self.offered else self.offered[0]
         self.provider = ui.RadioGroup(options=[
             discord.RadioGroupOption(label=_ACCOUNT_PROVIDERS[value][0] + (" (recommended)" if n == 0 else ""),
-                                     value=value, description=_ACCOUNT_PROVIDERS[value][1], default=n == 0)
+                                     value=value, description=_ACCOUNT_PROVIDERS[value][1],
+                                     default=value == chosen)
             for n, value in enumerate(self.offered)])
         self.add_item(ui.Label(text="How your characters run", component=self.provider, description=(
             "The subscription needs no key. The others use your own."
             if PROVIDER_SUBSCRIPTION in self.offered else "Both use an API key of your own.")))
 
     async def on_submit(self, interaction: discord.Interaction):
-        # Discord enforces both, but this is where an account is made, so it is checked here.
-        if set(self.consent.values) != set(_CONSENTS) or self.provider.value not in self.offered:
+        # Discord enforces both, but this is where an account is made, so it is checked here. Read
+        # again now: the account may have been deleted since the form opened without its tick.
+        registered = self.wizard.cog.user_settings.is_registered(self.wizard.user_id)
+        if self.provider.value not in self.offered or not (registered or (self.consent and self.consent.values)):
             await interaction.response.send_message(
-                embed=text_embed("Tick all three boxes and choose a provider to create your account."), ephemeral=True)
+                embed=text_embed("Tick the box and choose a provider to create your account."), ephemeral=True)
             return
         await self.wizard._choose(interaction, self.provider.value)
 

@@ -402,18 +402,21 @@ def fit_texts(texts: Sequence[str], limit: int = V2_TEXT_LIMIT) -> List[str]:
     return [t if len(t) <= cap else t[:max(0, cap - 1)] + "…" for t in texts]
 
 
-def embed_panel(embed: discord.Embed, *, limit: int = V2_TEXT_LIMIT, room: int = 40) -> ui.Container:
+def embed_panel(embed: discord.Embed, *, limit: int = V2_TEXT_LIMIT, room: int = 40,
+                ruled: bool = False) -> ui.Container:
     """An embed's words as a V2 panel. Fields stack -- V2 has no columns -- and blank spacer
     fields are dropped; a thumbnail, else the author's icon, sits beside the title and
     description, and the image under the fields.
 
     `room` is the components the panel may use of the message's 40: past it, the fields share
-    one text display rather than one each."""
+    one text display rather than one each. `ruled` draws a `###` heading for each field's name
+    and a rule between sections, as the profile dashboard does."""
     author = f"-# {embed.author.name}" if embed.author.name else ""
     head = "\n".join(filter(None, (author, f"## {embed.title}" if embed.title else "",
                                    embed.description or "")))
     blank = lambda text: not (text or "").strip("\u200b ")
-    fields = [field.value if blank(field.name) else f"**{field.name}**\n{field.value}"
+    named = "### {}\n{}" if ruled else "**{}**\n{}"
+    fields = [field.value if blank(field.name) else named.format(field.name, field.value)
               for field in embed.fields if not (blank(field.name) and blank(field.value))]
     foot = " \u00b7 ".join(filter(None, (embed.footer.text,
                                     embed.timestamp and f"<t:{int(embed.timestamp.timestamp())}:f>")))
@@ -421,6 +424,9 @@ def embed_panel(embed: discord.Embed, *, limit: int = V2_TEXT_LIMIT, room: int =
     foot, fields = (fields[-1:], fields[:-1]) if foot else ([], fields)
     side = embed.thumbnail.url or embed.author.icon_url
     used = 1 + (3 if head and side else bool(head)) + len(fields) + len(foot) + bool(embed.image.url)
+    # A rule before each of the fields and the foot, so it costs a component apiece.
+    if ruled:
+        used += len(fields) + len(foot)
     if used > room and len(fields) > 1:
         fields = ["\n\n".join(fields)]
     panel = ui.Container(accent_colour=embed.colour)
@@ -429,10 +435,14 @@ def embed_panel(embed: discord.Embed, *, limit: int = V2_TEXT_LIMIT, room: int =
     elif head:
         panel.add_item(ui.TextDisplay(head))
     for text in fields:
+        if ruled:
+            panel.add_item(ui.Separator())
         panel.add_item(ui.TextDisplay(text))
     if embed.image.url:
         panel.add_item(ui.MediaGallery(discord.MediaGalleryItem(embed.image.url)))
     for text in foot:
+        if ruled:
+            panel.add_item(ui.Separator())
         panel.add_item(ui.TextDisplay(text))
     return panel
 
@@ -457,6 +467,8 @@ class PanelView(BlockedGuard, ui.LayoutView):
     strip_on_timeout = False
     #: Said under the words once a timeout has taken the controls away.
     timeout_message: Optional[str] = None
+    #: Whether the words are drawn as the profile dashboard's are: a heading and a rule per field.
+    ruled = False
 
     def __init__(self, *, timeout: Optional[float] = 180):
         self._panel: Optional[ui.Container] = None
@@ -512,7 +524,7 @@ class PanelView(BlockedGuard, ui.LayoutView):
         """`note`, if given, sits above the panel for this draw only: what an embed of its own
         stacked over the screen's used to say."""
         self._shown_embed, self._note = embed, note and note[:limit // 4]
-        self._panel = embed_panel(embed, limit=limit - len(self._note or ""),
+        self._panel = embed_panel(embed, limit=limit - len(self._note or ""), ruled=self.ruled,
                                   room=40 - bool(note) - len(self._grid) - len(self.controls))
         self._lay_out()
         return self

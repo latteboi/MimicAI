@@ -47,10 +47,10 @@ _STATIC_DASHBOARDS = [
                 "A five-step checklist, probed live: account, key, character, add to channel, speak",
                 "Under it, the current step's text and buttons; a dropdown jumps to any step",
                 "Steps that cannot be done from here are greyed with the reason, not hidden",
-                "Step 1 Create your account: Create Account opens a form to accept the Terms and "
-                "Privacy Policy, confirm you are 18 or older, and choose the MimicAI Subscription (recommended, where sold), "
+                "Step 1 Create your account: Create Account opens a form with one tick to accept the Terms and "
+                "Privacy Policy and confirm you are 18 or older, and choose the MimicAI Subscription (recommended, where sold), "
                 "OpenRouter or Google (paid key); submitting registers you, and nothing is stored before it. "
-                "Read the Terms opens /terms. Picked again later, the step switches provider",
+                "Read the Terms opens /terms. Picked again later, Change provider reopens the form with only the provider",
                 "Step 2 Add your API key: Get a key (link), Paste key (made your Personal key), "
                 "both providers' with None (no longer offered); with the Subscription, Choose a tier (the tiers, then Stripe; a purchase is assigned Personal, and to this server where you run it); "
                 "servers you administer, ticked in a paged dropdown and saved as ticked",

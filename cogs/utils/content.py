@@ -774,12 +774,12 @@ WIZARD_COPY = {
         "key that pays for it.\n"
         "**Your control.** `/data` exports or deletes everything stored, and can make the bot ignore "
         "your messages.\n"
-        "**Content.** MimicAI hosts no adult content.\n"
-        "**Age.** 18 or older. Under 18, you can still talk to characters in a session someone else runs.\n\n"
+        "**Content.** MimicAI hosts no adult content. Under 18, you can still talk to characters in a "
+        "session someone else runs.\n\n"
         "-# A summary of the Terms and Privacy Policy in force from {date}. **Read the Terms** shows both in full."
     ),
     # One per provider: the step says only what the provider chosen before it needs.
-    # The first line stands alone: it is the step's description in the "Jump to a step" dropdown.
+    # The first line stands alone: it is the step's description in the "Jump to step" dropdown.
     "key": {
         "subscription": (
             "Press **⭐ Choose a tier** and pay on Stripe. No API key needed.\n"
@@ -787,7 +787,7 @@ WIZARD_COPY = {
             "-# To use your own key, jump to step 1 and choose OpenRouter or Google."
         ),
         "openrouter": (
-            "Press **Get a key ↗**, then **Paste key**.\n"
+            "Press **Get a key**, then **Paste key**.\n"
             "It starts with `sk-or-` and is your **Personal** key, visible only to you. Pasted in a "
             "server you run that has no key, it becomes the server's key too.\n\n"
             "Free models cost nothing; the rest use credit bought on OpenRouter. "
@@ -795,7 +795,7 @@ WIZARD_COPY = {
         ),
         # Where the instance offers OpenRouter's sign-in (`openrouter_signin.enabled`).
         "openrouter_signin": (
-            "Press **Sign in with OpenRouter ↗** and approve MimicAI.\n"
+            "Press **Sign in with OpenRouter** and approve MimicAI.\n"
             "Your key arrives by itself as your **Personal** key, visible only to you. Have a key "
             "already? Press **Paste key**. In a server you run that has no key, it becomes the "
             "server's key too.\n\n"
@@ -803,7 +803,7 @@ WIZARD_COPY = {
             "**Never paste a key into the chat.**"
         ),
         "gemini": (
-            "Press **Get a key ↗**, then **Paste key**.\n"
+            "Press **Get a key**, then **Paste key**.\n"
             "Create the key in Google AI Studio and turn on billing for its project: keys without it "
             "are refused. It's your **Personal** key, visible only to you. Pasted in a server you run "
             "that has no key, it becomes the server's key too.\n\n"
@@ -812,7 +812,7 @@ WIZARD_COPY = {
         # None, chosen before it was retired: either key will do, and both are offered.
         "none": (
             "Add an OpenRouter or Google key. OpenRouter is the one to start with.\n"
-            "Press **Get OpenRouter key ↗** (keys start with `sk-or-`) or **Get Google key ↗** (turn on "
+            "Press **Get OpenRouter key** (keys start with `sk-or-`) or **Get Google key** (turn on "
             "billing for its project), then the matching **Paste** button. It's your **Personal** key, "
             "visible only to you. Pasted in a server you run that has no key, it becomes the server's "
             "key too.\n\n"
@@ -820,8 +820,8 @@ WIZARD_COPY = {
         ),
         "none_signin": (
             "Add an OpenRouter or Google key. OpenRouter is the one to start with.\n"
-            "Press **Sign in with OpenRouter ↗** and approve MimicAI, and the key arrives by itself. "
-            "For Google, press **Get Google key ↗**, turn on billing for its project, then **Paste "
+            "Press **Sign in with OpenRouter** and approve MimicAI, and the key arrives by itself. "
+            "For Google, press **Get Google key**, turn on billing for its project, then **Paste "
             "Google key**. Either is your **Personal** key, visible only to you. In a server you run "
             "that has no key, it becomes the server's key too.\n\n"
             "**Never paste a key into the chat.**"
@@ -836,9 +836,13 @@ WIZARD_COPY = {
     ),
     "seat": (
         "Open the Cast Editor, pick your character on the **Cast** tab, then press **Start / Update Session**.\n"
-        "Then just talk in the channel. Characters don't answer every message.\n"
         "-# Admins only, unless an admin has set the channel to **Open casting**."
     ),
+    # A done step says how to change it, not how to do it the first time.
+    "provider_done": "Press **Change provider** to switch. It's also in `/settings` → Override Defaults.",
+    "key_done": "Saved. `/settings` → API Keys changes or replaces it.",
+    "profile_done": "Press **Browse Library** or **Generate one** to add another.",
+    "seat_done": "Press **Open Cast Editor** to change who is in the channel.",
 }
 
 #: `/start`'s warning: for each permission in `BOT_PERMISSIONS`, the name Discord's settings
@@ -863,7 +867,7 @@ PERMISSION_EFFECTS = {
 #: for each choice in its dropdown, in order. A choice not offered (the subscription where it
 #: isn't sold) is left out; Session where it can't be used says why in place of its description.
 WIZARD_HOME = {
-    "intro": "Just talk in the channel: there's no command for it. Everything else starts here.",
+    "intro": "Just talk in the channel: there's no command for it.",
     "character": ("Manage a character", "Persona, models, appearance and more"),
     "session": ("Session", "This channel's cast, and how they reply"),
     "library": ("Library", "Borrow a character, or publish yours"),
@@ -872,7 +876,7 @@ WIZARD_HOME = {
     "tour": ("Using it", "Talking to characters, memory, pictures and voice, and fixing problems"),
     "help": ("Help", "The manual, MimicGuide and support tickets"),
     "setup": ("Setup", "Go back over the setup steps"),
-    "vote": "Enjoying MimicAI? A [vote]({vote}) or a [review]({review}) on Top.gg helps others find it.",
+    "vote": "A [vote]({vote}) or [review]({review}) on Top.gg helps others find MimicAI.",
 }
 
 #: The second track: things worth knowing once setup is finished. Not steps -- none of
@@ -888,10 +892,10 @@ WIZARD_TOUR = {
     ),
     "Other ways to talk": (
         "`/whisper` sends a message only one character sees, where an administrator has allowed it (`/session config` → Config → Features). "
-        "It answers in character, and its reply is ephemeral — "
-        "the exchange stays out of everyone else's view of the transcript.\n\n"
+        "It answers in character, and its reply is ephemeral, "
+        "so the exchange stays out of everyone else's view of the transcript.\n\n"
         "`/profile global_chat` is one continuous conversation with a single character, carried between servers and "
-        "DMs and kept apart from every channel session. **It runs anywhere the command does** — it is not a DM "
+        "DMs and kept apart from every channel session. **It runs anywhere the command does**, and is not a DM "
         "feature. The whole thing is one embed you write into with a button, not a stream of messages, and in a "
         "channel that embed is an ordinary visible message: 🔒 controls who may press the buttons, not who can read "
         "it.\n\n"
@@ -912,7 +916,7 @@ WIZARD_TOUR = {
         "→ **Audio** → Speech Settings.\n\n"
         "Then `!image` and `!imagine` in a channel produce pictures, and a TTS-enabled character speaks its rounds "
         "aloud. Both run on Gemini or OpenRouter models, whatever model the character thinks on.\n\n"
-        "Images can also search the web for reference photographs first — `/profile manage` → Images → Image Output."
+        "Images can also search the web for reference photographs first: `/profile manage` → Images → Image Output."
     ),
     "When something is wrong": (
         "`/help` has the manual, **Ask MimicGuide** for one question answered from the docs, **MimicGuide here** to "
@@ -951,7 +955,7 @@ DEFAULT_HELP_DOCS = {
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'I do not know where to begin.' Fix: Run `/start`.\n"
         "- Symptom: 'Which API key should I get first?' or 'Do I have to pay to use this?' Fix: OpenRouter. One key reaches a few hundred models and some of them are free to run (DeepSeek V4 0731, and OpenRouter's Free Models Router), and only models some host is known to serve without training on prompts are offered. It also runs images, speech and web search, so most people never need a second key.\n"
-        "- Symptom: 'The key step is locked.' or 'It says to run /start first.' Fix: Create your account first: press Create Account on step 1, tick the Terms and Privacy Policy, confirm you are 18 or older, and choose a provider (OpenRouter is the one to start with). It is how you set MimicAI up: nothing can be created, borrowed or saved for you before it. The key step then asks for that provider's key, or, with the Subscription chosen, shows its tiers: the Subscription needs no key of your own, OpenRouter and Google do.\n"
+        "- Symptom: 'The key step is locked.' or 'It says to run /start first.' Fix: Create your account first: press Create Account on step 1, tick the box to accept the Terms and Privacy Policy and confirm you are 18 or older, and choose a provider (OpenRouter is the one to start with). It is how you set MimicAI up: nothing can be created, borrowed or saved for you before it. The key step then asks for that provider's key, or, with the Subscription chosen, shows its tiers: the Subscription needs no key of your own, OpenRouter and Google do.\n"
         "- Symptom: 'Google refused my key.' Fix: Only a billing-enabled (paid) Google key is accepted. Turn billing on for the key's project, or choose OpenRouter instead.\n"
         "- Symptom: 'Add it to this channel is locked: needs an API key assigned to this server.' Fix: An administrator ticks the server in the key step's dropdown, or assigns a key in `/settings` -> API Keys.\n"
         "- Symptom: 'Add it to this channel is locked: needs an administrator.' Fix: Choosing a channel's cast needs server administrator permission, or Open casting. Ask an admin to run `/session config`, or make your own server to test in.\n"
