@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 from ...utils.helpers import (
     _format_history_entry, _get_user_hash, attachment_mime, attachment_tag, CUSTOM_EMOJI_PATTERN,
     image_command_prefix, image_command_prompt, is_gif_link, is_media_attachment, links_to_read,
-    URL_FETCH_PATTERN,
+    strip_history_envelope, URL_FETCH_PATTERN,
 )
 from ...utils.attachment_limits import over_attachment_limit, skipped_attachment_note
 from ...utils.http_client import get_shared_client
@@ -23,7 +23,7 @@ from ...managers.session_history import reply_quote
 from ...managers.ignored_users import IGNORED
 from ...utils.constants import (
     defaultConfig, DISCORD_NOTICE_TAG, GIF_COPIES_MAX_BYTES, GIF_PREVIEW_WAIT_SECONDS, GIF_SHEET_LABELS,
-    GIF_STILL_MAX_BYTES, GIF_STILLS_KEPT, GIF_TAG, IMAGE_SUFFIX_MIMES,
+    GIF_STILL_MAX_BYTES, GIF_STILLS_KEPT, GIF_TAG, IMAGE_SUFFIX_MIMES, MEDIA_CONTEXT_MAX_CHARS,
     ROUND_EMOJI_MAX, ROUND_MEDIA_MAX, ROUND_MEDIA_SKIPPED_NOTE, ROUND_URL_MESSAGES_MAX, STICKER_TAG,
     is_guild_admin,
 )
@@ -342,6 +342,18 @@ def labelled(media: List[Dict[str, Any]]) -> List[Any]:
     with two emojis and a sticker was three unnamed pictures to pair with names by order.
     """
     return [item for part in media for item in ((part["label"], part) if part.get("label") else (part,))]
+
+
+def media_context(lines: Sequence[str]) -> str:
+    """What a round's people wrote, for a describer to read their attachments by.
+
+    The lines are the round's turns as the log holds them, wrapped in `<Name> [ID: pid]
+    [time]:`; that envelope is for the character and means nothing to a describer, which
+    is shown the words alone. The newest are kept: the question is usually the last thing
+    said, and a long scene is not what it is being asked about.
+    """
+    text = "\n".join(line for line in (strip_history_envelope(raw or "") for raw in lines) if line)
+    return text[-MEDIA_CONTEXT_MAX_CHARS:].strip()
 
 
 def reply_snapshot(message: Any) -> Dict[str, Any]:

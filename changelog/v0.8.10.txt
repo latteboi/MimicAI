@@ -1,0 +1,17 @@
+v0.8.10 Beta — 2026-12-15 (UTC)
+Unreadable Attachments can describe every file, links that blocked the bot open more often, and `/start` and the join greeting are shorter.
+## **Added**
+- **Always On for Unreadable Attachments.** A cheap model describes every image, audio and video file before the first request, and the character is sent the description instead of the file, even if its model could read it. It reads the file by what was said beside it, and replying to a picture describes it again for your question. It costs a call whenever a file is posted. If no describer can read a file, the character is sent the file. `/profile manage` → Tools → Unreadable Attachments.
+- **Start setup and Help buttons** on the message MimicAI posts when it joins a server.
+- **A blocked link is tried again as a browser.** When a site answers a link with 403, 429 or 503, URL Context retries it once with Chrome's connection fingerprint. Sites that block on IP address or a CAPTCHA still refuse.
+## **Changed**
+- **`/start` is four steps:** provider, key, profile and cast. Talking in the channel is no longer a step.
+- **Create Account is one tick** for the Terms, Privacy Policy and your age. **Change provider** reopens the form with the provider choice alone.
+- **`/start` is easier to read,** with headings and dividers. Done steps say how to change them.
+- **The first-session prompt carries on.** After you confirm that members were told, the cast editor, `/session swap` or MimicGuide continues without being run again.
+- **Mentioning the bot outside a session** gets a shorter reply, at most once a minute per person (it was ten). A channel with a cast that isn't started says so.
+- **`/profile manage` shows one category at a time,** chosen from **What would you like to do?**, with every setting's value under it. The picture sits beside Home.
+- **Unreadable Attachments is Off, On or Always On.** On is what Simulated was: a description only when neither of the profile's models can read the file. It moved to Tools, and settings descriptions were reworded.
+## **Fixed**
+- **Gemini on OpenRouter ignored Media Input Resolution.** It is now sent. Ultra High goes as High.
+- **A follow-up whose ID came with its header was dropped.** A character that wrote the person as `ID: …` or with a closing bracket set a follow-up that never fired. The ID is now found inside what it wrote.

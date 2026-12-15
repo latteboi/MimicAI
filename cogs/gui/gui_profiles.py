@@ -1049,7 +1049,7 @@ PROFILE_ACTIONS = (
                        scope="all",
                        keys=("media_input_resolution",))),
     _Action("unreadable_media", "tools", "Unreadable Attachments",
-            "What it does with an image or audio file its models cannot read.",
+            "Whether a cheap model describes an image, audio or video file for it, and when.",
             _open_screen("unreadable_media"), render=_render_unreadable_media,
             screen=_Screen(
                 _Choice("unreadable_media_mode", "Unreadable Attachments",
@@ -1057,16 +1057,23 @@ PROFILE_ACTIONS = (
                         read=lambda c: resolve_unreadable_media_mode(c),
                         placeholder="What to do with an unreadable attachment..."),
                 note=lambda cog, owner_id: (
-                    "Reached only when **both** this profile's models refuse the file, so "
-                    "a profile whose fallback can see images never gets here. Either way "
-                    "the character is told the filename and that it cannot read the file, "
-                    "instead of falling silent for the round.\n\n"
-                    "`Simulated` has " + " \u2192 ".join(
+                    "**Off** and **On** reach a file only once **both** this profile's models "
+                    "refuse it, so a profile whose fallback can see images never gets there. "
+                    "Either way the character is told the filename and that it cannot read "
+                    "the file, instead of falling silent for the round.\n\n"
+                    "**On** has " + " \u2192 ".join(
                         f"`{clean_model_name(model)}`" for model in _describer_chain(cog, owner_id))
-                    + " read it, each only if the one before cannot, and writes the "
+                    + " read it first, each only if the one before cannot, and writes the "
                     "description into this profile's prompt only -- nobody else at the "
                     "table sees it. One call per round however many characters need it. "
-                    "With no key for any of them, the profile behaves as `Off`.")),
+                    "With no key for any of them, the profile behaves as `Off`.\n\n"
+                    "**Always On** does that for every image, audio and video file, before "
+                    "the first request, and sends the description in the file's place, "
+                    "whether or not the model could have read it. Replying to a picture "
+                    "reads it again by the question. It costs a call whenever a file is "
+                    "posted, and the file goes to the models above, not only this "
+                    "profile's. If they cannot read it, the profile is sent the file as "
+                    "it came.")),
             bulk=_Bulk(_bulk_choice(
                            "Select unreadable-attachment handling...",
                            [(label, value, desc) for value, label, desc in UNREADABLE_MEDIA_MODES],

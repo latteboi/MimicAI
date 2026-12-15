@@ -8,7 +8,7 @@ import datetime
 from typing import Awaitable, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from ...utils.constants import (
-    defaultConfig, STM_LIMIT_MAX, PLACEHOLDER_EMOJI,
+    defaultConfig, MEDIA_CONTEXT_MAX_CHARS, STM_LIMIT_MAX, PLACEHOLDER_EMOJI,
     GEMINI_FREE_TIER_BLOCKED, STATUS_SEARCHING_WEB, STATUS_READING,
 )
 from ...utils.constants import SAFETY_SETTINGS
@@ -471,7 +471,8 @@ class GlobalChatMixin:
                     msg_a_id=None, app_name=app_name, app_avatar=app_avatar,
                     state_container=state_container, participant_names=chat_participant_names,
                     log_context="global_chat", functions=functions, conversation=True,
-                    function_context=fn_ctx)
+                    function_context=fn_ctx,
+                    media_context=combined_prompt_text[-MEDIA_CONTEXT_MAX_CHARS:] if round_media else "")
             except asyncio.CancelledError:
                 if state_container.get('sending_task'):
                     state_container['sending_task'].cancel()

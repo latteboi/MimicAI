@@ -66,7 +66,7 @@ from .generation.speak import SpeakAsMixin
 from .generation.global_chat import GlobalChatMixin
 from .generation.whisper import WhisperMixin
 from .generation.image_round import ImageRoundMixin
-from .generation.triggers import (TriggerIntakeMixin, animated_parts, batched_message, labelled, referenced_message,
+from .generation.triggers import (TriggerIntakeMixin, animated_parts, batched_message, labelled, media_context, referenced_message,
                                   round_notes, said, reply_record, wakeword_position)
 from .generation.compaction import SessionCompactionMixin
 from .generation.ltm_capture import LtmCaptureMixin
@@ -1885,6 +1885,11 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                             system_note = failed_template.format(prompt=rnd.image_gen_prompt, reason=fail_reason)
                             supplementary_parts.append(system_note)
 
+                # What was said beside the files, which Always On reads them by. Only a round
+                # that has a file: most do not, and this is a regex over each of its lines.
+                round_media_context = (media_context([t[0] for t in rnd.new_round_turn_data])
+                                       if all_current_media or rnd.generated_image_path_for_round else "")
+
                 if not contents_for_api_call:
                     contents_for_api_call.append({'role': 'user', 'parts': [self.cog.global_prompts.get("KICKSTART_START", DEFAULT_KICKSTART_START)]})
 
@@ -1931,7 +1936,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     app_avatar=app_avatar, state_container=state_container,
                     participant_names=all_participant_names, log_context="multi_profile",
                     probe_label=f"  participant turn {i}", functions=functions,
-                    typing_source=typing.source if typing is not None else None)
+                    typing_source=typing.source if typing is not None else None,
+                    media_context=round_media_context)
                 response = attempt.response
 
                 reply = self._reply_text(attempt, p_settings, owner_id, profile_name, all_participant_names,

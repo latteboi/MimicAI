@@ -19,7 +19,7 @@ from ...managers.session_history import (build_history_for_participant, compacti
                                          log_as_of, pending_whispers_for_participant, round_reserve)
 from ...utils.attachment_limits import over_attachment_limit
 from .reply import reply_gen_config, reply_meta
-from .triggers import animated_parts, referenced_message, reply_record
+from .triggers import animated_parts, media_context, referenced_message, reply_record
 from .tool_loop import functions_for, ltm_auto_threshold
 from ...managers.session_state import Session
 
@@ -355,7 +355,8 @@ class RegenerationMixin:
                 history=history, gen_config=reply_gen_config(p_settings, temp, top_p, top_k),
                 msg_a_id=payload.message_id, app_name=app_name, app_avatar=app_avatar,
                 state_container=state_container, participant_names=participant_names,
-                functions=functions)
+                functions=functions,
+                media_context=media_context([t.get("content", "") for t in round_turns]) if media else "")
 
             # The post-generation phase, as the worker and global chat both run it, so the
             # message does not sit frozen on the last "Thinking" tick through the

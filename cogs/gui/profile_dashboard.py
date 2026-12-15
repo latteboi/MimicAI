@@ -9,7 +9,7 @@ from ..utils.user_defaults import (
     MODEL_SLOT_PAIRS, chain_lines, model_chain, model_provider, short_model_name, subscription_chain)
 from ..utils.constants import (
     defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, TTS_VOICE_GENDER, TTS_VOICE_CHARACTER, CONTENT_RATING_LABELS, CHANNEL_ACCESS_LABELS, CONTENT_RATING_REASON_LABELS, CONTENT_RATING_REASON_FALLBACK, CONTENT_RATING_PENDING, CONTENT_RATING_ADULT, CONTENT_RATING_EMOJI, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_VOICE, SPEECH_LANGUAGE_NAMES, IMAGE_GROUNDING_LABELS,
-    MEDIA_RESOLUTIONS, INSTRUCTION_TICKS, LINE_SPACING_GAP_MODES)
+    MEDIA_RESOLUTIONS, INSTRUCTION_TICKS, LINE_SPACING_GAP_MODES, UNREADABLE_MEDIA_MODES)
 from ..utils.helpers import (
     resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash, is_guide, is_shipped_ltm_prompt)
 from ..utils.bonds import describe as describe_bond
@@ -26,6 +26,13 @@ def choice(value: Any) -> str:
 ON, OFF = choice("on"), choice("off")
 
 
+def unreadable_pill(config: Dict[str, Any]) -> str:
+    """Unreadable Attachments as the screen's own labels name it: Off, On, Always On."""
+    mode = resolve_unreadable_media_mode(config)
+    label = next((name for value, name, _d in UNREADABLE_MEDIA_MODES if value == mode), "Off")
+    return choice(label)
+
+
 def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[str, str, str, str]:
     """The dashboard's Tools and Behaviour fields, and Media's two halves (images, speech):
     one setting to a line. The card shows the halves as one Media field; the dashboard
@@ -40,7 +47,7 @@ def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[
     url = {"native": choice("native"), "rag": choice("rag")}.get(resolve_url_mode(config), OFF)
     # Resolved, not read: the stored value can be anything an import wrote, and this has
     # to say what the profile will actually do with an attachment.
-    unreadable = choice("simulated") if resolve_unreadable_media_mode(config) == "simulated" else OFF
+    unreadable = unreadable_pill(config)
     response = str(config.get("response_mode", "regular")).replace("_", " ")
 
     image = speech = neuro = ()
@@ -104,7 +111,7 @@ def feature_values(config: Dict[str, Any], speech_providers: Set[str]) -> Dict[s
     `PROFILE_ACTIONS` value. `feature_fields` is the card's version of the same resolves."""
     flag = lambda value: ON if value else OFF
     url = {"native": choice("native"), "rag": choice("rag")}.get(resolve_url_mode(config), OFF)
-    unreadable = choice("simulated") if resolve_unreadable_media_mode(config) == "simulated" else OFF
+    unreadable = unreadable_pill(config)
     on = lambda key: config.get(key)
     out = {
         "grounding": f"Grounding: {grounding_mode_display(config).replace('`OFF`', OFF)}",

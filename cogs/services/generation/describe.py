@@ -1,26 +1,31 @@
-"""Simulated vision: a cheap model reads an attachment for a profile that cannot.
+"""Simulated vision: a cheap model reads an attachment for a profile that cannot, or, on
+Always On, for one that could.
 
-Reached only from the degrade path in `reply.py`, and only once both of a profile's own
-models have refused the attachment. The description is written into that one request and
-nowhere else -- it is never logged, never shown to a profile that did not ask for it, and
-never seen by a profile whose model read the file itself. Same rule as grounding and URL
-context: what one participant paid to fetch is that participant's context, not the room's.
+Two ways in, both from `reply.py`. On (`simulated`) waits for the degrade path: both of a
+profile's own models have refused the attachment. Always On (`always`) runs `_describe_first`
+before the first request, so the model is never sent the file. The description is written
+into that one request and nowhere else -- it is never logged, never shown to a profile
+that did not ask for it, and never seen by a profile whose model read the file itself.
+Same rule as grounding and URL context: what one participant paid to fetch is that
+participant's context, not the room's.
 
 Built like the grounding summariser, for the same reasons: one utility model, one pass,
 `run_with_fallback`'s retry policy, and a failure that costs the caller nothing but the
-description -- a profile whose describe pass fails is a profile in `off` mode, which is a
-complete behaviour rather than an error state.
+description -- a profile whose describe pass fails is a profile in `off` mode (On) or one
+sent the file as it came (Always On), each a complete behaviour rather than an error state.
 """
+import hashlib
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
 from ...utils.constants import (
     DEFAULT_MEDIA_DESCRIPTION, DESCRIBER_KEYS, SUBSCRIPTION_MODELS, MEDIA_DESCRIBER_RESOLUTION, GREEDY_SAMPLING,
-    MEDIA_DESCRIPTION_MAX_CHARS, MEDIA_DESCRIPTION_NONE,
+    MEDIA_CONTEXT_MAX_CHARS, MEDIA_DESCRIBED_ALWAYS_NOTE, MEDIA_DESCRIBER_CONTEXT,
+    MEDIA_DESCRIPTION_MAX_CHARS, MEDIA_DESCRIPTION_NONE, STATUS_THINKING,
 )
 from ...utils.constants import SAFETY_SETTINGS
-from ...utils.helpers import (resolve_thinking_params, system_model,
-                              system_settings)
+from ...utils.helpers import (describable_media, media_kinds, resolve_thinking_params, split_media_parts,
+                              swap_media_parts, system_model, system_settings)
 
 
 def _media_key(part: Any) -> Optional[str]:
@@ -56,13 +61,17 @@ def _file_name(part: Any, n: int) -> str:
     return name or f"File {n}"
 
 
-def _batch_key(parts: List[Any]) -> Optional[str]:
+def _batch_key(parts: List[Any], context: str = "") -> Optional[str]:
     """One key for the whole batch, which is the unit a round describes in.
 
     A round hands every participant the same attachments, so the second blind character
     to speak finds the first one's description already waiting. Describing per file would
     cache more tightly and cost N calls where this costs one; the batch is the unit
     because the round is.
+
+    `context` is part of it: the same picture asked about again, in a reply with another
+    question, is a new description -- the first was written for the first question. Every
+    character of one round was shown the same words, so they still share.
     """
     keys = []
     for part in parts:
@@ -70,14 +79,47 @@ def _batch_key(parts: List[Any]) -> Optional[str]:
         if key is None:
             return None
         keys.append(key)
-    return "|".join(keys) if keys else None
+    if not keys:
+        return None
+    if context:
+        keys.append("ctx:" + hashlib.blake2b(context.encode(), digest_size=8).hexdigest())
+    return "|".join(keys)
 
 
 class MediaDescriptionMixin:
-    """The describe pass for `unreadable_media_mode = simulated`."""
+    """The describe pass for `unreadable_media_mode` On and Always On."""
+
+    async def _describe_first(self, history: List[Dict[str, Any]], *, channel, p_settings: Dict,
+                              owner_id: int, user_id: int, context: str = "",
+                              meta: Optional[Dict] = None, ticking=None
+                              ) -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str], bool]:
+        """Always On: `history` with its images, audio and video replaced by a description.
+
+        Returns `(history, kinds, describer, failed)`. With nothing describable in it the
+        history comes back as it was and `failed` is False. With a describer that could not
+        answer -- no key, a refusal, a timeout -- it comes back as it was and `failed` is
+        True: the model is sent the file, as On would have, and a refusal then goes down
+        the degrade path, which is told not to ask the describer a second time.
+
+        The note and the description stand where the files did (`swap_media_parts`).
+        """
+        _, media = split_media_parts(history, describable_media)
+        if not media:
+            return history, None, None, False
+        describing = self._describe_media(
+            media, channel=channel, p_settings=p_settings, owner_id=owner_id,
+            user_id=user_id, meta=meta, context=context)
+        # Thinking, not named: a model being shown the file is the bot's business.
+        description, describer = await (ticking(STATUS_THINKING, describing) if ticking else describing)
+        if not description:
+            return history, None, None, True
+        swapped = swap_media_parts(history, describable_media, [
+            MEDIA_DESCRIBED_ALWAYS_NOTE,
+            f"<attachment_description>\n{description}\n</attachment_description>"])
+        return swapped, media_kinds(media), describer, False
 
     async def _describe_media(self, media_parts: List[Any], *, channel, p_settings: Dict,
-                              owner_id: int, user_id: int,
+                              owner_id: int, user_id: int, context: str = "",
                               meta: Optional[Dict] = None) -> Tuple[Optional[str], Optional[str]]:
         """Describe `media_parts`, as (description, model name), or (None, None).
 
@@ -89,12 +131,17 @@ class MediaDescriptionMixin:
         `meta`, when given, receives the tokens this pass cost, so the turn's trace can
         show the description as a line of its own instead of hiding it in the reply's
         numbers or leaving it out of the bill entirely.
+
+        `context` is what the round's people wrote beside the files. It is shown to the
+        describer after them, so a question about the sign in the corner is a description
+        that reads the sign.
         """
         if not media_parts:
             return None, None
 
+        context = " ".join((context or "").split())[-MEDIA_CONTEXT_MAX_CHARS:]
         cache = self.cog.media_descriptions
-        key = _batch_key(media_parts)
+        key = _batch_key(media_parts, context)
         if key and key in cache:
             # The model that answered is cached with its description: the fallback reads
             # the file when the primary cannot, and the warning under the reply has to
@@ -106,13 +153,16 @@ class MediaDescriptionMixin:
         # `contents` as a list of turns and asks each item for its `parts`; a bare media
         # dict passed as an item has no `parts`, so it arrives as an empty turn and the
         # file is dropped without a word. The model is then asked to describe
-        # attachments it was never sent, and obligingly invents some. No other text: the
-        # system instruction is the whole request, and several files each follow their
+        # attachments it was never sent, and obligingly invents some. No other text bar the
+        # round's words, last: the system instruction is the whole request, and several
+        # files each follow their
         # name, which is how the prompt tells the model to head each description. A
         # labelled file is named even alone: a GIF's sheet without its label is a bare grid.
         named = len(media_parts) > 1 or any(isinstance(p, dict) and p.get("label") for p in media_parts)
         parts = [item for n, part in enumerate(media_parts, 1)
                  for item in ((_file_name(part, n), part) if named else (part,))]
+        if context:
+            parts.append(MEDIA_DESCRIBER_CONTEXT.format(context=context))
         contents = [{"role": "user", "parts": parts}]
         # The chain the profile owner's provider ships, as their profile's own models are,
         # with that side's thinking and Hosts & Tier from /mod.

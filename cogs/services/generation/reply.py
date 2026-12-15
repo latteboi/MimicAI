@@ -79,6 +79,8 @@ class ReplyAttempt:
     #: kind they were ("images"), and who described them first, if anyone did.
     media_dropped: Optional[str] = None
     media_described_by: Optional[str] = None
+    #: Always On: the description went in before the first request, not after a refusal.
+    media_up_front: bool = False
     #: Merged into the turn's trace. Carries what the describe pass cost, which belongs
     #: on the turn that paid for it rather than inside the reply's own token counts.
     extra_meta: Dict[str, Any] = field(default_factory=dict)
@@ -294,6 +296,8 @@ def reply_meta(attempt: ReplyAttempt, *, duration: float, training_examples, ltm
         meta["media_dropped"] = attempt.media_dropped
     if attempt.media_described_by:
         meta["media_described_by"] = attempt.media_described_by
+    if attempt.media_up_front:
+        meta["media_up_front"] = True
     meta.update(attempt.extra_meta)
     return meta
 
@@ -315,7 +319,8 @@ class ReplyMixin:
                              functions: Sequence[Any] = (), private: bool = False,
                              conversation: bool = False,
                              function_context: Optional[FunctionContext] = None,
-                             typing_source: Optional[TypingSource] = None) -> ReplyAttempt:
+                             typing_source: Optional[TypingSource] = None,
+                             media_context: str = "") -> ReplyAttempt:
         """Generates with the primary, then the fallback if the primary fails.
 
         A primary that has not answered in `latency.race_after` seconds has the fallback
@@ -328,6 +333,9 @@ class ReplyMixin:
 
         `functions` is the tuple the caller built `system_instruction` with; both models
         declare it, and `tool_loop.run` answers it.
+
+        `media_context` is what the round's people wrote beside its attachments, for the
+        describer to read them with (`triggers.media_context`). Empty reads them bare.
 
         The fallback is the profile's, read through `model_chain` as every utility pass
         reads its own.
@@ -484,7 +492,27 @@ class ReplyMixin:
         primary, fallback = _Run(False, attempt.primary), None
         failed: List[_Run] = []
         raced_after = None
+        describe_failed = False
         try:
+            # Always On reads the files first, whatever the models could read, and sends the
+            # description in their place. Not when neither model could be built: a paid call
+            # with nobody to hand it to. A describer that cannot answer leaves the files in
+            # (`describe_failed`), so the profile is sent them exactly as On would have.
+            if (resolve_unreadable_media_mode(p_settings) == "always"
+                    and (attempt.primary is not None or attempt.has_fallback)):
+                try:
+                    history, kinds, describer, describe_failed = await self._describe_first(
+                        history, channel=channel, p_settings=p_settings, owner_id=owner_id,
+                        user_id=user_id, context=media_context, meta=attempt.extra_meta,
+                        ticking=ticking)
+                except Exception as e:
+                    # A bug here must not cost the reply: the files go as they came.
+                    print(f"Always On describe step: {type(e).__name__}: {e}")
+                    kinds = describer = None
+                    describe_failed = True
+                if describer:
+                    attempt.media_dropped, attempt.media_described_by = kinds, describer
+                    attempt.media_up_front = True
             probe = mem_probe.probe(probe_label, peak=False) if probe_label else contextlib.nullcontext()
             with probe:
                 winner = None
@@ -577,7 +605,8 @@ class ReplyMixin:
                     await self._retry_without_media(
                         attempt, generate_once, blind_model, history, p_settings=p_settings,
                         channel=channel, owner_id=owner_id, user_id=user_id,
-                        is_fallback=blind_model is not attempt.primary, ticking=ticking)
+                        is_fallback=blind_model is not attempt.primary, ticking=ticking,
+                        context=media_context, describe=not describe_failed)
         finally:
             # A run still going is the loser of a race, or this turn is being cancelled.
             losers = [r.task for r in (primary, fallback)
@@ -597,7 +626,8 @@ class ReplyMixin:
 
     async def _retry_without_media(self, attempt: ReplyAttempt, generate, model, history: List,
                                    *, p_settings: Dict, channel, owner_id: int, user_id: int,
-                                   is_fallback: bool, ticking=None) -> None:
+                                   is_fallback: bool, ticking=None, context: str = "",
+                                   describe: bool = True) -> None:
         """Run the turn again with the attachments taken out, and say so in their place.
 
         The reply used to be abandoned here: the profile posted its `error_response` and
@@ -607,10 +637,13 @@ class ReplyMixin:
         out, something goes in to say it was there, and the turn is asked again.
 
         What goes in depends on the profile's `unreadable_media_mode`. `off` names the
-        kind and forbids guessing; `simulated` buys a description first and hands that
-        over instead, falling back to `off` when there is no description to be had -- no
-        Google key, a refusal, a timeout. The filename is in the turn's own text either
-        way, written there when the message was taken in, for every model.
+        kind and forbids guessing; `simulated` and `always` buy a description first and
+        hand that over instead, falling back to `off` when there is no description to be
+        had -- no Google key, a refusal, a timeout. The filename is in the turn's own text
+        either way, written there when the message was taken in, for every model.
+
+        `describe` False is `always` having asked already and been refused: the answer
+        would be the same, and it would be a second wait before the note.
 
         The history is rebuilt rather than edited: the request that failed is what the
         trace and any later attempt refer to, and it has to keep saying what was sent.
@@ -622,10 +655,10 @@ class ReplyMixin:
         kinds = media_kinds(media)
         parts: List[Any] = [MEDIA_UNREADABLE_NOTE.format(kinds=kinds)]
         described_by = None
-        if resolve_unreadable_media_mode(p_settings) == "simulated":
+        if describe and resolve_unreadable_media_mode(p_settings) in ("simulated", "always"):
             describing = self._describe_media(
                 media, channel=channel, p_settings=p_settings, owner_id=owner_id,
-                user_id=user_id, meta=attempt.extra_meta)
+                user_id=user_id, meta=attempt.extra_meta, context=context)
             # Thinking, not named: a model being shown the file is the bot's business.
             description, describer = await (ticking(STATUS_THINKING, describing)
                                              if ticking else describing)

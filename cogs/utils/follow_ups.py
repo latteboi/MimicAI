@@ -77,7 +77,11 @@ def resolve(found: Optional[Dict[str, str]], log: List[Dict[str, Any]], now: flo
         return None
     known = people(log)
     who = (found.get("for") or "").strip()
-    target = who.upper() if who.upper() in known else None
+    # The ID is found inside the value, not compared to it: copied with its header around it
+    # ("ID: X", "[ID: X]", "X]") it named nobody, and the promise was dropped.
+    shown = who.upper()
+    held = [pid for pid in known if re.search(rf'(?<![A-Z0-9]){re.escape(pid)}(?![A-Z0-9])', shown)]
+    target = held[0] if len(held) == 1 else None
     if target is None:
         named = [pid for pid, name in known.items() if name.strip().lower() == who.lower()]
         target = named[0] if len(named) == 1 else None

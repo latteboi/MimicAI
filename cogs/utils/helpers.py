@@ -13,7 +13,7 @@ import functools
 import datetime
 import time
 from zoneinfo import ZoneInfo
-from typing import List, Dict, Tuple, Any, Optional, Union
+from typing import Callable, List, Dict, Tuple, Any, Optional, Union
 from urllib.parse import urlsplit
 import orjson as json
 from .constants import (
@@ -1550,40 +1550,87 @@ def unreadable_media_modality(error: Exception) -> Optional[str]:
     return None
 
 
-def split_media_parts(history: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Any]]:
+def _is_media_part(part: Any) -> bool:
+    """An attachment: a dict carrying a `mime_type` (the `{url, mime_type}` shape the round
+    builds and the `{mime_type, data}` shape a legacy path still hands over) or an object
+    with `inline_data`, which is what every adapter tests for when it converts them onto
+    the wire."""
+    if isinstance(part, dict):
+        return "mime_type" in part
+    return hasattr(part, "inline_data")
+
+
+def part_mime_type(part: Any) -> str:
+    """An attachment's MIME type, whichever of the shapes it is."""
+    if isinstance(part, dict):
+        return str(part.get("mime_type", ""))
+    return str(getattr(getattr(part, "inline_data", None), "mime_type", ""))
+
+
+def describable_media(part: Any) -> bool:
+    """An attachment `always` hands to the describer: an image, audio or video file.
+
+    Not a custom emoji, which is a few hundred bytes the round already spends nothing on:
+    a call to describe one would cost more than every picture it stood beside. Not a
+    document either -- a PDF or text file is read by a model that takes it, and the
+    describer chain is chosen for pictures and speech.
+    """
+    return (_is_media_part(part) and not (isinstance(part, dict) and part.get("emoji"))
+            and part_mime_type(part).split("/", 1)[0] in UNREADABLE_MEDIA_LABELS)
+
+
+def split_media_parts(history: List[Dict[str, Any]], take: Optional[Callable[[Any], bool]] = None
+                      ) -> Tuple[List[Dict[str, Any]], List[Any]]:
     """`history` with every attachment taken out, and the attachments that were in it.
+
+    `take` narrows that to the attachments it picks; the rest stay where they are.
 
     A copy: the caller's history belongs to a request that has already been made, and a
     retry that mutated it would leave the trace and any later attempt looking at
     something neither of them sent. Only the `parts` lists are rebuilt -- the parts
     themselves are shared, since a media part is read and never written.
-
-    A part is an attachment when it is a dict carrying a `mime_type` (the `{url,
-    mime_type}` shape the round builds and the `{mime_type, data}` shape a legacy path
-    still hands over) or an object with `inline_data`, which is what every adapter
-    tests for when it converts them onto the wire.
     """
-    def is_media(part: Any) -> bool:
-        if isinstance(part, dict):
-            return "mime_type" in part
-        return hasattr(part, "inline_data")
+    def picked(part: Any) -> bool:
+        return _is_media_part(part) and (take is None or take(part))
 
     stripped, removed = [], []
     for turn in history:
         parts = turn.get("parts") or []
-        kept = [p for p in parts if not is_media(p)]
-        removed.extend(p for p in parts if is_media(p))
+        kept = [p for p in parts if not picked(p)]
+        removed.extend(p for p in parts if picked(p))
         stripped.append({**turn, "parts": kept} if len(kept) != len(parts) else turn)
     return stripped, removed
+
+
+def swap_media_parts(history: List[Dict[str, Any]], take: Callable[[Any], bool],
+                     replacement: List[Any]) -> List[Dict[str, Any]]:
+    """`history` with the attachments `take` picks replaced by `replacement`, a copy.
+
+    The replacement stands where the first of them was and the rest simply go, so the
+    description sits where the files did: after the text naming them, and ahead of
+    anything that has to stay last in the turn (`<rewrite_request>`). Written there in
+    every request of a round, the turn keeps one shape for the provider's prompt cache.
+    """
+    swapped, placed = [], False
+    for turn in history:
+        parts, out, changed = turn.get("parts") or [], [], False
+        for part in parts:
+            if _is_media_part(part) and take(part):
+                changed = True
+                if not placed:
+                    out.extend(replacement)
+                    placed = True
+            else:
+                out.append(part)
+        swapped.append({**turn, "parts": out} if changed else turn)
+    return swapped
 
 
 def media_kinds(parts: List[Any]) -> str:
     """How a batch of attachments reads in a warning: "images", "images and audio"."""
     kinds = []
     for part in parts:
-        mime = part.get("mime_type", "") if isinstance(part, dict) else getattr(
-            getattr(part, "inline_data", None), "mime_type", "")
-        label = UNREADABLE_MEDIA_LABELS.get(str(mime).split("/")[0])
+        label = UNREADABLE_MEDIA_LABELS.get(part_mime_type(part).split("/")[0])
         if label and label not in kinds:
             kinds.append(label)
     if not kinds:

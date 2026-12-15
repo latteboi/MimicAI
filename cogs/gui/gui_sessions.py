@@ -3510,7 +3510,10 @@ def add_generation_fields(embed: discord.Embed, cog, turn: dict) -> None:
     dropped = meta.get("media_dropped")
     if dropped:
         describer = meta.get("media_described_by")
-        lines = [f"├── {str(dropped).capitalize()} not readable by this model"]
+        # Always On described them before anything was sent; otherwise a model refused them.
+        lines = [f"├── {str(dropped).capitalize()} " + (
+            "described before sending (Always On)" if meta.get("media_up_front")
+            else "not readable by this model")]
         if describer:
             lines.append(f"├── Described by: `{clean_model_name(describer)}`")
             lines.append(f"└── Description Tokens: `{meta.get('media_description_tokens', 0):,}`")

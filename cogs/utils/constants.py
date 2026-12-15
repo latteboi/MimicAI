@@ -1074,17 +1074,23 @@ MEDIA_RESOLUTION_TO_OPENROUTER_DETAIL = {
     'MEDIA_RESOLUTION_ULTRA_HIGH': 'high',
 }
 
-#: What a profile does with an attachment none of its models can read. Reached only once
-#: the primary *and* the fallback have refused it.
+#: What a profile does with an image, audio or video attachment.
 #:
-#:   off       -- dropped, and the model told it exists and cannot be read. The filename
-#:                is in the turn either way, written when the message is taken in.
-#:   simulated -- the describer chain reads it first and the description goes into
-#:                the prompt, as the grounding summariser's results do. One call per
-#:                round however many blind profiles are seated.
+#:   off       -- nothing, until both its models refuse the file: then it is dropped and the
+#:                model told it exists and cannot be read. The filename is in the turn either
+#:                way, written when the message is taken in.
+#:   simulated -- shown as On. The same wait for a refusal, and then the describer chain
+#:                reads it and the description goes into the prompt, as the grounding
+#:                summariser's results do. One call per round however many blind profiles
+#:                are seated.
+#:   always    -- shown as Always On. Described *before* the first request, whatever the
+#:                models could read, and the model is sent the description in the file's
+#:                place. A describer that fails leaves the file in, so the profile is no worse
+#:                off than On. Stored values are the keys: `simulated` predates the label.
 UNREADABLE_MEDIA_MODES = (
     ('off', 'Off', 'Name the file and say it cannot be read. No extra call.'),
-    ('simulated', 'Simulated', 'A cheap model describes it first. One call per round.'),
+    ('simulated', 'On', "A cheap model describes it, but only when none of the profile's models can read it."),
+    ('always', 'Always On', 'A cheap model describes every image, audio and video file. The profile is sent that, not the file.'),
 )
 
 UNREADABLE_MEDIA_VALUES = frozenset(v for v, _l, _d in UNREADABLE_MEDIA_MODES)
@@ -1332,6 +1338,10 @@ MEDIA_DESCRIPTION_CACHE_MAX = 64
 #: budget is: 500 words runs about 3,000 characters, some 750 tokens -- still a third of
 #: what the image itself would have cost a model that could read it.
 MEDIA_DESCRIPTION_MAX_CHARS = 3500
+
+#: The most of a round's own words a describer is shown beside the files, the newest kept.
+#: Enough for the question; more is the conversation, which it is not meant to take part in.
+MEDIA_CONTEXT_MAX_CHARS = 1000
 
 # The round's attachments sent with each character's turn. The newest are kept.
 ROUND_MEDIA_MAX = 10
@@ -1966,6 +1976,9 @@ BOND_BANDS = ((20, "indifferent", "friendly"), (50, "warm", "a little sarcastic"
 
 #: Where they stand with the people in the conversation, in the turn context. `{bonds}` is
 #: one line per person, by the ID their turns carry. /mod's `BOND_STATE`.
+#: The closing sentence stays here, in the turn, though it never changes: moved into
+#: `<bond_engine>` it was written 12/18 against 17/18 (DeepSeek V4.1 Flash 3/6 against 6/6,
+#: Haiku 5.5 4/6 against 6/6, Gemma 4 31B level), 2026-12-15, `prompt_cache_live.py --phase bond`.
 DEFAULT_BOND_INSTRUCTION = (
     "<bonds>\n"
     "{bonds}\n\n"
@@ -3886,6 +3899,21 @@ MEDIA_UNREADABLE_NOTE = (
 MEDIA_DESCRIBED_NOTE = (
     "[Your model cannot read {kinds}, so the attachment above was read for you and "
     "described below. You are working from that description, not from the file itself.]"
+)
+
+#: `always`: the files were never sent, whether or not the model could have read them, so
+#: it must not say what it cannot have seen -- and must not think it was refused either.
+MEDIA_DESCRIBED_ALWAYS_NOTE = (
+    "[The attachment above was read for you and described below. You are working from that "
+    "description, not from the file itself.]"
+)
+
+#: What a describer is told beside the files when the round has words to show it. Not an
+#: instruction to answer: it decides what to look at most closely, and nothing else.
+MEDIA_DESCRIBER_CONTEXT = (
+    "Sent with these files: {context}\n"
+    "Let that decide what you look at most closely, but still describe each file in full, "
+    "and do not reply to it."
 )
 
 IMPORT_FILE_TOO_LARGE = "❌ That file is over the {limit} MB import limit."

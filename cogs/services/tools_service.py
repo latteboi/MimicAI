@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import asyncio
 import httpx
 import discord
+from urllib.parse import urljoin
 from typing import List, Dict, Any, Optional, Tuple
 
 from ..utils.constants import (
@@ -17,7 +18,7 @@ from ..utils.constants import (
 )
 from ..utils.helpers import (_format_api_error, _truncate_text_by_char,
                             resolve_thinking_params, links_to_read)
-from ..utils.net_guard import UnsafeURL, safe_stream
+from ..utils.net_guard import MAX_REDIRECTS, UnsafeURL, assert_public_url, safe_stream
 from .api_service import MissingKeyError
 from ..managers.session_state import Session
 
@@ -266,6 +267,61 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> Tuple[str, Optiona
         return content_type, b"".join(chunks)[:MAX_URL_FETCH_BYTES].decode(encoding, errors='replace')
 
 
+#: A bot manager's refusal, not the page's answer: worth one retry with a browser's TLS fingerprint.
+_BLOCKED_STATUSES = frozenset((403, 429, 503))
+
+
+async def _fetch_page_impersonated(url: str) -> Tuple[str, Optional[str]]:
+    """`_fetch_page` through curl_cffi, which sends Chrome's TLS and HTTP/2 fingerprint.
+
+    httpx's handshake is recognisable before a header is read, so bot managers refuse it.
+    Same rules as `safe_stream`: every redirect hop validated, an unrequested compressed
+    body refused, the byte cap. Optional dependency: ImportError reads as "no fallback".
+    """
+    from curl_cffi.requests import AsyncSession
+    async with AsyncSession(impersonate="chrome") as session:
+        for _ in range(MAX_REDIRECTS + 1):
+            await assert_public_url(url)
+            async with session.stream("GET", url, allow_redirects=False, timeout=10.0,
+                                      headers={"Accept-Encoding": "identity"}) as response:
+                if response.is_redirect:
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if response.status_code >= 400:
+                    raise httpx.HTTPStatusError(
+                        "blocked", request=httpx.Request("GET", url),
+                        response=httpx.Response(response.status_code, request=httpx.Request("GET", url)))
+                if response.headers.get("content-encoding", "").strip().lower() not in ("", "identity"):
+                    raise httpx.DecodingError("compressed response refused")
+                content_type = response.headers.get("content-type", "").lower()
+                if "text/html" not in content_type:
+                    return content_type, None
+                chunks, total = [], 0
+                async for chunk in response.aiter_content():
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total >= MAX_URL_FETCH_BYTES:
+                        break
+                return content_type, b"".join(chunks)[:MAX_URL_FETCH_BYTES].decode(
+                    response.encoding or "utf-8", errors="replace")
+    raise UnsafeURL("too many redirects")
+
+
+async def _fetch_page_or_retry(client: httpx.AsyncClient, url: str) -> Tuple[str, Optional[str]]:
+    """`_fetch_page`; on a 403/429/503 once more as Chrome. A failed retry raises the first error."""
+    try:
+        return await _fetch_page(client, url)
+    except httpx.HTTPStatusError as first:
+        if first.response.status_code not in _BLOCKED_STATUSES:
+            raise
+        try:
+            return await _fetch_page_impersonated(url)
+        except UnsafeURL:
+            raise
+        except Exception:
+            raise first
+
+
 class ToolsService:
     """Owns RAG web-search grounding, URL fetching/scraping context extraction,
     and the Anti-Repetition Critic pass.
@@ -391,7 +447,7 @@ class ToolsService:
 
                 # wait_for, not asyncio.timeout: README still promises Python 3.10.
                 content_type, page_content = await asyncio.wait_for(
-                    _fetch_page(client, url), URL_FETCH_SECONDS)
+                    _fetch_page_or_retry(client, url), URL_FETCH_SECONDS)
 
                 # Strictly handle images and text
                 if content_type.startswith('image/'):
