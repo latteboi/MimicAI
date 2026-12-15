@@ -55,8 +55,7 @@ _STATIC_DASHBOARDS = [
                 "both providers' with None (no longer offered); with the Subscription, Choose a tier (the tiers, then Stripe; a purchase is assigned Personal, and to this server where you run it); "
                 "servers you administer, ticked in a paged dropdown and saved as ticked",
                 "Step 3 Get a character: Browse Library or Generate one (after step 1)",
-                "Step 4 Add it to this channel: opens the cast editor (administrators, or Open casting)",
-                "Step 5 Say something to it: no button; just talk in the channel",
+                "Step 4 Add it to this channel: opens the cast editor (administrators, or Open casting); once it is in the cast, just talk in the channel",
                 "Refresh re-probes; Guide opens the manual (/help → Docs) at the current step's page",
             ]),
             ("Home (once nothing is left to set up where you ran it)", [

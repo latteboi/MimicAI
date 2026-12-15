@@ -23,7 +23,7 @@ from .utils.signatures import unsign
 from .listeners.event_listeners import EventListeners
 from .gui.base_components import (INTO_V2, ActionTextInputModal, DropdownContentView, PanelView,
                                   build_confirm_view, add_topgg_links, cast_refusal, closed_embed, panel,
-                                  refuse_uninformed,
+                                  _reply, refuse_uninformed,
                                   refuse_unregistered, text_embed,
                                   send_status, settle_status, update_status)
 from .gui.gui_help import GUIDE_PROFILE, HelpView, guide_refusal
@@ -33,7 +33,7 @@ from .managers.subscriptions import ACTIVE, SubscriptionStore
 from .gui.gui_data import PrivacyDashboardView, ImportPassphraseModal, BulkExportView
 from .gui.gui_generate import GeneratedProfileView
 from .gui.gui_hub import HubPublicLibraryView
-from .gui.gui_start import open_generate
+from .gui.gui_start import WelcomeButton, open_generate
 from .gui.gui_sessions import (
     GlobalChatButton, GlobalChatCard, GlobalChatHistoryView, GLOBAL_CHAT_CANNOT_POST,
     WhisperHistoryView, SessionSwapListView, whisper_box, whisper_pairs,
@@ -470,7 +470,7 @@ class MimicCog(EventListeners, commands.Cog):
         )
         self.bot.tree.add_command(self.delete_ctx_menu)
         # Global Chat's buttons are found by custom_id, so every card answers after a restart.
-        self.bot.add_dynamic_items(GlobalChatButton)
+        self.bot.add_dynamic_items(GlobalChatButton, WelcomeButton)
         self.bot.tree.interaction_check = self.boot_gate
 
     profile_group = app_commands.Group(name="profile", description="Manage your personal bot profiles (persona, instructions).")
@@ -711,7 +711,7 @@ class MimicCog(EventListeners, commands.Cog):
         raw text otherwise -- so the fallback is not cosmetic. `command_ids` is empty
         until the tree has been fetched, and stays empty if that call fails.
         """
-        cid = self.command_ids.get(name)
+        cid = self.command_ids.get(name.split()[0])  # a subcommand is mentioned by its group's id
         return f"</{name}:{cid}>" if cid else f"`/{name}`"
 
     def _owns_profile_name(self, user_id: int, profile_name: str) -> bool:
@@ -1409,7 +1409,9 @@ class MimicCog(EventListeners, commands.Cog):
             # now goes live without ever passing through the config view -- the
             # members-informed question included.
             if not session:
-                if await refuse_uninformed(self, interaction):
+                if await refuse_uninformed(
+                        self, interaction,
+                        lambda i: self._swap_session_impl(i, profile_name, use_child_bot, slot)):
                     return
                 session = Session.of(profiles=[new_participant], owner_id=interaction.user.id,
                                      compaction=dict(NEW_SESSION_COMPACTION), started=True)
@@ -2673,8 +2675,12 @@ class MimicCog(EventListeners, commands.Cog):
         # Deliberately not named /setup: a new user typing "/s" is already choosing
         # between settings, session, speak and suspend, and this is the one command
         # they have been told to run.
-        from .gui.gui_start import StartWizardView, gather_state
         await interaction.response.defer(ephemeral=True)
+        await self.open_start(interaction)
+
+    async def open_start(self, interaction: discord.Interaction):
+        """The wizard, in an answer already deferred: `/start`'s, or the greeting's button's."""
+        from .gui.gui_start import StartWizardView, gather_state
         state = await gather_state(self, interaction)
         view = StartWizardView(self, interaction, state)
         await view.update_display()
@@ -2896,10 +2902,10 @@ class MimicCog(EventListeners, commands.Cog):
         and, where it would start the server's first session, that members were told."""
         refusal = guide_refusal(self, interaction)
         if refusal:
-            await interaction.response.send_message(embed=text_embed(refusal), ephemeral=True)
+            await _reply(interaction, embed=text_embed(refusal))
             return
         session = self.multi_profile_channels.get(interaction.channel_id)
-        if not session and await refuse_uninformed(self, interaction):
+        if not session and await refuse_uninformed(self, interaction, self._toggle_guide):
             return
         owner_id = int(defaultConfig.DISCORD_OWNER_ID)
         self.profile_manager._get_or_create_system_profile(GUIDE_PROFILE)
@@ -2932,13 +2938,13 @@ class MimicCog(EventListeners, commands.Cog):
                     self.multi_profile_channels.pop(interaction.channel_id, None)
             else:
                 if len(session.profiles) >= 200:
-                    await interaction.response.send_message(embed=text_embed("The session is full (200 max)."), ephemeral=True)
+                    await _reply(interaction, embed=text_embed("The session is full (200 max)."))
                     return
                 session.profiles.append(participant)
                 result_msg = "MimicGuide joined the Chat Session."
         
         self.session_manager._save_multi_profile_sessions()
-        await interaction.response.send_message(embed=text_embed(result_msg), ephemeral=True)
+        await _reply(interaction, embed=text_embed(result_msg))
 
     @app_commands.command(name="terms", description="Read the MimicAI Terms of Service.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)

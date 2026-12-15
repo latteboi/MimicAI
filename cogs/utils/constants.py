@@ -300,12 +300,12 @@ NOT_REGISTERED = ("Run `/start` first and create your account -- it is how you s
 
 #: Asked of whoever first starts a session in a server (`refuse_uninformed`), once. Terms 3.
 MEMBERS_INFORMED_PROMPT = (
-    "Characters are about to run in **{server}** for the first time, so make sure its members "
-    "know what that means. In a channel with a session, MimicAI reads the messages posted "
-    "there, keeps them in the session log, sends them to the AI provider whose key pays for "
-    "the replies, and characters may remember what they read.\n\n"
-    "A line in the channel topic or a pinned message is enough. The Terms of Service "
-    "(Section 3) ask this of whoever starts a session, and it is asked once per server.")
+    "Characters are about to run in **{server}** for the first time. In a channel with a "
+    "session, MimicAI reads the messages posted there, keeps them in the session log and sends "
+    "them to the AI provider that pays for the replies. Characters may remember what they read.\n\n"
+    "Tell your members first. A line in the channel topic or a pinned message is enough. Anyone "
+    "who doesn't want their messages read can turn on **Ignore My Messages** in `/data`.\n\n"
+    "-# Terms of Service, Section 3. Asked once per server.")
 #: Who may change a channel's cast, said to anyone else (`cast_refusal`).
 CAST_REFUSAL = ("You must be a server administrator to configure sessions. An administrator "
                 "can set this channel's session to **Open casting** to let anyone edit it.")
@@ -2546,7 +2546,7 @@ TYPING_INDICATOR_SECONDS = 10.0
 TYPING_HOLD_SECONDS = 15.0
 #: How long one person's @ of the bot, outside a live session, goes unanswered after
 #: the last one was -- the pointer says the same thing every time.
-MENTION_POINTER_COOLDOWN_SECONDS = 600
+MENTION_POINTER_COOLDOWN_SECONDS = 60
 
 # Archive depth for a session's unified_log, which is NOT its context window --
 # build_history_for_participant windows to stm_length. These bound what regeneration,

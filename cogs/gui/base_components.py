@@ -103,7 +103,8 @@ def closed_embed(title: Optional[str], description: str = "") -> discord.Embed:
 
 
 def build_confirm_view(button_label: str, on_confirm,
-                       interaction: Optional[discord.Interaction] = None) -> 'PanelView':
+                       interaction: Optional[discord.Interaction] = None,
+                       style: discord.ButtonStyle = discord.ButtonStyle.danger) -> 'PanelView':
     """A danger-styled confirm button and a Cancel, timeout=60, sent as
     `view=build_confirm_view(...).framed(prompt)`. Given the `interaction` that sent the
     prompt, an unanswered one closes to say nothing changed rather than leaving a button that
@@ -128,7 +129,7 @@ def build_confirm_view(button_label: str, on_confirm,
             pass
 
     view.on_timeout = expire
-    add_button(view, button_label, confirm, style=discord.ButtonStyle.danger)
+    add_button(view, button_label, confirm, style=style)
     add_button(view, "Cancel", cancel)
     return view
 
@@ -162,14 +163,16 @@ def cast_refusal(cog, interaction: discord.Interaction) -> Optional[str]:
         return None
     return CAST_REFUSAL
 
-async def refuse_uninformed(cog, interaction: discord.Interaction) -> bool:
+async def refuse_uninformed(cog, interaction: discord.Interaction, proceed) -> bool:
     """True, having asked, when nobody has yet confirmed this server's members were told.
 
     Asked of whoever starts a session in a server, once for the server: every path that
     takes a channel from no session, or a draft, to a running one asks this first (the
     cast editor's Start, `/session swap`'s new session, MimicGuide in `/help`). Confirming
-    records who and when in the server's index, and they press Start again: the start is
-    not carried through, so no path needs a second copy of its own. Terms 3.
+    records who and when in the server's index, then runs `proceed(i)` -- the path's own
+    entry again, handed the confirm press, which finds the server informed and carries on.
+    The press answers by closing the prompt, so `proceed` must answer through `followup`.
+    Terms 3.
     """
     guild = interaction.guild
     if guild is None:
@@ -182,11 +185,12 @@ async def refuse_uninformed(cog, interaction: discord.Interaction) -> bool:
         index = cog.server_manager._get_server_index(server_id)
         index["members_informed"] = {"by": i.user.id, "at": time.time()}
         await asyncio.to_thread(cog.server_manager._save_server_index, server_id, index)
-        await i.response.edit_message(
-            view=panel(closed_embed("Thank you", "Start the session again to go ahead.")))
+        await i.response.edit_message(view=panel(closed_embed("Thank you", "Going ahead.")))
+        await proceed(i)
 
     embed = text_embed(MEMBERS_INFORMED_PROMPT.format(server=guild.name), title="Before characters run here")
-    await _reply(interaction, view=build_confirm_view("I've told them", confirm, interaction).framed(embed))
+    await _reply(interaction, view=build_confirm_view("I've told them, go ahead", confirm, interaction,
+                                                      style=discord.ButtonStyle.success).framed(embed))
     return True
 
 

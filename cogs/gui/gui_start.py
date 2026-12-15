@@ -50,7 +50,7 @@ from .base_components import (INTO_V2, PAGE_NAV_VALUES, DropdownContentView, Pag
 from .gui_generate import unsaved_draft
 from .gui_settings import (SLOT_PROVIDER, KeyScopeMixin, OverrideConfirmView, SettingsAPIView,
                            SettingsHomeView, SubmitAPIKeyModal, SubscribeView, _fit_list)
-from .base_components import text_embed
+from .base_components import BlockedGuard, text_embed
 
 if TYPE_CHECKING:
     from ..MimicCog import MimicCog
@@ -141,7 +141,6 @@ _GATE_REASONS = {
     "provider": "create your account first",
     "server_key": "needs an API key assigned to this server",
     "can_cast": "needs an administrator, or Open casting (anyone may add characters)",
-    "seated": "add a character to this channel first",
 }
 
 
@@ -172,11 +171,7 @@ WIZARD_STEPS = (
           ("5. Sessions", "Starting and Shaping a Session"),
           lambda s: s["seated"], context="guild", requires=("server_key", "can_cast"),
           actions=("_act_cast",), repeatable=True,
-          done_detail=lambda s: f"{s['seated_count']} in the cast"),
-    _Step("speak", "Say something to it",
-          ("5. Sessions", "Reactivity and Proactivity"),
-          lambda s: s["has_spoken"], context="guild", requires="seated",
-          done_detail=lambda s: "it has spoken here"),
+          done_detail=lambda s: f"{s['seated_count']} in the cast. Now just talk in the channel"),
 )
 #: The step Home's Session button stands for: its gates are the cast editor's.
 _SEAT = next(step for step in WIZARD_STEPS if step.key == "seat")
@@ -334,9 +329,6 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
             held = {"gemini"} if server_key_held else set()
             server_has_key = bool(set(idx.get("assigned_keys") or {}) - held)
 
-        # A dehydrated session has an empty in-memory log but a blueprint on disk. It
-        # has been used; reading the log back to prove it would mean decrypting a whole
-        # transcript to render a tick.
         seated_disk = False
         if guild is not None:
             idx = cog.server_manager._get_server_index(str(guild.id)) or {}
@@ -377,8 +369,6 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
              and interaction.user.guild_permissions.administrator))
 
     profiles = session.profiles if session else []
-    log = session.unified_log if session else []
-    hydrated = bool(session and session.is_hydrated)
 
     state.update({
         "in_guild": guild is not None,
@@ -401,11 +391,6 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
         "seated": (bool(profiles) and cog.session_manager.is_started(session)
                    ) or state["seated_disk"],
         "seated_count": len(profiles),
-        # SYSTEM turns and synopses carry no profile_name, so they cannot pass this;
-        # only a character actually speaking does. An unhydrated session that exists on
-        # disk has been used, and is taken at its word.
-        "has_spoken": (state["seated_disk"] and not hydrated) or any(
-            not t.get("is_user") and t.get("profile_name") for t in log),
     })
     return state
 
@@ -1101,10 +1086,10 @@ class ResumeDraftView(PanelView):
 #: The Create Account form's choices, (label, description), offered as `offered_providers`
 #: orders them. A description is at most 100 characters.
 _ACCOUNT_PROVIDERS = {
-    PROVIDER_SUBSCRIPTION: ("MimicAI Subscription", "No key to set up. Monthly plan on curated "
-                                                    "high-performance models. No images or speech."),
-    "openrouter": ("OpenRouter", "Your own key. Hundreds of models (some free), plus images and speech."),
-    "gemini": ("Google", "Your own key, Google's models only. Needs billing turned on."),
+    PROVIDER_SUBSCRIPTION: ("MimicAI Subscription", "No key to set up. Monthly plan, curated models. "
+                                                    "No images or speech."),
+    "openrouter": ("OpenRouter", "Your own key. Hundreds of models, some free, plus images and speech."),
+    "gemini": ("Google", "Your own key. Google's models only; needs billing on."),
 }
 
 #: What Create Account must have ticked, every one. An account is 18+ (Terms 1), as
@@ -1149,3 +1134,35 @@ class CreateAccountModal(ui.Modal):
                 embed=text_embed("Tick all three boxes and choose a provider to create your account."), ephemeral=True)
             return
         await self.wizard._choose(interaction, self.provider.value)
+
+
+WELCOME_BUTTON = r"welcome:(?P<action>start|help)"
+
+
+class WelcomeButton(BlockedGuard, ui.DynamicItem[ui.Button], template=WELCOME_BUTTON):
+    """A button under the join greeting: opens `/start` or `/help` for whoever pressed it.
+    Registered once (`MimicCog.__init__`), so a greeting posted before a restart still answers."""
+
+    def __init__(self, cog, action: str, **button):
+        super().__init__(ui.Button(custom_id=f"welcome:{action}", **button))
+        self.cog, self.action = cog, action
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: ui.Button, match):
+        return cls(interaction.client.get_cog("MimicCog"), match["action"])
+
+    async def callback(self, interaction: discord.Interaction):
+        if self.action == "help":
+            await self.cog.help_slash.callback(self.cog, interaction)
+            return
+        # A new message for the presser: a plain defer would edit the greeting instead.
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        await self.cog.open_start(interaction)
+
+
+def welcome_view(cog, text: str) -> ui.LayoutView:
+    """The join greeting: its words and two buttons, in Components V2."""
+    return ui.LayoutView(timeout=None).add_item(ui.Container(
+        ui.TextDisplay(text),
+        ui.ActionRow(WelcomeButton(cog, "start", label="Start setup", style=discord.ButtonStyle.success),
+                     WelcomeButton(cog, "help", label="Help", style=discord.ButtonStyle.secondary))))

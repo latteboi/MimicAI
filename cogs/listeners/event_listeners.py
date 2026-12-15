@@ -14,7 +14,7 @@ from discord.ext import commands
 from ..utils.constants import *
 from ..utils import data_policy, mem_probe, openrouter_signin
 from ..utils.content import (
-    MENTION_POINTER_REGISTERED, MENTION_POINTER_UNREGISTERED, WELCOME_MESSAGE,
+    MENTION_POINTER_DRAFT, MENTION_POINTER_REGISTERED, MENTION_POINTER_UNREGISTERED, WELCOME_MESSAGE,
     WELCOME_CHANNEL_HINTS, server_key_pitch,
 )
 from ..utils.helpers import (
@@ -25,6 +25,7 @@ from ..services.generation.triggers import (emoji_files, gif_previews, mentioned
                                             reply_record, said, sticker_files)
 from ..utils.fuzzy import MAX_CHOICES, rank_keyed
 from ..gui.base_components import panel, text_embed
+from ..gui.gui_start import welcome_view
 from ..managers.session_manager import feature_access, feature_allowed, may_mute, retract_reaction
 from ..managers.ignored_users import IGNORED
 
@@ -193,9 +194,9 @@ class EventListeners:
 
         await self._cache_command_ids()
         try:
-            await channel.send(WELCOME_MESSAGE.format(
+            await channel.send(view=welcome_view(self, WELCOME_MESSAGE.format(
                 start=self.command_mention("start"), help=self.command_mention("help"),
-                pitch=server_key_pitch(self.subscriptions.sells)))
+                pitch=server_key_pitch(self.subscriptions.sells))))
         except discord.Forbidden:
             pass
         except Exception as e:
@@ -441,9 +442,14 @@ class EventListeners:
         self.mention_pointers_sent[message.author.id] = now
 
         await self._cache_command_ids()
-        text = (MENTION_POINTER_REGISTERED.format(help=self.command_mention("help"))
-                if self.user_settings.is_registered(message.author.id)
-                else MENTION_POINTER_UNREGISTERED.format(start=self.command_mention("start")))
+        if not self.user_settings.is_registered(message.author.id):
+            text = MENTION_POINTER_UNREGISTERED.format(start=self.command_mention("start"))
+        else:
+            # A seated cast nobody has started reads the same as an empty channel to a member.
+            seated = getattr(self.multi_profile_channels.get(message.channel.id), "profiles", None)
+            text = (MENTION_POINTER_DRAFT if seated
+                    else MENTION_POINTER_REGISTERED).format(
+                session=self.command_mention("session config"), help=self.command_mention("help"))
         try:
             await message.reply(text, mention_author=False)
         except discord.HTTPException:

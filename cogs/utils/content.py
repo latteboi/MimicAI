@@ -753,116 +753,91 @@ SERVER_KEY_UNASSIGNED = (
 WIZARD_COPY = {
     # The form's own options say the rest; this says what every one of them still needs.
     "provider": (
-        "Accept the Terms, then pick where your API key comes from.\n\n"
-        "**OpenRouter** is the one to pick. One key runs replies, images, speech and web search on "
-        "Claude, GPT, Gemini, DeepSeek and hundreds more, some free, through hosts that don't train "
-        "on your messages.\n"
-        "-# **Google** runs only Google's own models and needs a key with billing on. Change it any "
-        "time in `/settings` → Override Defaults."
+        "Accept the Terms and pick where your API key comes from.\n\n"
+        "**OpenRouter** is the one to pick: one key runs replies, images, speech and web search on "
+        "hundreds of models, some free.\n"
+        "-# Google runs only its own models and needs billing on. Change it any time in "
+        "`/settings` → Override Defaults."
     ),
     # The same step where the MimicAI subscription is sold (`subscriptions.sells`).
     "provider_sold": (
-        "Accept the Terms, then choose how your characters run.\n\n"
-        "**MimicAI Subscription** is the one to pick: a monthly plan with no API key to set up, on "
-        "models curated for high performance. The next step shows the tiers.\n"
-        "-# **OpenRouter** and **Google** use an API key of your own instead. OpenRouter runs hundreds "
-        "of models (some free) plus images and speech; Google runs only its own and needs billing on. "
-        "Change it any time in `/settings` → Override Defaults."
+        "Accept the Terms and choose how your characters run.\n\n"
+        "**MimicAI Subscription** is a monthly plan with no API key to set up.\n"
+        "-# Or bring an OpenRouter or Google key. Change it any time in `/settings` → Override Defaults."
     ),
     # The Create Account form's own text, above its ticks and the provider choice.
     # `{date}` is the Terms' effective date: what is accepted is the version in force.
     "account": (
-        "Creating an account is how you set MimicAI up: from then on your characters, keys and "
-        "settings are stored under your Discord ID. Nothing is stored for you before it.\n\n"
-        "**Where your messages go.** A reply sends the character, the recent conversation and any "
-        "attachments to the AI provider that character uses, and memory, ratings and web searches use "
-        "the same providers. Each is billed to whichever API key pays for it, including work beyond "
-        "the reply you see.\n"
-        "**What you control.** `/data` exports everything stored under your account, or deletes it, "
-        "and can have the bot ignore your messages entirely.\n"
-        "**Content.** Every character writes for a general audience; MimicAI hosts no adult content.\n"
-        "**Age.** An account is for people 18 or older. Without one, you can still talk with the "
-        "characters in a session someone else runs in a server.\n\n"
-        "This summarises the Terms of Service and Privacy Policy in force from {date}. "
-        "**Read the Terms** on the setup screen shows both in full, as do `/terms` and `/privacy`."
+        "Your characters, keys and settings are stored under your Discord ID. Nothing is stored before this.\n\n"
+        "**Where your messages go.** Replies, memory, ratings and web searches send the character, "
+        "recent chat and any attachments to the AI provider that character uses. Each is billed to the "
+        "key that pays for it.\n"
+        "**Your control.** `/data` exports or deletes everything stored, and can make the bot ignore "
+        "your messages.\n"
+        "**Content.** MimicAI hosts no adult content.\n"
+        "**Age.** 18 or older. Under 18, you can still talk to characters in a session someone else runs.\n\n"
+        "-# A summary of the Terms and Privacy Policy in force from {date}. **Read the Terms** shows both in full."
     ),
     # One per provider: the step says only what the provider chosen before it needs.
+    # The first line stands alone: it is the step's description in the "Jump to a step" dropdown.
     "key": {
         "subscription": (
-            "**1.** Press **⭐ Choose a tier**, see what each one includes, and pay on Stripe's page. "
-            "No API key needed.\n"
-            "**2.** Once you're subscribed, it's your **Personal** key, and bought in a server you run, "
-            "that server's too. Tick other servers in the dropdown that appears.\n\n"
-            "Rather use an API key of your own? Jump to step 1 and choose **OpenRouter** or **Google**."
+            "Press **⭐ Choose a tier** and pay on Stripe. No API key needed.\n"
+            "It's your **Personal** key, and the server's too if you buy it in a server you run.\n\n"
+            "-# To use your own key, jump to step 1 and choose OpenRouter or Google."
         ),
         "openrouter": (
-            "**1.** Press **Get a key ↗**, sign in to OpenRouter and create a key. It starts with `sk-or-`.\n"
-            "**2.** Press **Paste key** and paste it into the form. It becomes your **Personal** key, "
-            "and only you can see it.\n"
-            "**3.** Added here in a server you run that has no key, it becomes that server's key too. Tick other servers in the dropdown that appears.\n\n"
-            "Free models cost nothing; for the rest you buy credit on OpenRouter. "
+            "Press **Get a key ↗**, then **Paste key**.\n"
+            "It starts with `sk-or-` and is your **Personal** key, visible only to you. Pasted in a "
+            "server you run that has no key, it becomes the server's key too.\n\n"
+            "Free models cost nothing; the rest use credit bought on OpenRouter. "
             "**Never paste a key into the chat.**"
         ),
         # Where the instance offers OpenRouter's sign-in (`openrouter_signin.enabled`).
         "openrouter_signin": (
-            "**1.** Press **Sign in with OpenRouter ↗** and approve MimicAI. Your key arrives here by "
-            "itself as your **Personal** key, and only you can see it. Have a key already? "
-            "**Paste key** takes it.\n"
-            "**2.** Added here in a server you run that has no key, it becomes that server's key too. Tick other servers in the dropdown that appears.\n\n"
-            "Free models cost nothing; for the rest you buy credit on OpenRouter. "
+            "Press **Sign in with OpenRouter ↗** and approve MimicAI.\n"
+            "Your key arrives by itself as your **Personal** key, visible only to you. Have a key "
+            "already? Press **Paste key**. In a server you run that has no key, it becomes the "
+            "server's key too.\n\n"
+            "Free models cost nothing; the rest use credit bought on OpenRouter. "
             "**Never paste a key into the chat.**"
         ),
         "gemini": (
-            "**1.** Press **Get a key ↗**, create a key in Google AI Studio, then turn on **billing** for its "
-            "project. Google may train on what a free key sends, so only keys with billing on are accepted.\n"
-            "**2.** Press **Paste key** and paste it into the form. It becomes your **Personal** key, "
-            "and only you can see it.\n"
-            "**3.** Added here in a server you run that has no key, it becomes that server's key too. Tick other servers in the dropdown that appears.\n\n"
+            "Press **Get a key ↗**, then **Paste key**.\n"
+            "Create the key in Google AI Studio and turn on billing for its project: keys without it "
+            "are refused. It's your **Personal** key, visible only to you. Pasted in a server you run "
+            "that has no key, it becomes the server's key too.\n\n"
             "**Never paste a key into the chat.**"
         ),
         # None, chosen before it was retired: either key will do, and both are offered.
         "none": (
-            "Characters still need an OpenRouter or Google key: add either, or both. OpenRouter is the one "
-            "to start with.\n"
-            "**1.** Press **Get OpenRouter key ↗** (its keys start with `sk-or-`) or **Get Google key ↗** (turn "
-            "on **billing** for the key's project: only keys with billing on are accepted).\n"
-            "**2.** Press the matching **Paste** button and paste the key into the form. It becomes your "
-            "**Personal** key, and only you can see it.\n"
-            "**3.** Added here in a server you run that has no key, it becomes that server's key too. Tick other servers in the dropdown that appears.\n\n"
+            "Add an OpenRouter or Google key. OpenRouter is the one to start with.\n"
+            "Press **Get OpenRouter key ↗** (keys start with `sk-or-`) or **Get Google key ↗** (turn on "
+            "billing for its project), then the matching **Paste** button. It's your **Personal** key, "
+            "visible only to you. Pasted in a server you run that has no key, it becomes the server's "
+            "key too.\n\n"
             "**Never paste a key into the chat.**"
         ),
         "none_signin": (
-            "Characters still need an OpenRouter or Google key: add either, or both. OpenRouter is the one "
-            "to start with.\n"
-            "**1.** Press **Sign in with OpenRouter ↗** and approve MimicAI: the key arrives here by itself. "
-            "For Google, press **Get Google key ↗** (turn on **billing** for the key's project: only keys "
-            "with billing on are accepted), then **Paste Google key**.\n"
-            "**2.** Either becomes your **Personal** key, and only you can see it.\n"
-            "**3.** Added here in a server you run that has no key, it becomes that server's key too. Tick other servers in the dropdown that appears.\n\n"
+            "Add an OpenRouter or Google key. OpenRouter is the one to start with.\n"
+            "Press **Sign in with OpenRouter ↗** and approve MimicAI, and the key arrives by itself. "
+            "For Google, press **Get Google key ↗**, turn on billing for its project, then **Paste "
+            "Google key**. Either is your **Personal** key, visible only to you. In a server you run "
+            "that has no key, it becomes the server's key too.\n\n"
             "**Never paste a key into the chat.**"
         ),
     },
     "profile": (
-        "A **profile** is one character: its personality, how it should behave, the AI model behind it, "
-        "and its own memory. Profiles belong to you, not to a server, so they follow you everywhere.\n\n"
-        "• **Browse Library** borrows a finished character — no writing at all.\n"
-        "• **Generate one** drafts a character from a short idea like *a cynical noir detective*, or from a picture of them.\n\n"
-        "Writing your own? `/profile create`, then `/profile manage` → Persona. It counts here once "
-        "it has a persona (its personality) or instructions."
+        "A **profile** is one character, and it's yours in every server.\n\n"
+        "**Browse Library** borrows a finished one. **Generate one** drafts one from an idea like "
+        "*a cynical noir detective*, or from a picture.\n"
+        "To write your own, use `/profile create`, then `/profile manage` → Persona. It counts here "
+        "once it has a persona or instructions."
     ),
     "seat": (
-        "A **session** is a channel's conversation. You choose which characters take part (the **cast**), "
-        "and they all read the same chat.\n\n"
-        "Open the Cast Editor and pick your character on the **Cast** tab — it is added the moment you "
-        "choose it — then press **Start / Update Session**. In a server this is an administrator's job, "
-        "unless an admin has set the channel to **Open casting**, which lets anyone edit it."
-    ),
-    "speak": (
-        "Nothing else to configure. Send a message in the channel and the cast will answer.\n\n"
-        "If it stays quiet, that is by design: characters do not answer every message, so they do not "
-        "talk over everyone. `/trigger` makes them answer now, and a **wakeword** (its name, or a word you "
-        "choose) makes a character always answer when it appears. The chance is set in `/session config` → "
-        "Reactivity."
+        "Open the Cast Editor, pick your character on the **Cast** tab, then press **Start / Update Session**.\n"
+        "Then just talk in the channel. Characters don't answer every message.\n"
+        "-# Admins only, unless an admin has set the channel to **Open casting**."
     ),
 }
 
@@ -967,7 +942,7 @@ DEFAULT_HELP_DOCS = {
     # --- GETTING STARTED ---
     "start/setup_wizard.txt": (
         "Command: `/start` opens a guided setup wizard. It is the first thing a new user should run.\n"
-        "Concept: Five steps -- create your account (accept the Terms and choose how your characters run: the MimicAI Subscription where it is sold, OpenRouter or Google), add your API key for it or subscribe, get a character, add it to a channel, say something to it. The wizard checks which are already done every time it is opened, so it can be closed and reopened freely and always resumes correctly. No progress is stored anywhere.\n"
+        "Concept: Four steps -- create your account (accept the Terms and choose how your characters run: the MimicAI Subscription where it is sold, OpenRouter or Google), add your API key for it or subscribe, get a character, add it to a channel, then just talk there. The wizard checks which are already done every time it is opened, so it can be closed and reopened freely and always resumes correctly. No progress is stored anywhere.\n"
         "One screen: the checklist, then the step you are on with its buttons. The dropdown jumps to any step; a finished step you pick keeps its buttons where that makes sense -- switch provider, get another character, reopen the cast.\n"
         "Adding a key: works anywhere, a server channel included. 'Get a key' opens the provider's key page; 'Paste key' opens a private form, validates the key, saves it and makes it your Personal key. Where the bot offers it, 'Sign in with OpenRouter' takes the place of 'Get a key': approve MimicAI on OpenRouter and the key it makes is validated and saved as your Personal key the same way, with nothing to copy, and you are told when it lands. The key appears on OpenRouter's key page labelled MimicAI, where you can set it a spending limit or revoke it. If you administer any servers, a dropdown under the step lists them -- the one you ran it in first, 21 per page with Previous, Next and jump-to-page -- and each tick is saved as you make it, with a confirmation first if another key already serves that server. `/settings` -> API Keys still manages all four slots, and offers the same sign-in on an OpenRouter slot.\n"
         "Context awareness: The wizard states where you are and what you can do there. Adding a character to a channel requires server administrator permission, or a channel on Open casting. Steps that cannot be done from where you ran it are shown greyed out with the reason rather than hidden.\n"
@@ -983,7 +958,7 @@ DEFAULT_HELP_DOCS = {
         "- Symptom: 'I finished a step but the wizard still shows it undone.' Fix: Wait a few seconds: an open wizard re-reads live state every five seconds and ticks the step itself. Refresh re-reads it at once.\n"
         "- Symptom: 'The wizard stopped responding to clicks.' Fix: It times out after fifteen minutes. Run `/start` again; it resumes exactly where you were because nothing was stored.\n"
         "- Symptom: 'The bot says an API key was not found.' Fix: Either no key is set, or a key was saved but never assigned. Run `/start`, which checks assignment rather than just presence.\n"
-        "Greeting on join: when the bot is added to a server it posts one short message pointing at `/start`, and never posts unasked again. It picks the server's System Messages channel, then a channel named like welcome, general, lobby, chat, main or bot, then the topmost channel it has permission to post in -- and stays silent if there is nowhere it may speak. It never sends this in a DM. Being removed and re-invited greets once more; that is the only way it repeats.\n"
+        "Greeting on join: when the bot is added to a server it posts one short message with a Start setup button (and a Help button), and never posts unasked again. It picks the server's System Messages channel, then a channel named like welcome, general, lobby, chat, main or bot, then the topmost channel it has permission to post in -- and stays silent if there is nowhere it may speak. It never sends this in a DM. Being removed and re-invited greets once more; that is the only way it repeats.\n"
         "- Symptom: 'The bot greeted the wrong channel.' Fix: Set the server's System Messages Channel in Server Settings; that is the first place it looks.\n"
         "- Symptom: 'The bot joined and said nothing.' Fix: It had no channel it could both see and post in. Give its role Send Messages somewhere, then run `/start` yourself."
     ),
@@ -1562,22 +1537,23 @@ OLLAMA_GUIDE_TEXT = (
 # known, and with plain code spans where they are not -- see MimicCog.command_mention.
 # {pitch} is `server_key_pitch(...)`.
 WELCOME_MESSAGE = (
-    "Hey! I run AI characters (profiles) — each with its own persona, memory, name, and face in your channels.\n\n"
-    "In a channel with a session running, I read the messages posted there, keep a log of them, and send them to an AI "
-    "provider to write replies — so whoever starts a session should let members know.\n\n"
-    "**New to this bot? Run {start}.** This will guide you through setting up MimicAI in your server.\n\n"
+    "**Admins: press Start setup**, or run {start}.\n"
     "{pitch}\n\n"
-    "Activating a character *in a channel* requires a user with **Administrator** permissions — so if you do not have them here, feel free to build yours in a server of your own.\n\n"
-    "{help} has the manual, MimicGuide to answer questions about the bot, and support tickets."
+    "Members: once an admin starts a session in a channel, just talk there. {help} has the manual and support."
 )
 
 #: The answer to an @ of the bot outside a live session (`_answer_bot_mention`), with
-#: {start} and {help} substituted as for the welcome.
-MENTION_POINTER_UNREGISTERED = "Pinging me doesn't start a chat. New here? Run {start} to set up MimicAI."
+#: {start}, {help} and {session} (`/session config`) substituted as for the welcome. The
+#: draft one is for a channel whose cast is seated and not started.
+MENTION_POINTER_UNREGISTERED = (
+    "Characters answer in channels where an admin has started a session. "
+    "New here? Run {start} to set up MimicAI.")
 MENTION_POINTER_REGISTERED = (
-    "Pinging me doesn't start a chat -- characters answer in channels with a session running, "
-    "which an administrator starts with `/session config`. Stuck? Ask {help}."
-)
+    "Characters answer in channels where an admin has started a session. "
+    "An admin starts one with {session}. Stuck? {help}.")
+MENTION_POINTER_DRAFT = (
+    "This channel has a cast, but the session isn't started. "
+    "An admin presses **Start Session** in {session}.")
 
 #: Channel names worth trying when a server has no system channel set. Matched as a
 #: substring against the lowercased name, in this order.

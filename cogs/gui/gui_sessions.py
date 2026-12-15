@@ -3282,9 +3282,11 @@ class SessionConfigView(PanelView):
         async def commit(i: discord.Interaction):
             # Starting, not updating: a session already live has been asked about.
             was_started = self.cog.session_manager.is_started(self.session)
-            if not was_started and await refuse_uninformed(self.cog, i):
+            if not was_started and await refuse_uninformed(self.cog, i, commit):
                 return
-            await i.response.defer()
+            # Already answered when it is the informed prompt's press carrying on.
+            if not i.response.is_done():
+                await i.response.defer()
 
             self.session.config.started = True
             self.cog.session_manager._save_multi_profile_sessions()
