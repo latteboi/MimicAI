@@ -286,7 +286,7 @@ class _SessionHostView(ModHostView):
 
 
 class DirectorModelView(_SessionPairView):
-    """`/session config` -> Proactivity -> Director Model. Written to `session['proactivity']`
+    """`/session` -> Proactivity -> Director Model. Written to `session['proactivity']`
     as chosen; until then the Director runs its own shipped chain (`director_model_config`)."""
 
     _KEYS = (("director_model", "Primary"), ("director_fallback_model", "Fallback"))
@@ -326,7 +326,7 @@ class DirectorModelView(_SessionPairView):
 
 
 class CriticModelView(_SessionPairView):
-    """`/session config` -> Config -> Anti-Repetition Critic -> Critic Model. Kept in
+    """`/session` -> Scene -> Anti-Repetition Critic -> Critic Model. Kept in
     `session['critic']`; until chosen, the critic's own shipped chain for the owner's provider."""
 
     _KEYS = (("critic_model", "Primary"), ("critic_fallback_model", "Fallback"))
@@ -347,7 +347,7 @@ class CriticModelView(_SessionPairView):
 
 
 class CompactionModelView(_SessionPairView):
-    """`/session config` -> Compaction -> Summariser Model. Written to `session['compaction']`
+    """`/session` -> Memory -> Summariser Model. Written to `session['compaction']`
     as chosen; until then the synopsis runs its own shipped chain (`compaction_model_config`)."""
 
     _KEYS = (("compaction_model", "Primary"), ("compaction_fallback_model", "Fallback"))

@@ -236,7 +236,7 @@ _LABEL_QUERY_CHARS = 60
 
 
 def function_call_label(call: FunctionCall, result: Any) -> str:
-    """One line for `/session audit`: what was asked, and what came back.
+    """One line for `/audit`: what was asked, and what came back.
 
     The name alone answers "did the tool fire", which is the smaller half of the
     question. Whether a character asks *good* questions, and whether what it asks can

@@ -91,7 +91,7 @@ def resolve(found: Optional[Dict[str, str]], log: List[Dict[str, Any]], now: flo
         return None
     # A minute at least: the rules' floor, and the quiet a fire waits for anyway.
     span = max(float(hours.group(1)) * _UNIT_HOURS[hours.group(2).lower()], 1 / 60)
-    # The name is a snapshot for `/session audit`, which has the turn and not the log.
+    # The name is a snapshot for `/audit`, which has the turn and not the log.
     return {"for": target, "name": known[target], "due": int(now + min(span, FOLLOW_UP_MAX_HOURS) * 3600),
             "note": note}
 
@@ -156,7 +156,7 @@ def fire(log: List[Dict[str, Any]], seats: List[Tuple[Dict[str, Any], str]],
 
 def summary(log: List[Dict[str, Any]], seats: List[Tuple[Dict[str, Any], str]],
             now: float) -> Tuple[int, int, List[Tuple[Dict[str, Any], Dict[str, Any]]]]:
-    """For `/session audit`: (how many were set, how many raised, and (seat, record) for each
+    """For `/audit`: (how many were set, how many raised, and (seat, record) for each
     still waiting, soonest due first). `seats` as `fire` takes them."""
     metas = [t.get("meta") or {} for t in log]
     waiting = sorted(((seat, record) for seat, pid in seats

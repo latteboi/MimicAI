@@ -11,7 +11,7 @@ eviction: the worker, its queue, the busy flags, and the bookkeeping of a round.
 place that knows what leaves memory with the log -- the sweep used to pop those keys by
 hand, and a key added without a pop outlived its log.
 
-`GlobalChatSession` is a `/profile global_chat` card's: a log and the card's reply round.
+`GlobalChatSession` is a `/chat` card's: a log and the card's reply round.
 """
 import asyncio
 import time
@@ -54,7 +54,7 @@ class SessionConfig:
 
     @classmethod
     def from_blueprint(cls, blueprint: Dict[str, Any]) -> "SessionConfig":
-        """The one reading of a blueprint. Boot, hydration, the `/session config` shell and
+        """The one reading of a blueprint. Boot, hydration, the `/session` shell and
         a branch each listed these by hand once, and a setting one of them left out saved,
         showed and worked, then reverted on the next restart.
 

@@ -297,7 +297,7 @@ class GameService:
             return blocked
         session = self.cog.multi_profile_channels.get(channel_id)
         if not session or session.config.type != "multi":
-            return ("There is no active session in this channel. Use `/session config` "
+            return ("There is no active session in this channel. Use `/session` "
                     "to build a cast first — the table is drawn from it.")
         return None
 
@@ -325,7 +325,7 @@ class GameService:
         """
         session = self.cog.multi_profile_channels.get(lobby.channel_id)
         if not session or session.config.type != "multi":
-            return ("The session in this channel has gone. Use `/session config` to "
+            return ("The session in this channel has gone. Use `/session` to "
                     "build a cast, then deal again.")
 
         seats: List[Seat] = [
@@ -336,7 +336,7 @@ class GameService:
 
         if len(seats) < 2:
             return (f"{NAMES[lobby.kind]} needs at least two players. Sit down, unlock "
-                    "the table so others can, or add profiles with `/session config`.")
+                    "the table so others can, or add profiles with `/session`.")
 
         self.cog.pending_lobbies.pop(lobby.channel_id, None)
         return self._deal(lobby.channel_id, lobby.guild_id, lobby.host_id,
@@ -582,7 +582,7 @@ class GameService:
     def teardown_channel(self, channel_id: int) -> bool:
         """Drop a channel's game without awaiting anything.
 
-        `/suspend` and `/purge` both call this. It has to be safe from a synchronous
+        `/end` and `/purge` both call this. It has to be safe from a synchronous
         path, so it cancels rather than awaiting: the game cache is independent of the
         session, and without this hook a suspended channel would leave a game task
         running against a session that no longer exists.
@@ -860,9 +860,9 @@ class GameService:
         """Make sure something is going to take what we just queued.
 
         The channel worker is spawned lazily, by whatever first gives the session work
-        -- a message, a reaction, `/trigger`, the Director. A table is a fifth
+        -- a message, a reaction, `/continue`, the Director. A table is a fifth
         such source, and it used to be the one that did not spawn it: a session built
-        with `/session config` and then handed straight to `/play eights` has a
+        with `/session` and then handed straight to `/play eights` has a
         `task_queue` and no `worker_task`, so every beat the game queued sat in the
         queue and the cast played the whole game in silence. Saying anything in the
         channel started the worker and the backlog arrived at once, which is exactly

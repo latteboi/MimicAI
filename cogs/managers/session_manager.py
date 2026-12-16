@@ -23,7 +23,7 @@ from ..utils.constants import (
     PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME,
     DEFAULT_CAST_POLICY, DELIVERY_GUARD_SECONDS,
     ROUND_SETTLE_SECONDS, ROUND_SETTLE_MAX_SECONDS, ROUND_SETTLE_TYPING_SECONDS,
-    FOLLOW_UP_QUIET_SECONDS, FEATURE_ACCESS_LABELS, SESSION_FEATURES, FEATURE_DEFAULT_ACCESS,
+    FOLLOW_UP_QUIET_SECONDS, FEATURE_ACCESS_LABELS, SESSION_FEATURES, FEATURE_DEFAULT_ACCESS, REACTION_FEATURE_KEYS,
     REACTION_LINES_MAX,
 )
 from ..utils import follow_ups
@@ -80,8 +80,9 @@ def feature_allowed(session: Optional[Session], key: str, is_admin: bool) -> boo
 def feature_refusal(session: Optional[Session], key: str) -> str:
     """What someone refused a feature is told, and where it is changed."""
     access = FEATURE_ACCESS_LABELS[feature_access(session, key)]
+    where = "Reaction Triggers" if key in REACTION_FEATURE_KEYS else "Scene"
     return (f"**{SESSION_FEATURES[key][0]}**: {access} in this session. An administrator can "
-            f"change that in `/session config` → Config → Features.")
+            f"change that in `/session` → {where}.")
 
 
 def may_mute(turn: Dict[str, Any], user_id: int, is_admin: bool) -> bool:
@@ -657,7 +658,7 @@ class SessionManager:
             print(f"Error deleting session file for key {session_key}: {e}")
 
     async def suspend_channel_session(self, channel_id: int) -> bool:
-        """Tear one channel's session down -- the body of `/suspend`.
+        """Tear one channel's session down -- the body of `/end`.
 
         Pops the session, clears its per-profile LTM counters and recall penalties,
         tells child bot participants to drop the channel and stop typing, deletes the
@@ -876,7 +877,7 @@ class SessionManager:
     def cast_policy_for_channel(self, guild_id: int, channel_id: int) -> str:
         """This channel's cast policy, without waking or creating a session.
 
-        The `/session config` gate has to answer this *before* `_ensure_session_shell`
+        The `/session` gate has to answer this *before* `_ensure_session_shell`
         runs, or the act of checking whether a member may open the editor would create
         the session that decides it -- and a channel that has never had one would then
         answer with a freshly minted default instead of "no".
@@ -907,7 +908,7 @@ class SessionManager:
         """Canonical identity of a seated participant: `(owner_id, pid)`.
 
         One function because there were three comparisons -- the cast editor's
-        `_participant_key`, `/session swap`'s inline `owner_id`/`profile_name` test,
+        `_participant_key`, `/swap`'s inline `owner_id`/`profile_name` test,
         and the removal filters -- and a rename made them disagree about whether a
         character was already seated. `method` is deliberately not part of it: a child
         bot and a webhook are two voices for one profile, not two characters.
@@ -1207,7 +1208,7 @@ class SessionManager:
             current_server_sessions = collections.defaultdict(lambda: {"regular": {}})
 
             for channel_id, session_data in self.cog.multi_profile_channels.items():
-                # A shell opened by `/session config` and abandoned before anyone was
+                # A shell opened by `/session` and abandoned before anyone was
                 # seated is not a session, and writing it would put a blueprint in
                 # every server index for every channel the editor was ever opened in.
                 if not session_data.profiles and not session_data.config.started:
@@ -1236,7 +1237,7 @@ class SessionManager:
                 #
                 # This function rebuilds every server's session map from
                 # multi_profile_channels, and it used to write every one of them --
-                # so a single dropdown press in `/session config` cost one
+                # so a single dropdown press in `/session` cost one
                 # serialise-and-replace per guild the bot is in, from any of the ~29
                 # call sites. Almost all of those writes are byte-identical to what
                 # is already there.
@@ -1452,7 +1453,7 @@ class SessionManager:
                 })
         if len(kept) == len(seats):
             return False
-        # An emptied cast stays a session: /suspend ends one. This used to delete the
+        # An emptied cast stays a session: /end ends one. This used to delete the
         # channel's whole log when its last character was deleted.
         session.profiles = kept
         return True
@@ -1659,7 +1660,7 @@ class SessionManager:
         # concurrent users. Rehydration is one shard read; idling on RAM is not free.
         inactive_threshold = 300
 
-        # Only the heap is read below, and most hydration paths (/session config, an
+        # Only the heap is read below, and most hydration paths (/session, an
         # edit or delete in the channel, a reaction) never mark access: such a session
         # sat hydrated until restart. Queue any hydrated session the heap has never seen.
         for key, session in self.cog.multi_profile_channels.items():
@@ -1722,7 +1723,7 @@ class SessionManager:
                     session_to_evict.dehydrate()
 
                     # A draft nobody was seated in goes entirely. A started empty cast is a
-                    # session: popped, /suspend finds nothing and the next save erases it.
+                    # session: popped, /end finds nothing and the next save erases it.
                     if not session_to_evict.profiles and not self.is_started(session_to_evict):
                         self.cog.multi_profile_channels.pop(key, None)
 
@@ -1832,13 +1833,13 @@ class SessionManager:
 
         Seating a profile is not the same as starting the session it sits in. The cast
         dropdown applies and saves the moment a name is chosen -- it has to, or the
-        Reactivity tab would have nobody to edit -- so `Start / Update Session` is what
+        Reactivity category would have nobody to edit -- so `Start / Update Session` is what
         makes the channel live. Every path that would run a round asks this first.
 
         Absent means started, and that is load-bearing: `_ensure_session_shell` is now
         the only path that deliberately seats without starting, and with a child bot's
         standalone answer (`handle_child_bot_event`, which seats nobody) the only writers
-        of False. (`/session swap` used to be another: creating a session that way
+        of False. (`/swap` used to be another: creating a session that way
         starts it, because naming the first profile for an empty channel says what it
         means.) A blueprint saved before this flag existed, and every session an older
         code path built, keeps running untouched.

@@ -240,7 +240,7 @@ users/<user_id>/
                                       embeddings (one file per server, LIMIT_LTM each)
     training.json.gz                  training examples + embeddings (fixed ones are in prompts)
     bonds.json.gz                     {speaker ID: [affection, resentment]}, cogs/utils/bonds.py
-    global_chat.json.gz               `/profile global_chat` log, keyed (host, profile)
+    global_chat.json.gz               `/chat` log, keyed (host, profile)
 servers/<guild_id>/
   index.json                          active sessions, user profile prefs, key pointers,
                                       who confirmed members were told (`members_informed`)
@@ -463,7 +463,7 @@ A profile with Always Read Synopsis off (`always_reads_synopsis`) is not sent it
 instruction; `build_history_for_participant` shows it the newest synopsis as a turn, where it was
 written, only while its STM window still reaches it.
 
-`/compact` and the Compaction tab's buttons run `manual_compaction`: fold every public turn
+`/compact` and the session editor's Memory buttons run `manual_compaction`: fold every public turn
 but the newest `keep` in passes of at most `COMPACT_PASS_MAX_CHARS`, each chained on the
 last, reading a turn's linked page beside it (`_fold_text`); or unfold everything and drop
 every synopsis. It claims `is_compacting`, which the worker waits on before a round
@@ -640,7 +640,7 @@ minutes (`APIService.openrouter_endpoints`), never in the daily sync. A pin is s
 when its model leaves the profile. On the wire it is `provider.order` with fallbacks allowed,
 replacing `service_tier` for that model; the served host is recorded as `meta["served_by"]`.
 
-`/session audit` prices a turn from OpenRouter's invoice (`meta["cost"]`) where there is one,
+`/audit` prices a turn from OpenRouter's invoice (`meta["cost"]`) where there is one,
 else from the rate table on `billable_output_tokens` — the reply plus Google's separately
 counted thinking (`meta["thinking_tokens"]`); OpenRouter's completion count already holds its
 reasoning. The simulator projects the next reply at the mean of the profile's last 20 on the
@@ -786,7 +786,7 @@ what is kept, and a hint written beside a transcript that may hold a whisper is 
 brief is a static block (`memory_capture`) in the system instruction, and only in a session
 round. What the character cannot see for itself -- that a memory was written -- is a per-turn
 `memory_written` note (`memory_written_ago`, read off the `ltm_created` stamp), told for two replies
-after one so it does not flag the same moment again. `/memorise` and `/suspend` both go through `memorise_seats`; `/suspend` runs it before
+after one so it does not flag the same moment again. `/memorise` and `/end` both go through `memorise_seats`; `/end` runs it before
 the log is deleted.
 
 An entry is `id`, `created_ts`, `sum` (plain text: the shard is sealed whole),

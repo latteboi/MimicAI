@@ -132,41 +132,57 @@ _STATIC_DASHBOARDS = [
         ],
     ),
     (
-        "`/session config` (server administrators)",
+        "`/session` (server administrators)",
         [
             ("Cast", ["Add or remove participants (max 200)",
                       "Source: personal, borrowed, System; administrators also get In This Session, and the bot owner Child Bots",
                       "Choosing a profile seats and saves it; it does not start the session",
                       "A profile can be seated only once",
+                      "Cast Access (administrators): whether any member may seat characters here",
                       "Clear Cast empties every source at once"]),
-            ("(on every tab)", [
+            ("(in every category)", [
+                "What would you like to do?: Cast, Reactivity, Replies, Scene, Proactivity, Memory, Reaction Triggers; "
+                "one is shown at a time, each setting with its own button",
                 "Start / Update Session: marks the session started, saves the configuration, "
                 "and loads the transcript. "
-                "Until it is pressed the footer reads Draft and nothing in the channel runs. "
+                "Until it is pressed the screen reads Draft and nothing in the channel runs. "
                 "An empty cast is allowed.",
+                "Token Advice; Refresh",
             ]),
-            ("Config", [
-                "A dropdown; each setting opens its own screen on the same message, with Back",
-                "Execution Mode (sequential or random turn order)",
-                "Master Prompt (the scene prompt every participant sees): Edit, Clear",
-                "Features: a multi-select of Whispers, Regenerate, Next Speaker, Speak Again, Continue Round "
-                "(and /trigger), Mute Turn and Image Generation (with Select All); Disabled, Admins only "
-                "(the default) or Everyone sets every ticked one; Text-to-Speech: On/Off",
+            ("Reactivity", [
+                "Pick characters to set their chance and wakewords (probability rolls and exact-match interjection)",
+                "Names as Wakewords: On/Off",
+            ]),
+            ("Replies", [
+                "Response Order: sequential or random",
                 "Response Limit (maximum replies per round)",
                 "Settle Window (quiet gap, maximum wait and typing wait before a round "
-                "reads the channel): Edit Values, Reset to Defaults",
-                "Anti-Repetition Critic: Off, Lexical, Full; Scope; Strictness; Lookback & Persistence; "
-                "a dropdown of the cast to leave characters out; Critic Instructions and Critic Model "
-                "(with Thinking and Hosts & Tier), greyed outside Full",
-                "Cast access (administrators): whether any member may seat characters here",
+                "reads the channel); blank boxes are the defaults",
+                "Content Policy: On/Off (bot owner only)",
             ]),
-            ("Reactivity", ["Edit Chance & Wakewords (probability rolls and exact-match interjection)"]),
+            ("Scene", [
+                "Master Prompt (the scene prompt every participant sees)",
+                "Server Context: On/Off; Timestamps: On/Off; Animated Images: up to 4 frames or the first",
+                "Read Reactions, Image Generation and Whispers: Disabled, Admins only or Everyone; Text-to-Speech: On/Off",
+                "Anti-Repetition Critic, on its own screen: Off, Lexical, Full; Scope; Strictness; Lookback & "
+                "Persistence; a dropdown of the cast to leave characters out; Critic Instructions and Critic Model "
+                "(with Thinking and Hosts & Tier), greyed outside Full",
+            ]),
             ("Proactivity", [
-                "Proactivity: ON/OFF (the quiet-channel round), Chance & Cooldown",
-                "Director: ON/OFF, Director Instructions, Director Model (opens Models for the AI Director "
+                "Proactivity: On/Off (the quiet-channel round), Chance and Cooldown",
+                "AI Director: On/Off, Director Instructions, Director Model (opens Models for the AI Director "
                 "on the same message, with Back: Primary and Fallback, the API button, Browse and Hosts & Tier "
                 "on OpenRouter, Thinking, Reset to Default)",
-                "Follow-ups: ON/OFF (characters coming back to someone later; works without Proactivity)",
+                "Follow-ups: On/Off (characters coming back to someone later; works without Proactivity)",
+            ]),
+            ("Memory", [
+                "Rolling Synopsis: On/Off; when it folds, how much and how long; Summariser Model",
+                "Compact Now, Uncompact, Read Synopsis",
+            ]),
+            ("Reaction Triggers", [
+                "Regenerate, Next Speaker, Speak Again, Continue Round (and /continue) and Mute Turn: Disabled, "
+                "Admins only (the default) or Everyone",
+                "Set all: the five together",
             ]),
         ],
     ),
@@ -190,7 +206,7 @@ _STATIC_DASHBOARDS = [
         ],
     ),
     (
-        "`/profile global_chat` (one card, no tabs; runs in a server channel or a DM)",
+        "`/chat` (one card, no tabs; runs in a server channel or a DM)",
         [
             (None, [
                 "One embed, edited in place: the profile's latest reply is the body, "
@@ -328,7 +344,7 @@ def _render_bulk_dashboard() -> List[str]:
 def _render_static_dashboards() -> List[str]:
     """Renders the hand-written half of the map.
 
-    A group name of None means the surface has no tabs -- `/profile global_chat` is a
+    A group name of None means the surface has no tabs -- `/chat` is a
     single card with three buttons -- and its entries are rendered directly under the
     heading. Printing `Tab: [...]` there would invent navigation Help Mode would then
     tell people to look for.

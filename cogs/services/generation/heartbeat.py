@@ -713,7 +713,7 @@ class HeartbeatMixin:
 
         # Detached, then shielded. Most callers are already unwinding a CancelledError,
         # and a second cancel is ordinary -- /cancel allows two in ten seconds, and
-        # /suspend and /purge reach the same task. An unshielded await here would be
+        # /end and /purge reach the same task. An unshielded await here would be
         # interrupted part-way through the deletes and strand the placeholder it was
         # removing. The task runs to completion either way; the shield only decides
         # whether this caller waits for it.

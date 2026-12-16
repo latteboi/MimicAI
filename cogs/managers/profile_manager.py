@@ -554,7 +554,7 @@ class ProfileManager:
 
         # What holds the name in memory, carried across. The child bot registry is
         # rebuilt only on a reconnect, so until then the bot answered under the old
-        # name -- no config, no persona -- and `/session swap` could not find it.
+        # name -- no config, no persona -- and `/swap` could not find it.
         for p in (p for s in self.cog.multi_profile_channels.values() for p in s.profiles):
             if p["owner_id"] == user_id and p["profile_name"] == old_name:
                 p["profile_name"] = new_name

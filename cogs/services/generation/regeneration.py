@@ -75,7 +75,7 @@ class RegenerationMixin:
                 pass
 
         # Detached, then shielded. Every caller is already unwinding a cancellation, and
-        # a second one is ordinary -- /cancel allows two in ten seconds, and /suspend and
+        # a second one is ordinary -- /cancel allows two in ten seconds, and /end and
         # /purge reach the same task. Interrupted here, the restore never lands and the
         # turn keeps the placeholder emoji with no path back but another regeneration.
         task = asyncio.ensure_future(_restore())

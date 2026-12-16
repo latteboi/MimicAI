@@ -1087,7 +1087,7 @@ class ModStatsView(ModBaseView):
             await i.response.send_message(
                 view=build_confirm_view("Suspend Sessions", confirm, i).framed(
                     text_embed(f"**Suspend every session in {name}?**\n"
-                               f"{_plural(len(channels), 'session')} torn down exactly as `/suspend` "
+                               f"{_plural(len(channels), 'session')} torn down exactly as `/end` "
                                "does: chat logs deleted, child bots told to drop the channel. "
                                "Profiles, memories and settings are untouched.\n\nThis cannot be undone.")),
                 ephemeral=True)
@@ -1156,7 +1156,7 @@ class ModStatsView(ModBaseView):
             add_select(self, options, server_cb, row=3, placeholder="Inspect a server...")
 
     def _add_wipe_button(self, row: int):
-        """Instance-wide `/suspend`.
+        """Instance-wide `/end`.
 
         The per-channel command only reaches the channel it is typed in, so recovering
         from a bad deploy meant visiting every session by hand. This runs the same
@@ -1184,7 +1184,7 @@ class ModStatsView(ModBaseView):
             await i.response.send_message(
                 view=build_confirm_view("Wipe Every Session", confirm, i).framed(text_embed(
                 f"**Suspend every session on this instance?**\n"
-                f"`{live}` live channel session(s) will be torn down exactly as `/suspend` does: "
+                f"`{live}` live channel session(s) will be torn down exactly as `/end` does: "
                 "chat logs deleted, child bots told to drop the channel, Freewill triggers "
                 "disabled. Any session log left on disk for a channel the bot can no longer "
                 "see is swept too. Profiles, memories and settings are untouched.\n\n"

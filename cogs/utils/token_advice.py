@@ -1,6 +1,6 @@
 """Token Advice: what a profile's settings, or a session's, cost per reply.
 
-Two screens read this -- `/profile manage` and `/session config` -- and it is pure, so
+Two screens read this -- `/profile manage` and `/session` -- and it is pure, so
 both say the same thing about the same setting. An item is a feature that is on and what
 it costs, never a verdict that it should be off: a character that thinks hard or reads
 links does so on purpose. `TOKEN_USAGE.md` is where the figures come from.
@@ -42,7 +42,7 @@ class Advice(NamedTuple):
     size: str
     heading: str
     text: str
-    #: Where it is set: a PROFILE_ACTIONS value, or a Session Config tab ("tab" or
+    #: Where it is set: a PROFILE_ACTIONS value, or a session editor target ("tab" or
     #: "config:<screen>"), which the screen turns into its own pointer.
     target: str
 

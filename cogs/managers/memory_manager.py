@@ -685,7 +685,7 @@ class MemoryManager:
         copy of a borrowed character keeps them (`_resolve_ltm_storage_target`). This used
         to find a session itself, the first live one seating this profile: a character in
         two people's sessions filed each one's memories under whichever came first, and a
-        `/suspend` flush, its session already gone, under the owner. A memory typed on the
+        `/end` flush, its session already gone, under the owner. A memory typed on the
         memory screen passes None and lands on the profile the screen is showing.
 
         With `duplicate_similarity`, a memory that close to one already in this server's

@@ -168,7 +168,7 @@ async def refuse_uninformed(cog, interaction: discord.Interaction, proceed) -> b
 
     Asked of whoever starts a session in a server, once for the server: every path that
     takes a channel from no session, or a draft, to a running one asks this first (the
-    cast editor's Start, `/session swap`'s new session, MimicGuide in `/help`). Confirming
+    cast editor's Start, `/swap`'s new session, MimicGuide in `/help`). Confirming
     records who and when in the server's index, then runs `proceed(i)` -- the path's own
     entry again, handed the confirm press, which finds the server informed and carries on.
     The press answers by closing the prompt, so `proceed` must answer through `followup`.

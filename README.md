@@ -39,12 +39,12 @@ and cites its sources under the message.
 
 <!-- SCREENSHOT 1: 01-web-search.png -->
 
-**A cast in one channel.** `/session config` seats a child bot and two webhook profiles —
+**A cast in one channel.** `/session` seats a child bot and two webhook profiles —
 then they argue.
 
 <!-- SCREENSHOT 2: 02-cast.png -->
 
-**Memory past a reset.** `/refresh` clears the channel's conversation; what the character
+**Memory past a reset.** `/forget` clears the channel's conversation; what the character
 remembers long-term survives it.
 
 <!-- SCREENSHOT 3: 03-memory.png -->
@@ -97,7 +97,7 @@ or published to the **Public Library** for anyone to borrow.
 
 ### Sessions
 
-`/session config` builds a channel's cast and its rules: turn order, a scene prompt shared
+`/session` builds a channel's cast and its rules: turn order, a scene prompt shared
 by every participant, a response limit per round, and TTS stitching for the whole round.
 Reactivity settings let profiles interject on a chance roll or on wakewords. Proactivity
 hands a timer to an **AI Director** model that decides when the cast should start talking
@@ -105,8 +105,8 @@ on its own.
 
 Alongside the main session loop: `/whisper` for a private, ephemeral exchange with one
 participant, `/speak` to post as one of your profiles — either verbatim, or re-voiced
-in character with a private preview before it goes out — `/trigger` to force a round,
-and `/session audit` for token telemetry and diagnostics. The **View Generation Trace**
+in character with a private preview before it goes out — `/continue` to force a round,
+and `/audit` for token telemetry and diagnostics. The **View Generation Trace**
 context menu opens the same telemetry for a single reply, **Branch from Here** carries the
 session into a thread from any message and goes on from there, and **Edit Profile Message** lets
 a server admin rewrite any profile's reply, marked as edited by them; **Delete Profile
@@ -244,7 +244,7 @@ an image to any Discord channel and copy its URL to use as an avatar.)
 Then start a session:
 
 ```
-/session config
+/session
 ```
 
 Add "detective" to the cast, click **Start / Update Session**, and send a message in the

@@ -1138,7 +1138,7 @@ PROFILE_ACTIONS = (
                 read=lambda c: c.get("response_mode", "regular"),
                 placeholder="Response mode..."),
                 note="-# Changes only how a reply is posted, not whether one comes. How often a "
-                     "character answers is its Chance, in `/session config` → Reactivity."),
+                     "character answers is its Chance, in `/session` → Reactivity."),
             bulk=_Bulk(_bulk_choice("Select Response Mode...", _RESPONSE_MODES,
                                     to_payload=lambda v: {"response_mode": v}),
                        scope="all", keys=("response_mode",))),
@@ -2102,7 +2102,7 @@ class TokenAdviceView(PanelView):
                         + (" A borrow sends its source's." if self.parent.is_borrowed else ""),
                         inline=False)
         e.add_field(name="In a session", value="How many characters answer, and how often, multiplies all "
-                    "of this. `/session config` → Token Advice shows what that session's settings cost.",
+                    "of this. `/session` → Token Advice shows what that session's settings cost.",
                     inline=False)
         e.set_footer(text=TOKEN_ADVICE_FOOTER)
         return e

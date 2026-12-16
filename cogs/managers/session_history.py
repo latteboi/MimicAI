@@ -221,7 +221,7 @@ def pending_whispers_for_participant(log_list: List[Dict], bot_pid: str) -> List
 
 
 def timestamps_shown(session: Optional[Session]) -> bool:
-    """Whether readers in `session` see times (Config → Timestamps). No session -- Global
+    """Whether readers in `session` see times (Scene → Timestamps). No session -- Global
     Chat, a child bot's standalone answer -- always does."""
     return session is None or bool(session.config.timestamps)
 

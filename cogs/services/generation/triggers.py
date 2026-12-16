@@ -298,7 +298,7 @@ async def gif_sheet_part(part: Dict[str, Any], first_only: bool = False) -> Opti
 
 async def animated_parts(media: Sequence[Any], mode: Optional[str] = None) -> List[Any]:
     """`media` with each GIF and animated WebP as a sheet of its frames, in the session's
-    mode (Config -> Animated Images, `session["animated_images"]`). One that cannot be
+    mode (Scene -> Animated Images, `session["animated_images"]`). One that cannot be
     converted goes as it is: without the library, the bot sends what it always sent.
 
     The one conversion step: every path sending a round's media to a model comes through
@@ -478,7 +478,7 @@ def log_system_note(session: Session, content: str, new_round_turn_data: list) -
 
 
 def round_notes(triggers: Sequence[Any]) -> List[str]:
-    """This round's `/trigger note:`s, as `<system_note>` blocks for each speaker's final
+    """This round's `/continue note:`s, as `<system_note>` blocks for each speaker's final
     turn. Read off the triggers, never the log: a note is for the round it was given to."""
     return [f"<system_note>\n{t[1]}\n</system_note>" for t in triggers
             if isinstance(t, tuple) and t[0] == 'cue' and t[1]]
@@ -567,7 +567,7 @@ class TriggerIntakeMixin:
     """
 
     def _may_draw(self, session, channel_id: int, author_id: int) -> bool:
-        """Whether this author's `!image` draws here (Config -> Features). Refused, the
+        """Whether this author's `!image` draws here (Scene -> Image Generation). Refused, the
         message is an ordinary turn: it cannot be answered privately, and the cast still
         hears what was said."""
         guild = getattr(self.cog.bot.get_channel(channel_id), "guild", None)
@@ -742,7 +742,7 @@ class TriggerIntakeMixin:
                     new_round_turn_data.append((content, None, []))
                 continue
 
-            # `/trigger`'s arguments. Its note is read wherever it lands in the batch -- a
+            # `/continue`'s arguments. Its note is read wherever it lands in the batch -- a
             # bare string is read at index 0 alone, and someone typing first would drop it.
             # Never logged: the note is for this round, so the worker hands it to each
             # speaker's final turn (`round_notes`). In the log, every later round read it

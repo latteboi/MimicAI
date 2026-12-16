@@ -960,7 +960,7 @@ class ChildBotManager:
 
         The three places that seat a child bot each wrote this dict by hand and all
         three omitted `pid` -- so every child bot that seated itself (which is every
-        one of them outside `/session config`) landed in the cast identified only by
+        one of them outside `/session`) landed in the cast identified only by
         its name, and the Current Cast list rendered it with no `[PID]` beside it while
         every webhook participant had one. `_repair_participant_identity` stamps it on
         the next load, so the gap closed itself at the following restart, which is why

@@ -20,7 +20,8 @@ from .base_components import (BlockedGuard, PageJumpModal, PanelView, SELECT_ALL
                               paged_nav_options, send_status, settle_status, update_status,
                               add_select, build_pagination_controls,
                               bulk_select_options, match_names, refuse_uninformed,
-                              resolve_bulk_select, unmatched_note)
+                              resolve_bulk_select, unmatched_note, fit_texts, redraw_select)
+from .profile_dashboard import choice
 from ..services.generation.compaction import compaction_model_config, resolve_compaction_settings
 from ..utils.user_defaults import chain_lines
 from ..managers.session_manager import (director_enabled, director_model_config, feature_access,
@@ -1358,7 +1359,6 @@ class ReactivitySettingsModal(ui.Modal, title="Edit Reactivity"):
             if parsed_keywords is not None:
                 p["wakewords"] = parsed_keywords
         
-        self.view.selected_reactivity_profiles.clear()
         self.view.cog.session_manager._save_multi_profile_sessions()
         await interaction.response.defer()
         await self.view.update_display()
@@ -1619,7 +1619,7 @@ def turn_order(session: Session) -> List[Tuple[Optional[int], str]]:
     A running round shows its own order as the names, replies and handoffs move it
     (`round_order`, kept by the worker); otherwise the next round's before its roll --
     from the seat after the last speaker (`rotated_cast`), or the cast as seated in
-    Random mode. The seat index, plus one, is what `/session swap slot:` takes.
+    Random mode. The seat index, plus one, is what `/swap slot:` takes.
     """
     profiles = session.profiles or []
     seat_of = {(p['owner_id'], p['profile_name']): n for n, p in enumerate(profiles)}
@@ -1657,7 +1657,7 @@ def turn_order(session: Session) -> List[Tuple[Optional[int], str]]:
     return entries
 
 
-TURN_ORDER_LEGEND = "✓ spoke · ▶ speaking · slot = /session swap slot:"
+TURN_ORDER_LEGEND = "✓ spoke · ▶ speaking · slot = /swap slot:"
 
 
 def silent_seats(cog, channel, profiles, indices) -> Dict[int, str]:
@@ -1760,7 +1760,7 @@ class SessionView(_TurnOrderView):
         pro = session.config.proactivity
         if pro.get("enabled"):
             embed.add_field(name="Proactivity", value=f"**ON** | Chance: {pro.get('chance')}% | Cooldown: {pro.get('cooldown')}s", inline=False)
-        embed.set_footer(text=("Draft — start it from /session config. · " if not started else "")
+        embed.set_footer(text=("Draft — start it from /session. · " if not started else "")
                          + self.footer())
         self.embed = embed
 
@@ -1798,13 +1798,14 @@ class SessionConfigView(PanelView):
         self.current_tab = "cast"
         self.view_source = 'personal'
         self.current_page = 0
-        self.selected_reactivity_profiles = set()
         self._seated_cache = None
-        #: The Config tab setting whose screen is open, or None for the tab itself.
+        #: The open category's settings, each (words, the button drawn beside them).
+        self._rows: List[Tuple[str, ui.Button]] = []
+        #: The rows a separator stands above; None separates every one (`_draw`).
+        self._breaks: Optional[set] = None
+        #: The setting whose own screen is open (`CONFIG_SCREENS`), or None for its category.
         self.config_screen = None
-        #: The features ticked on the Features screen, which its buttons set together.
-        self.feature_picks = set()
-        #: Token Advice is open in place of the tabs.
+        #: Token Advice is open in place of the category.
         self.advice_open = False
         #: One line for the next render only, e.g. a modal value it could not take. Shown
         #: on this message rather than sent as another one below it.
@@ -1945,7 +1946,7 @@ class SessionConfigView(PanelView):
         it on load.
 
         Delegates to `SessionManager.participant_identity`, which is the one place
-        that answers this -- `/session swap` compares seats too, and a second copy of
+        that answers this -- `/swap` compares seats too, and a second copy of
         the rule is how the two came to disagree about a renamed profile.
         """
         return self.cog.session_manager.participant_identity(participant)
@@ -1960,23 +1961,6 @@ class SessionConfigView(PanelView):
         self.cog.session_manager._save_multi_profile_sessions()
         await i.response.defer()
         await self.update_display()
-
-    def _add_toggle(self, label: str, enabled: bool, setter, row: int = 0, *,
-                    on_off_style: bool = False):
-        """A button that flips one session setting and repaints.
-
-        `setter` is handed the new value. `on_off_style` colours the button by the
-        state it is in rather than leaving it neutral -- the two standing switches
-        (proactivity, the rolling synopsis) read that way; the momentary ones do not.
-        """
-        async def callback(i: discord.Interaction):
-            setter(not enabled)
-            await self._save_and_repaint(i)
-
-        style = discord.ButtonStyle.secondary
-        if on_off_style:
-            style = discord.ButtonStyle.success if enabled else discord.ButtonStyle.danger
-        add_button(self, label, callback, style=style, row=row)
 
     def _add_modal_button(self, label: str, modal_cls, row: int = 0,
                           style: discord.ButtonStyle = discord.ButtonStyle.primary, disabled: bool = False):
@@ -2039,7 +2023,7 @@ class SessionConfigView(PanelView):
                     "chance": 100, "wakewords": []}
 
         # A System profile lives in the bot owner's tree and is seated under the
-        # owner's id, matching what /session swap builds for the same name.
+        # owner's id, matching what /swap builds for the same name.
         owner_id = (int(defaultConfig.DISCORD_OWNER_ID) if self.view_source == 'system'
                     else self.original_interaction.user.id)
         return {"owner_id": owner_id, "profile_name": item,
@@ -2176,45 +2160,127 @@ class SessionConfigView(PanelView):
             lines.append(f"…and {len(blocked) - 5} more.")
         return "**Not added:**\n" + "\n".join(lines)
 
-    #: Tabs a non-administrator may open when Open casting let them in here. Casting is
+    #: The categories, in dropdown order: key -> (label, what the dropdown says it holds).
+    #: Each is drawn by `_render_<key>`.
+    CATEGORIES = {
+        "cast": ("Cast", "Who is in the scene."),
+        "reactivity": ("Reactivity", "How often each character answers, and what calls it."),
+        "replies": ("Replies", "Response order, response limit and Settle Window."),
+        "scene": ("Scene", "Master prompt, what the cast sees, pictures, speech and whispers."),
+        "proactivity": ("Proactivity", "Speaking unprompted, the AI Director and follow-ups."),
+        "memory": ("Memory", "The rolling synopsis of a long scene."),
+        "reactions": ("Reaction Triggers", "Who may use the controls worked by reacting to a message."),
+    }
+
+    #: Categories a non-administrator may open when Open casting let them in here. Casting is
     #: the whole of what Open casting grants: a member seats and unseats characters, and
-    #: everything else on this card -- the master prompt, TTS, reactivity, proactivity,
-    #: compaction and the session's own access policy -- is the channel's configuration
-    #: and stays the administrators'.
+    #: everything else -- the master prompt, TTS, reactivity, proactivity, compaction and the
+    #: session's own access policy -- is the channel's configuration and stays the
+    #: administrators'.
     MEMBER_TABS = ("cast",)
 
-    def _add_nav_buttons(self):
-        """The tab bar, greyed rather than hidden for a member under Open casting.
+    def clear_items(self):
+        # The old panel goes too: it holds its buttons, and counts against the message's 40
+        # while the next screen's controls are added.
+        self._rows, self._panel, self._breaks = [], None, None
+        return super().clear_items()
 
-        Greyed and labelled with a lock, not omitted: a member who simply cannot see
-        the Reactivity tab has no way to learn that the silence they are getting is a
-        setting somebody can change for them. It is the same choice `/start` makes for
-        the steps it cannot run.
-        """
-        tabs = ["cast", "config", "reactivity", "proactivity", "compaction"]
+    @property
+    def controls(self) -> list:
+        return [button for _, button in self._rows] + super().controls
+
+    def _add_category_select(self):
+        """"What would you like to do?". A category a member may not open is listed with a
+        lock, not left out: otherwise they have no way to learn that the silence they are
+        getting is a setting somebody can change for them."""
         is_admin = self._viewer_is_admin()
-        for tab in tabs:
-            locked = not is_admin and tab not in self.MEMBER_TABS
-            btn = ui.Button(label=f"🔒 {tab.title()}" if locked else tab.title(),
-                            style=discord.ButtonStyle.primary if self.current_tab == tab else discord.ButtonStyle.secondary,
-                            row=4, disabled=locked or (self.current_tab == tab))
-            def make_cb(t):
-                async def cb(i: discord.Interaction):
-                    # `disabled` is a client-side hint and this view outlives a role, so
-                    # the gate is re-tested where it is acted on rather than trusted from
-                    # when the bar was drawn.
-                    if t not in self.MEMBER_TABS and not self._viewer_is_admin():
-                        await i.response.send_message(
-                            embed=text_embed("Only server administrators can change that. Open casting lets "
-                            "you seat and unseat characters on the **Cast** tab."),
-                            ephemeral=True)
-                        return
-                    self.current_tab = t; self.current_page = 0
-                    self.selected_reactivity_profiles.clear()
-                    await i.response.defer(); await self.update_display()
-                return cb
-            btn.callback = make_cb(tab)
-            self.add_item(btn)
+        options = []
+        for key, (label, about) in self.CATEGORIES.items():
+            locked = not is_admin and key not in self.MEMBER_TABS
+            options.append(discord.SelectOption(label=f"🔒 {label}" if locked else label, value=key,
+                                                description="Administrators only" if locked else about))
+
+        async def pick(i: discord.Interaction):
+            key = i.data['values'][0]
+            # Re-tested where it is acted on: this view outlives a role.
+            if key not in self.MEMBER_TABS and not self._viewer_is_admin():
+                await i.response.send_message(
+                    embed=text_embed("Only server administrators can change that. Open casting lets "
+                                     "you seat and unseat characters under **Cast**."),
+                    ephemeral=True)
+                await redraw_select(i, self.original_interaction, self)
+                return
+            self.current_tab, self.current_page = key, 0
+            await i.response.defer()
+            await self.update_display()
+        add_select(self, options, pick, row=3, placeholder="What would you like to do?")
+
+    def _row(self, words: str, on_press, *, label: Optional[str] = None, emoji: Optional[str] = None,
+             style: discord.ButtonStyle = discord.ButtonStyle.secondary):
+        """One setting: `words`, with a button beside them that runs `on_press(interaction)`.
+        Greyed for a member, who reaches one only under Cast."""
+        async def callback(i: discord.Interaction):
+            # Re-tested on the press: the view outlives a role.
+            if not self._viewer_is_admin():
+                await i.response.send_message(
+                    embed=text_embed("Only server administrators can change that."), ephemeral=True)
+                return
+            await on_press(i)
+        button = ui.Button(label=label, emoji=emoji, style=style, disabled=not self._viewer_is_admin())
+        button.callback = callback
+        self._rows.append((words, button))
+
+    def _switch(self, words: str, enabled: bool, setter):
+        """An on/off setting: its button says where it stands, and a press flips it."""
+        async def press(i: discord.Interaction):
+            setter(not enabled)
+            await self._save_and_repaint(i)
+        self._row(words, press, label="On" if enabled else "Off",
+                  style=discord.ButtonStyle.success if enabled else discord.ButtonStyle.secondary)
+
+    def _form(self, words: str, modal_cls):
+        """A typed setting: its button opens the form."""
+        async def press(i: discord.Interaction):
+            await i.response.send_modal(modal_cls(self))
+        self._row(words, press, label="Edit")
+
+    def _state_note(self) -> str:
+        """Said on every screen: the one thing the editor must never leave ambiguous is
+        whether the channel is already live."""
+        note = ("● Live in this channel."
+                if self.cog.session_manager.is_started(self.session)
+                else "○ Draft. Nothing runs until you press Start Session.")
+        if not self._viewer_is_admin():
+            note += " Open casting."
+        return note
+
+    def _draw(self, embed: discord.Embed):
+        """A category, as the profile dashboard draws one: the session's name and state, the
+        category's heading and words, its settings with their buttons beside them, and any
+        lists (`embed`'s fields). The dropdowns and buttons added to the view go underneath.
+
+        Cast reads its lists first. Every separator is one of the message's 40 components."""
+        heading = self.CATEGORIES[self.current_tab][0]
+        fields = [f"**{f.name}**\n{f.value}" for f in embed.fields]
+        head, body, *rest = fit_texts([
+            f"## {embed.title}\n-# {self._state_note()}",
+            "\n".join(filter(None, (f"### {heading}", embed.description))),
+            *(words for words, _ in self._rows), *fields])
+        panel = ui.Container(accent_colour=embed.colour)
+        panel.add_item(ui.TextDisplay(head))
+        panel.add_item(ui.Separator())
+        panel.add_item(ui.TextDisplay(body))
+        lists = [ui.TextDisplay(text) for text in rest[len(self._rows):]]
+        settings = []
+        for n, (words, (_, button)) in enumerate(zip(rest, self._rows)):
+            if n and (self._breaks is None or n in self._breaks):
+                settings.append(ui.Separator())
+            settings.append(ui.Section(ui.TextDisplay(words), accessory=button))
+        first, second = (lists, settings) if self.current_tab == "cast" else (settings, lists)
+        for item in first + ([ui.Separator()] if first and second else []) + second:
+            panel.add_item(item)
+        self._panel = panel
+        self._lay_out()
 
     async def update_display(self):
         # Re-read the channel's live session on every render. Two admins can hold this
@@ -2227,60 +2293,54 @@ class SessionConfigView(PanelView):
             self.session = live
         self._seated_cache = None
 
-        # An administrator can lose the role with this editor open on a tab a member may
-        # not use, so the tab in hand is re-checked on every render the way `view_source`
+        # An administrator can lose the role with this editor open on a category a member may
+        # not use, so the one in hand is re-checked on every render the way `view_source`
         # is. Falling back to Cast rather than closing the view keeps whatever they were
         # allowed to do reachable.
         if self.current_tab not in self.MEMBER_TABS and not self._viewer_is_admin():
             self.current_tab = "cast"
             self.current_page = 0
-            self.selected_reactivity_profiles.clear()
-        if self.current_tab != "config":
+        if self.config_screen and self.SCREEN_TABS[self.config_screen] != self.current_tab:
             self.config_screen = None
 
         self.clear_items()
         embed = discord.Embed(title=f"Chat Session: #{self.original_interaction.channel.name}", color=discord.Color.gold())
 
         advice = self._token_advice()
+        in_category = not self.config_screen and not self.advice_open
         if self.config_screen:
             self._render_config_screen(embed)
         elif self.advice_open:
             self._render_token_advice(embed, advice)
         else:
-            self._add_nav_buttons()
-            # One method per tab. This was a 573-line `update_display` with the five
-            # bodies inline; the shared prologue and epilogue below are the whole reason
-            # they were ever in one method.
-            renderer = {
-                "cast": self._render_cast,
-                "config": self._render_config,
-                "reactivity": self._render_reactivity,
-                "proactivity": self._render_proactivity,
-                "compaction": self._render_compaction,
-            }.get(self.current_tab)
-            if renderer:
-                renderer(embed)
+            getattr(self, f"_render_{self.current_tab}")(embed)
+            self._add_category_select()
             self._add_commit_button()
-            # Beside Start / Update, on every tab: the cost is worth seeing before committing.
+            # Beside Start / Update, in every category: the cost is worth seeing before committing.
             large = sum(item.size == LARGE for item in advice)
             add_button(self, f"Token Advice · {large}" if large else "Token Advice", self._open_token_advice,
-                       emoji="💡", row=3)
+                       emoji="💡", row=4)
+
+            async def refresh(i: discord.Interaction):
+                await i.response.defer()
+                await self.update_display()
+            add_button(self, "Refresh", refresh, emoji="🔄", row=4)
 
         if self.notice:
-            embed.add_field(name="⚠️ Not saved", value=self.notice[:1024], inline=False)
+            # In the description, not a field: a field costs a category two more components,
+            # and Scene has none to spare.
+            embed.description = "\n".join(filter(None, (embed.description,
+                                                        f"⚠️ **Not saved:** {self.notice[:1024]}")))
             self.notice = None
 
-        # On every tab, because the button is on every tab: the one thing the editor
-        # must never leave ambiguous is whether the channel is already live.
-        state_note = ("● Live in this channel."
-                      if self.cog.session_manager.is_started(self.session)
-                      else "○ Draft — nothing runs until you press Start / Update Session.")
-        if not self._viewer_is_admin():
-            state_note += "  ·  Open casting."
-        embed.set_footer(text=TOKEN_ADVICE_FOOTER if self.advice_open else state_note)
+        if in_category:
+            self._draw(embed)
+        else:
+            embed.set_footer(text=TOKEN_ADVICE_FOOTER if self.advice_open else self._state_note())
+            self.framed(embed)
 
         try:
-            await self.original_interaction.edit_original_response(view=self.framed(embed))
+            await self.original_interaction.edit_original_response(view=self)
         except Exception as e:
             print(f"Error updating SessionConfigView: {e}")
 
@@ -2462,15 +2522,15 @@ class SessionConfigView(PanelView):
         # cast there is otherwise no single gesture that empties it.
         #
         # Omitted rather than greyed for a member under Open casting, which is the
-        # opposite of the tab bar's choice and for the opposite reason: the tab bar
+        # opposite of the category list's choice and for the opposite reason: the list
         # advertises something they can ask an administrator for, whereas this is
-        # the one control on the Cast tab that reaches past their own characters and
+        # the one control under Cast that reaches past their own characters and
         # empties everybody's. There is nothing to learn from seeing it, and the
         # dropdown still clears what is theirs.
         if self.session.profiles and self._viewer_is_admin():
             async def clear_cast_cb(i: discord.Interaction):
                 # Not drawn for a member, but this view lives ten minutes and a role
-                # can go inside one -- so, like the tab bar, it is re-tested here.
+                # can go inside one -- so, like the category list, it is re-tested here.
                 if not self._viewer_is_admin():
                     await i.response.send_message(
                         embed=text_embed("Only server administrators can clear the whole cast. You can "
@@ -2520,6 +2580,19 @@ class SessionConfigView(PanelView):
             mark = " ⛔" if n in why else ""
             return f"{n + 1}. `{p['profile_name']}`{pid_str} ({method_lbl}){mark}"
 
+        # The control that grants a member this category, so greyed for them: one who could set
+        # it could lock the administrators' own setting back out, or keep a channel open that an
+        # admin had closed.
+        policy = self.session.config.cast_policy
+
+        async def flip_policy(i: discord.Interaction):
+            self.session.config.cast_policy = (CAST_POLICY_CLOSED if policy == CAST_POLICY_OPEN
+                                               else CAST_POLICY_OPEN)
+            await self._save_and_repaint(i)
+        about = next((d for v, _, d, _ in CAST_POLICIES if v == policy), "")
+        self._row(f"Cast Access: {choice(CAST_POLICY_LABELS.get(policy, policy))}\n-# {about}",
+                  flip_policy, label="Change")
+
         cast_list = "\n".join(_cast_line(n, profiles[n]) for n in shown) or "*No participants*"
         embed.add_field(name="Current Cast", value=cast_list, inline=False)
         # Beside the cast rather than on its lines: that field is near its 1,024 characters.
@@ -2527,63 +2600,122 @@ class SessionConfigView(PanelView):
             value = _fit_list([f"`{profiles[n]['profile_name']}`: {w}" for n, w in why.items()], "\n", 1000)
             embed.add_field(name="⛔ Won't speak here", value=value, inline=False)
 
-    def _render_config(self, embed: discord.Embed):
-        """Session-wide behaviour: execution mode, master prompt, features, response limit, settle window, cast access."""
-        embed.description = "Configure session-wide behavior."
-        mp = self.session.config.session_prompt
-        response_limit = self.session.config.max_responses
-        policy = self.session.config.cast_policy
+    def _render_replies(self, embed: discord.Embed):
+        """Who answers in a round, and when it starts."""
+        config = self.session.config
+        mode = config.session_mode
 
-        embed.add_field(name="Execution Mode", value=f"`{self.session.config.session_mode.title()}`", inline=True)
-        embed.add_field(name="Master Prompt", value=f"`{'Set' if mp else 'Not Set'}`", inline=True)
-        embed.add_field(name="Cast Access", value=f"`{CAST_POLICY_LABELS.get(policy, policy)}`", inline=True)
-
-        embed.add_field(name="Features", value=f"`{self._config_summary('features')}`", inline=True)
-        embed.add_field(name="Response Limit", value=f"`{response_limit}`", inline=True)
-        embed.add_field(name="Settle Window", value=f"`{self._config_summary('settle')}`", inline=True)
-        
-        embed.add_field(name="Master Prompt Content", value=f"```{mp[:500]}```" if mp else "`None`", inline=False)
-
-        # Each setting opens its own screen on this message (`_render_config_screen`).
-        add_select(self, [discord.SelectOption(label=label, value=key,
-                                               description=self._config_summary(key)[:100])
-                          for key, (label, _) in self.CONFIG_SCREENS.items()],
-                   self._open_config_screen, placeholder="Change a setting…", row=0)
-
-        # Administrators only, and rendered disabled rather than hidden for everyone
-        # else so a member under Open Casting can see the terms they are editing
-        # under. It is the control that grants the access: a member who could set it
-        # could lock the administrators' own setting back out from under them, and
-        # could keep a channel open that an admin had closed.
-        viewer_is_admin = self._viewer_is_admin()
-        policy_sel = ui.Select(
-            placeholder=f"Cast access: {CAST_POLICY_LABELS.get(policy, policy)}"
-                        + ("" if viewer_is_admin else " (administrators only)"),
-            min_values=1, max_values=1, row=1, disabled=not viewer_is_admin,
-            options=[discord.SelectOption(label=lbl, value=val, description=desc,
-                                          emoji=emoji, default=(val == policy))
-                     for val, lbl, desc, emoji in CAST_POLICIES])
-
-        async def policy_cb(i: discord.Interaction):
-            # Re-tested on submit: `disabled` is a client-side hint, and this view
-            # outlives the role that rendered it.
-            if not self._viewer_is_admin():
-                await i.response.send_message(
-                    embed=text_embed("Only a server administrator can change who may edit this session."),
-                    ephemeral=True)
-                return
-            self.session.config.cast_policy = i.data['values'][0]
+        async def flip_order(i: discord.Interaction):
+            config.session_mode = "random" if mode == "sequential" else "sequential"
             await self._save_and_repaint(i)
-        policy_sel.callback = policy_cb
-        self.add_item(policy_sel)
+        order = "Shuffled every round." if mode == "random" else "Seat order, starting after whoever spoke last."
+        self._row(f"Response Order: {choice(mode)}\n-# {order} A reply or mention puts that character first.",
+                  flip_order, label="Change")
+        self._form(f"Response Limit: `{config.max_responses}` per round\n-# The most characters that "
+                   "answer in one round. Anyone past it sits that round out.", ResponseLimitModal)
+        quiet, burst_cap, typing_cap = self.cog.session_manager.settle_window(self.session)
+        typing = f"{typing_cap:g}s typing" if typing_cap else "typing wait off"
+        default = "" if config.settle else " (default)"
+        self._form(f"Settle Window: `{quiet:g}s quiet, {burst_cap:g}s max, {typing}`{default}\n"
+                   "-# How long a round waits, so a few quick messages get one answer. Save it blank "
+                   "for the defaults.", SettleWindowModal)
 
         # Bot owner only, and hidden rather than greyed: it is not a server's setting.
         # Off drops <content_policy> from this session's replies; <hard_limits> stays.
         if int(self.original_interaction.user.id) == int(defaultConfig.DISCORD_OWNER_ID):
-            policy_on = self.session.config.content_policy
-            self._add_toggle(f"Content Policy: {'ON' if policy_on else 'OFF'}", policy_on,
-                             lambda v: setattr(self.session.config, "content_policy", v),
-                             row=2, on_off_style=True)
+            self._switch("Content Policy\n-# Bot owner only. Off drops the content policy from this "
+                         "session's replies. The hard limits stay.", bool(config.content_policy),
+                         lambda v: setattr(config, "content_policy", v))
+
+    def _render_scene(self, embed: discord.Embed):
+        """What the cast is told about where it is, what it sees and what it may do. Three
+        groups and no more separators: nine settings come to 39 of the message's 40 components."""
+        config = self.session.config
+        mp = config.session_prompt
+        self._form(f"Master Prompt: `{'Set' if mp else 'Not set'}`\n-# Scene direction every character and "
+                   "the AI Director read. Save it empty to clear it." + (f"\n```{mp[:500]}```" if mp else ""),
+                   SessionPromptModal)
+        self._switch("Server Context\n-# Characters know the server and channel, can use its custom emojis, "
+                     "and see up to 4 that people post a round.", bool(config.server_context),
+                     lambda v: setattr(config, "server_context", v))
+        self._switch("Timestamps\n-# Characters see when messages were sent and the time now. Switching it "
+                     "re-sends the conversation in full once.", bool(config.timestamps),
+                     lambda v: setattr(config, "timestamps", v))
+
+        seeing = len(self._rows)
+        mode = config.animated_images or "frames"
+
+        async def flip_frames(i: discord.Interaction):
+            # Sparse: the default is stored as nothing, so "unset" survives a new default.
+            config.animated_images = "first" if mode == "frames" else None
+            await self._save_and_repaint(i)
+        self._row(f"Animated Images: {choice(ANIMATED_IMAGE_MODES[mode])}\n-# How the cast sees a GIF, as one "
+                  "picture: the frames that differ side by side, or the first alone.", flip_frames,
+                  label="Change")
+        self._access_row("read_reactions", "Characters see the emoji people leave on messages, on the next "
+                         "turn. It never starts one. Disabled also clears those already read.")
+
+        doing = len(self._rows)
+        self._breaks = {seeing, doing}
+        self._access_row("images", "!image or !imagine draws a picture. Refused, it reaches the cast as an "
+                         "ordinary message.")
+        self._switch("Text-to-Speech\n-# Voices each reply as an audio clip, for characters with speech set "
+                     "up on their own profile.", config.audio_mode == "on",
+                     lambda v: setattr(config, "audio_mode", "on" if v else "off"))
+        self._access_row("whispers", SESSION_FEATURES["whispers"][2])
+
+        async def open_critic(i: discord.Interaction):
+            self.config_screen, self.current_page = "critic", 0
+            await i.response.defer()
+            await self.update_display()
+        self._row(f"Anti-Repetition Critic: {choice(resolve_critic_settings(self.session)['mode'])}\n"
+                  "-# Spots repetition in recent replies and tells the next one to avoid it.",
+                  open_critic, label="Open")
+
+    def _set_access(self, keys, value: str):
+        """Sets who may use each of `keys`. Sparse: each feature's own default
+        (`FEATURE_DEFAULT_ACCESS`) is stored as nothing, so "unset" survives a new default."""
+        features = self.session.config.features
+        reading = feature_access(self.session, "read_reactions")
+        for key in keys:
+            if value == FEATURE_DEFAULT_ACCESS.get(key, "admins"):
+                features.pop(key, None)
+            else:
+                features[key] = value
+        # A reaction held under the old setting never commits under one that would not have
+        # caught it.
+        if feature_access(self.session, "read_reactions") != reading:
+            self.session.runtime.pending_reactions = {}
+
+    def _access_row(self, key: str, about: str):
+        """A feature's setting: Change steps Admins only, Everyone, Disabled."""
+        label, emoji, _ = SESSION_FEATURES[key]
+        order = ("admins", "everyone", "off")
+
+        async def step(i: discord.Interaction):
+            self._set_access([key], order[(order.index(feature_access(self.session, key)) + 1) % len(order)])
+            await self._save_and_repaint(i)
+        name = f"{emoji} {label}" if emoji else label
+        self._row(f"{name}: {choice(FEATURE_ACCESS_LABELS[feature_access(self.session, key)])}\n-# {about}",
+                  step, label="Change")
+
+    def _render_reactions(self, embed: discord.Embed):
+        """Who may use each control worked by reacting to a message."""
+        embed.description = ("Who may use each control, by reacting to a message with its emoji. A reaction "
+                             "someone may not use comes straight back off.")
+        for key in REACTION_FEATURE_KEYS:
+            self._access_row(key, SESSION_FEATURES[key][2])
+
+        async def set_all(i: discord.Interaction):
+            if not self._viewer_is_admin():
+                await i.response.send_message(
+                    embed=text_embed("Only server administrators can change that."), ephemeral=True)
+                return
+            self._set_access(REACTION_FEATURE_KEYS, i.data['values'][0])
+            await self._save_and_repaint(i)
+        add_select(self, [discord.SelectOption(label=label, value=value)
+                          for value, label in FEATURE_ACCESS_LABELS.items()],
+                   set_all, row=0, placeholder="Set all…")
 
     def _token_advice(self):
         """What this session's settings cost (`token_advice.session_advice`), each seat
@@ -2611,20 +2743,28 @@ class SessionConfigView(PanelView):
         self.advice_open = True
         await self.update_display()
 
-    def _advice_where(self, target: str) -> str:
-        tab, _, screen = target.partition(":")
-        return f"Config → {self.CONFIG_SCREENS[screen][0]}" if screen else f"{tab.title()} tab"
+    #: Token Advice's targets (`token_advice.session_advice`): (category, screen or None, where).
+    ADVICE_TARGETS = {
+        "reactivity": ("reactivity", None, "Reactivity"),
+        "proactivity": ("proactivity", None, "Proactivity"),
+        "compaction": ("memory", None, "Memory"),
+        "config:critic": ("scene", "critic", "Scene → Anti-Repetition Critic"),
+        "config:features": ("scene", None, "Scene → Text-to-Speech"),
+        "config:prompt": ("scene", None, "Scene → Master Prompt"),
+        "config:settle": ("replies", None, "Replies → Settle Window"),
+        "config:server": ("scene", None, "Scene → Server Context"),
+    }
 
     def _render_token_advice(self, embed: discord.Embed, advice):
-        """Token Advice in place of the tabs: what each setting costs, what the cast's replies
-        have cost, and -- for an administrator -- a way to each setting. Back returns to the tab."""
+        """Token Advice in place of the category: what each setting costs, what the cast's replies
+        have cost, and -- for an administrator -- a way to each setting. Back returns to the category."""
         embed.title = f"Token Advice · #{self.original_interaction.channel.name}"
         is_admin = self._viewer_is_admin()
         embed.description = ("What this session's settings cost, largest first."
                              + ("" if is_admin else " A server administrator can change them."))
         for item in advice:
             embed.add_field(name=f"{item.size} {item.heading}"[:256],
-                            value=f"{item.text}\n-# {self._advice_where(item.target)}"[:1024], inline=False)
+                            value=f"{item.text}\n-# {self.ADVICE_TARGETS[item.target][2]}"[:1024], inline=False)
         if not advice:
             embed.add_field(name="Its settings", value="Nothing here costs more than one reply to each "
                             "message would.", inline=False)
@@ -2646,7 +2786,7 @@ class SessionConfigView(PanelView):
 
         targets = list(dict.fromkeys(item.target for item in advice))
         if is_admin and targets:
-            add_select(self, [discord.SelectOption(label=self._advice_where(t)[:100], value=t) for t in targets],
+            add_select(self, [discord.SelectOption(label=self.ADVICE_TARGETS[t][2], value=t) for t in targets],
                        self._advice_go, placeholder="Go to a setting…", row=0)
 
         async def back(i: discord.Interaction):
@@ -2656,79 +2796,18 @@ class SessionConfigView(PanelView):
         add_button(self, "◀ Back", back, row=1, style=discord.ButtonStyle.secondary)
 
     async def _advice_go(self, i: discord.Interaction):
-        # Re-tested on the press, as the tab bar is: the view outlives a role.
+        # Re-tested on the press: the view outlives a role.
         if not self._viewer_is_admin():
             await i.response.send_message(embed=text_embed("Only server administrators can change that."), ephemeral=True)
             return
-        tab, _, screen = i.data['values'][0].partition(":")
+        tab, screen, _ = self.ADVICE_TARGETS[i.data['values'][0]]
         self.advice_open = False
-        self.current_tab, self.config_screen, self.current_page = tab, screen or None, 0
+        self.current_tab, self.config_screen, self.current_page = tab, screen, 0
         await i.response.defer()
         await self.update_display()
 
-    #: The Config tab's settings: key -> (label, what the screen says it does).
+    #: The settings with a screen of their own: key -> (label, what the screen says it does).
     CONFIG_SCREENS = {
-        "execution": ("Execution Mode",
-                      "The order the cast answers in each round.\n\n"
-                      "**Sequential** — seat order, starting after whoever spoke last.\n"
-                      "**Random** — shuffled every round.\n\n"
-                      "Either way, replying to a character or mentioning it puts it first."),
-        "prompt": ("Master Prompt",
-                   "Standing scene direction every character in the cast reads on every "
-                   "turn: the setting, the tone, what is going on. The AI Director reads "
-                   "it too."),
-        "features": ("Features",
-                     "Who may use each of the session's controls. Tick any below, then set them.\n\n"
-                     "**Disabled** — nobody, administrators included.\n"
-                     "**Admins only** — server administrators. Where every control starts, "
-                     "bar Read Reactions, which starts at Everyone.\n"
-                     "**Everyone** — anyone who can post here.\n\n"
-                     "A reaction someone may not use comes straight back off, and `/whisper` and "
-                     "`/trigger` say why. A refused `!image` reaches the cast as an ordinary message. "
-                     "Read Reactions takes nothing off: an emoji it does not read stays where it is.\n\n"
-                     "**Read Reactions** lets characters see the emoji people leave on messages, on the "
-                     "next character's turn. It never starts a turn. Admins only reads "
-                     "administrators' alone; Disabled also clears the reactions already read.\n\n"
-                     "**Text-to-Speech** voices each reply as an audio clip, for characters with "
-                     "speech set up on their own profile; while it is off, nobody here is voiced."),
-        "limit": ("Response Limit",
-                  "The most characters that answer in one round, 1 to 10. Anyone past the "
-                  "limit sits that round out."),
-        "settle": ("Settle Window",
-                   "How long a round waits before it reads the channel, so a few quick "
-                   "messages are answered together rather than one at a time. The "
-                   "character's placeholder is already up while it waits.\n\n"
-                   "**Quiet gap** — how long the channel has to be quiet after the last "
-                   "message. `0` starts the round as soon as the placeholder is up.\n"
-                   "**Maximum wait** — the cap while messages keep arriving.\n"
-                   "**Typing wait** — how long the first person typing can hold the "
-                   "round, so a follow-up still being written makes it in. `0` switches "
-                   "this off.\n\n"
-                   "Messages sent while a character is replying always go into the next "
-                   "round together, whatever this is set to."),
-        "server": ("Server Context",
-                   "Tells every character in the cast where it is: this server's name, the "
-                   "channel's name and topic, and the server's custom emojis, which it can then "
-                   "use in its replies.\n\n"
-                   "It changes only when the server does, so providers keep caching it. "
-                   "Emojis limited to certain roles are left out.\n\n"
-                   "While it is on, the characters also see the custom emojis people post, "
-                   "up to 4 a round, each once. Off, they read an emoji by its name alone."),
-        "timestamps": ("Timestamps",
-                       "Whether the cast knows when things happen: the time on every message "
-                       "they read, and the current time on their own clock.\n\n"
-                       "Off suits a scene set somewhere the real clock does not belong. The "
-                       "characters still see who said what, and in what order.\n\n"
-                       "Switching it re-sends the conversation in full on the next reply, once."),
-        "animated": ("Animated Images",
-                     "How the cast sees a GIF someone sends. No model watches an animation, so "
-                     "the bot hands them a picture made from it.\n\n"
-                     "**Up to 4 frames** — the frames that differ, side by side in one picture: "
-                     "a blink shows as two, a GIF that barely moves as one.\n"
-                     "**First frame only** — the opening frame alone, larger.\n\n"
-                     "Either way it costs one picture. A GIF used for `!image` is always its "
-                     "first frame. On a bot without its optional media library, GIFs go to "
-                     "the cast as they were sent."),
         "critic": ("Anti-Repetition Critic",
                    "Spots repetition in the cast's recent replies and tells the next one to avoid "
                    "it. Off until you choose a mode.\n\n"
@@ -2738,40 +2817,12 @@ class SessionConfigView(PanelView):
                    "**Full** — the same, then asks a model, which also catches repeated ideas and "
                    "tone: one call before most replies, on the server's key."),
     }
-
-    def _config_summary(self, key: str) -> str:
-        """A setting's current value, in a few words, for the dropdown and the tab."""
-        if key == "execution":
-            return self.session.config.session_mode.title()
-        if key == "prompt":
-            return "Set" if self.session.config.session_prompt else "Not set"
-        if key == "features":
-            access = [feature_access(self.session, k) for k in SESSION_FEATURES]
-            tts = "TTS on" if self.session.config.audio_mode == "on" else "TTS off"
-            return " · ".join([f"{access.count(a)} {FEATURE_ACCESS_LABELS[a].lower()}"
-                               for a in FEATURE_ACCESS_LABELS if a in access] + [tts])
-        if key == "limit":
-            return f"{self.session.config.max_responses} per round"
-        if key == "server":
-            return "On" if self.session.config.server_context else "Off"
-        if key == "timestamps":
-            return "On" if self.session.config.timestamps else "Off"
-        if key == "animated":
-            return ANIMATED_IMAGE_MODES[self.session.config.animated_images or "frames"]
-        if key == "critic":
-            return resolve_critic_settings(self.session)["mode"].title()
-        quiet, burst_cap, typing_cap = self.cog.session_manager.settle_window(self.session)
-        typing = f"typing {typing_cap:g}s" if typing_cap else "typing off"
-        return f"{quiet:g}s quiet · {burst_cap:g}s max · {typing}"
-
-    async def _open_config_screen(self, i: discord.Interaction):
-        self.config_screen, self.current_page = i.data['values'][0], 0
-        await i.response.defer()
-        await self.update_display()
+    #: The category each screen is opened from, and goes Back to.
+    SCREEN_TABS = {"critic": "scene"}
 
     def _screen_button(self, label: str, action, row: int = 0, **kwargs):
         """A button on a setting's screen: `action()` changes the session, then it saves and
-        repaints this message. Re-tests the role on the press, as the tab bar does."""
+        repaints this message. Re-tests the role on the press."""
         async def callback(i: discord.Interaction):
             if self._viewer_is_admin():
                 action()
@@ -2781,134 +2832,16 @@ class SessionConfigView(PanelView):
         add_button(self, label, callback, row=row, **kwargs)
 
     def _render_config_screen(self, embed: discord.Embed):
-        """One Config setting on its own: what it does, where it stands, and its controls.
-
-        Rendered onto the editor's own message, with Back to the tab, the way a profile's
-        settings open from its dashboard. Every control and modal here repaints this
-        message; nothing sends another one below it.
-        """
-        key = self.config_screen
-        label, about = self.CONFIG_SCREENS[key]
-        embed.title = label
-        embed.description = about
-        session = self.session
-
-        if key == "execution":
-            mode = session.config.session_mode
-            for value in ("sequential", "random"):
-                self._screen_button(
-                    value.title(), lambda v=value: setattr(session.config, "session_mode", v),
-                    style=discord.ButtonStyle.primary if value == mode else discord.ButtonStyle.secondary,
-                    disabled=value == mode)
-        elif key == "prompt":
-            mp = session.config.session_prompt
-            embed.add_field(name="Current", value=f"```{mp[:1000]}```" if mp else "`Not set`",
-                            inline=False)
-            self._add_modal_button("Edit", SessionPromptModal)
-            self._screen_button("Clear", lambda: setattr(session.config, "session_prompt", None),
-                                style=discord.ButtonStyle.danger, disabled=not mp)
-        elif key == "features":
-            self._render_features_screen(embed)
-        elif key == "limit":
-            embed.add_field(name="Current", value=f"`{session.config.max_responses}` per round",
-                            inline=False)
-            self._add_modal_button("Edit", ResponseLimitModal)
-        elif key == "server":
-            on = bool(session.config.server_context)
-            self._screen_button(
-                f"Server Context: {'On' if on else 'Off'}",
-                lambda: setattr(session.config, "server_context", not on),
-                style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
-        elif key == "timestamps":
-            on = bool(session.config.timestamps)
-            self._screen_button(
-                f"Timestamps: {'On' if on else 'Off'}",
-                lambda: setattr(session.config, "timestamps", not on),
-                style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary)
-        elif key == "animated":
-            # Sparse: the default is stored as nothing, so "unset" survives a new default.
-            mode = session.config.animated_images or "frames"
-            for value, name in ANIMATED_IMAGE_MODES.items():
-                self._screen_button(
-                    name, lambda v=value: setattr(session.config, "animated_images",
-                                                  None if v == "frames" else v),
-                    style=discord.ButtonStyle.primary if value == mode else discord.ButtonStyle.secondary,
-                    disabled=value == mode)
-        elif key == "settle":
-            stored = session.config.settle or {}
-            values = self.cog.session_manager.settle_window(session)
-            for (field, name), value in zip((("quiet", "Quiet gap"), ("max", "Maximum wait"),
-                                             ("typing", "Typing wait")), values):
-                shown = "Off" if field == "typing" and not value else f"{value:g} s"
-                embed.add_field(name=name, value=f"`{shown}`" + ("" if field in stored else " (default)"),
-                                inline=True)
-            self._add_modal_button("Edit Values…", SettleWindowModal)
-            self._screen_button("Reset to Defaults", lambda: setattr(session.config, "settle", {}),
-                                disabled=not stored)
-        elif key == "critic":
-            self._render_critic_screen(embed)
+        """The critic on its own: what it does, where it stands, and its controls, with Back
+        to its category. Every control and modal here repaints this message."""
+        embed.title, embed.description = self.CONFIG_SCREENS[self.config_screen]
+        self._render_critic_screen(embed)
 
         async def back(i: discord.Interaction):
             self.config_screen = None
             await i.response.defer()
             await self.update_display()
         add_button(self, "◀ Back", back, row=0, style=discord.ButtonStyle.secondary)
-
-    def _render_features_screen(self, embed: discord.Embed):
-        """Every feature and who may use it. The multi-select ticks any number, the buttons
-        beside Back set them all at once, and Text-to-Speech -- on or off for the channel,
-        not a control anyone uses -- is its own button. Sparse: each feature's own default
-        (`FEATURE_DEFAULT_ACCESS`) is stored as nothing, so "unset" survives a new default."""
-        session = self.session
-        keys = list(SESSION_FEATURES)
-        picks = self.feature_picks & set(keys)
-
-        def state(key: str) -> str:
-            return FEATURE_ACCESS_LABELS[feature_access(session, key)]
-
-        tts_on = session.config.audio_mode == "on"
-        embed.add_field(name="Now", inline=False, value="\n".join(
-            [f"{emoji} **{label}**: {state(key)}" for key, (label, emoji, _) in SESSION_FEATURES.items()]
-            + [f"🔊 **Text-to-Speech**: {'On' if tts_on else 'Off'}"]))
-
-        def apply(value):
-            features = session.config.features
-            reading = feature_access(session, "read_reactions")
-            for key in picks:
-                if value == FEATURE_DEFAULT_ACCESS.get(key, "admins"):
-                    features.pop(key, None)
-                else:
-                    features[key] = value
-            # A reaction held under the old setting never commits under one that would not
-            # have caught it.
-            if feature_access(session, "read_reactions") != reading:
-                session.runtime.pending_reactions = {}
-        # One shared setting is shown as current; a mixed selection has none.
-        shared = {feature_access(session, key) for key in picks}
-        current = next(iter(shared)) if len(shared) == 1 else None
-        for value, label in FEATURE_ACCESS_LABELS.items():
-            self._screen_button(
-                label, lambda v=value: apply(v), disabled=not picks or value == current,
-                style=discord.ButtonStyle.primary if value == current else discord.ButtonStyle.secondary)
-
-        async def picks_cb(i: discord.Interaction):
-            self.feature_picks = resolve_bulk_select(i.data['values'], keys, keys, picks)
-            await i.response.defer()
-            await self.update_display()
-        # Eight fit one page, so only the Select All half of the shared sentinels.
-        select_all = bulk_select_options(keys, keys, picks.__contains__,
-                                         all_description="Tick every feature, or untick them all.")[1]
-        options = [select_all] + [
-            discord.SelectOption(label=label, value=key, emoji=emoji, default=key in picks,
-                                 description=f"{state(key)} · {about}"[:100])
-            for key, (label, emoji, about) in SESSION_FEATURES.items()]
-        add_select(self, options, picks_cb, row=1, min_values=0, max_values=len(options),
-                   placeholder=f"{len(picks)} ticked" if picks else "Tick features to set…")
-
-        self._screen_button(
-            f"Text-to-Speech: {'On' if tts_on else 'Off'}",
-            lambda: setattr(session.config, "audio_mode", "off" if tts_on else "on"), row=2, emoji="🔊",
-            style=discord.ButtonStyle.success if tts_on else discord.ButtonStyle.secondary)
 
     def _render_critic_screen(self, embed: discord.Embed):
         """The session's critic: its mode beside Back, how it reads, the seats it screens, and
@@ -2998,11 +2931,11 @@ class SessionConfigView(PanelView):
     def _render_reactivity(self, embed: discord.Embed):
         """Per-participant response chance and wakewords."""
         names_on = self.session.config.name_wakewords
-        embed.description = (
-            "How likely each character is to answer a message, and which words call it. A reply to a "
-            "character is its turn alone, whatever its chance.\n"
-            + ("-# A character's **name** is a wakeword too: whoever says it, that character answers next."
-               if names_on else "-# Names are **not** wakewords: only the words set below call a character."))
+        embed.description = ("How likely each character is to answer a message, and which words call it. A "
+                             "reply to a character is its turn alone, whatever its chance.")
+        self._switch("Names as Wakewords\n-# " + ("Saying a character's name makes it answer next." if names_on
+                     else "Only the wakewords set on a character call it."), names_on,
+                     lambda v: setattr(self.session.config, "name_wakewords", v))
         profiles = self.session.profiles
         total_items = len(profiles)
         num_pages = max(1, (total_items - 1) // 20 + 1)
@@ -3013,163 +2946,108 @@ class SessionConfigView(PanelView):
         start = self.current_page * 20
         page_profiles = profiles[start : start + 20]
         
-        # `owner:name` is the option value; `(owner_id, profile_name)` is what the
-        # selection is held as. Mapped rather than parsed back, so a name is never
-        # split on a colon it happens to contain.
+        # `owner:name` is the option value, mapped back rather than parsed, so a name is
+        # never split on a colon it happens to contain.
         def _value_of(p):
             return f"{p['owner_id']}:{p['profile_name']}"
 
-        by_value = {_value_of(p): (p['owner_id'], p['profile_name']) for p in profiles}
+        by_value = {_value_of(p): p for p in profiles}
         page_values = [_value_of(p) for p in page_profiles]
 
         options = []
         if page_profiles:
+            # Nothing stays ticked: a pick opens the form for it at once.
             options = bulk_select_options(
-                page_profiles, profiles,
-                lambda p: (p['owner_id'], p['profile_name']) in self.selected_reactivity_profiles,
-                all_description="Toggle selection for all profiles.")
-
-            for p in page_profiles:
-                p_key = (p['owner_id'], p['profile_name'])
-                is_checked = p_key in self.selected_reactivity_profiles
-                options.append(discord.SelectOption(
-                    label=f"{p['profile_name']} (Chance: {p.get('chance', 100)}%)",
-                    value=_value_of(p),
-                    default=is_checked
-                ))
+                page_profiles, profiles, lambda p: False,
+                page_description="Edit every character on this page.",
+                all_description="Edit the whole cast.")
+            options += [discord.SelectOption(label=f"{p['profile_name']} (Chance: {p.get('chance', 100)}%)",
+                                             value=_value_of(p)) for p in page_profiles]
         else:
             options.append(discord.SelectOption(label="No profiles found", value="none"))
 
         async def react_select_cb(i: discord.Interaction):
             if "none" in i.data['values']: await i.response.defer(); return
-            chosen = resolve_bulk_select(
-                i.data['values'], page_values, list(by_value),
-                {v for v, k in by_value.items()
-                 if k in self.selected_reactivity_profiles})
-            self.selected_reactivity_profiles = {by_value[v] for v in chosen
-                                                 if v in by_value}
-
-            await i.response.defer()
-            await self.update_display()
+            chosen = resolve_bulk_select(i.data['values'], page_values, list(by_value), set())
+            targets = [p for value, p in by_value.items() if value in chosen]
+            if not targets:
+                await i.response.defer()
+                return
+            await i.response.send_modal(ReactivitySettingsModal(self, targets))
+            # So a cancelled form can be opened again with the same pick.
+            await redraw_select(i, self.original_interaction, self)
         add_select(self, options, react_select_cb,
-                   placeholder="Select participant(s) to edit...", min_values=0,
-                   max_values=len(options) if page_profiles else 1, row=0,
+                   placeholder="Pick characters to edit…",
+                   max_values=len(options), row=0,
                    disabled=not page_profiles)
 
-        react_lines = []
-        for idx, p in enumerate(page_profiles, start=start + 1):
-            p_key = (p['owner_id'], p['profile_name'])
-            marker = "✅ " if p_key in self.selected_reactivity_profiles else ""
-            react_lines.append(f"{idx}. {marker}**{p['profile_name']}**: {p.get('chance', 100)}% (Wakewords: {', '.join(p.get('wakewords', [])) or 'None'})")
-        react_list = "\n".join(react_lines)
+        react_list = "\n".join(
+            f"{idx}. **{p['profile_name']}**: {p.get('chance', 100)}% "
+            f"(Wakewords: {', '.join(p.get('wakewords', [])) or 'None'})"
+            for idx, p in enumerate(page_profiles, start=start + 1))
         embed.add_field(name="Reactivity Stats", value=react_list or "*No participants*", inline=False)
 
         if num_pages > 1:
             build_pagination_controls(self, self.current_page, num_pages, 1, self._turn_page)
 
-        selected_count = len(self.selected_reactivity_profiles)
-        btn_label = "Bulk Edit" if selected_count > 1 else "Edit"
-        btn_style = discord.ButtonStyle.primary if selected_count > 0 else discord.ButtonStyle.secondary
-        btn_disabled = (selected_count == 0)
-        
-        async def edit_callback(i: discord.Interaction):
-            targets = []
-            for p in profiles:
-                p_key = (p['owner_id'], p['profile_name'])
-                if p_key in self.selected_reactivity_profiles:
-                    targets.append(p)
-            
-            if not targets:
-                await i.response.send_message(embed=text_embed("❌ No profiles selected."), ephemeral=True)
-                return
-                
-            modal = ReactivitySettingsModal(self, targets)
-            await i.response.send_modal(modal)
-        add_button(self, btn_label, edit_callback, style=btn_style, row=2,
-                   disabled=btn_disabled)
-
-        async def names_callback(i: discord.Interaction):
-            if self._viewer_is_admin():
-                self.session.config.name_wakewords = not names_on
-                self.cog.session_manager._save_multi_profile_sessions()
-            await i.response.defer()
-            await self.update_display()
-        add_button(self, f"Names as Wakewords: {'On' if names_on else 'Off'}", names_callback,
-                   style=discord.ButtonStyle.success if names_on else discord.ButtonStyle.secondary,
-                   row=2)
-
     def _render_proactivity(self, embed: discord.Embed):
         """Characters speaking unprompted: the quiet-channel round, the Director's note for it,
-        and follow-ups. One field and one button row each, its switch first."""
+        and follow-ups."""
         pro = self.session.config.proactivity
         enabled, dir_on, follow_ups_on = pro.get("enabled", False), director_enabled(pro), bool(pro.get("follow_ups"))
         channel_id = self.original_interaction.channel_id
 
-        def on(flag):
-            return "**`ON`**" if flag else "`OFF`"
-
-        embed.description = "Characters speak up on their own when the channel goes quiet."
-        embed.add_field(name="Proactivity", value=(
-            f"{on(enabled)} · `{pro.get('chance', 10)}%` chance after every "
-            f"`{quiet_label(pro.get('cooldown', 300))}` of quiet.\n-# Any message starts the wait over."),
-            inline=False)
-        embed.add_field(name="AI Director", value="\n".join([
-            f"{on(dir_on)} · Gives each proactive round a scene event to react to. "
-            f"Instructions: {'custom' if pro.get('director_instructions') else 'default'}.",
-            *chain_lines("Models", *self.cog.api_service.model_chain(
-                director_model_config(pro), "director_model", self.session.config.owner_id,
-                guild_id=self.original_interaction.guild_id)),
-            *([] if enabled else ["-# Idle while Proactivity is off."])]), inline=False)
-        embed.add_field(name="Follow-ups", value=(
-            f"{on(follow_ups_on)} · A character may come back to someone later: when they next speak, "
-            "or after a minute's quiet. Works without Proactivity.\n"
-            "-# About 160 tokens of rules on every reply, in the cached part of the prompt."), inline=False)
-
         def set_proactivity(flag: bool):
             self.session.config.proactivity["enabled"] = flag
             self.cog.session_manager.arm_proactivity(channel_id, self.session)
-        self._add_toggle(f"Proactivity: {'ON' if enabled else 'OFF'}", enabled, set_proactivity, row=0, on_off_style=True)
-        self._add_modal_button("Chance & Cooldown\u2026", ProactivitySettingsModal, row=0,
-                               style=discord.ButtonStyle.secondary)
+        self._switch("Proactivity\n-# Characters speak up on their own when the channel goes quiet.",
+                     enabled, set_proactivity)
+        self._form(f"Chance and Cooldown: `{pro.get('chance', 10)}%` after every "
+                   f"`{quiet_label(pro.get('cooldown', 300))}` of quiet\n-# Any message starts the wait over.",
+                   ProactivitySettingsModal)
 
         def set_director(flag: bool):
             self.session.config.proactivity["director_enabled"] = flag
-        self._add_toggle(f"Director: {'ON' if dir_on else 'OFF'}", dir_on, set_director, row=1, on_off_style=True)
-        self._add_modal_button("Director Instructions\u2026", DirectorInstructionsModal, row=1,
-                               style=discord.ButtonStyle.secondary)
+        self._switch("AI Director\n-# Gives each proactive round a scene event to react to."
+                     + ("" if enabled else " Idle while Proactivity is off."), dir_on, set_director)
+        self._form(f"Director Instructions: `{'custom' if pro.get('director_instructions') else 'default'}`",
+                   DirectorInstructionsModal)
 
         async def open_director_models(i: discord.Interaction):
             # Imported here: gui_slot_models adopts ModelPickerMixin from gui_profiles, which imports this module.
             from .gui_slot_models import DirectorModelView
             view = DirectorModelView(self.cog, self)
             await i.response.edit_message(view=view.framed(view.embed()))
-        add_button(self, "Director Model\u2026", open_director_models, row=1)
+        self._row("\n".join(["Director Model", *chain_lines("Models", *self.cog.api_service.model_chain(
+            director_model_config(pro), "director_model", self.session.config.owner_id,
+            guild_id=self.original_interaction.guild_id))]), open_director_models, label="Open")
 
         def set_follow_ups(flag: bool):
             self.session.config.proactivity["follow_ups"] = flag
             # A follow-up already waiting keeps the clock with Proactivity off.
             self.cog.session_manager.arm_proactivity(channel_id, self.session)
-        self._add_toggle(f"Follow-ups: {'ON' if follow_ups_on else 'OFF'}", follow_ups_on, set_follow_ups,
-                         row=2, on_off_style=True)
+        self._switch("Follow-ups\n-# A character may come back to someone when they next speak, or after a "
+                     "minute's quiet. Works without Proactivity, and adds about 160 tokens to every reply.",
+                     follow_ups_on, set_follow_ups)
 
-    def _render_compaction(self, embed: discord.Embed):
+    def _render_memory(self, embed: discord.Embed):
         """The rolling synopsis: how a long scene is folded down."""
         cfg = resolve_compaction_settings(self.session)
-        enabled = cfg["enabled"]
-        embed.description = (
-            "Summarises the oldest turns of a long scene, so the cast keeps track of it "
-            "after it leaves Short-Term Memory.\n"
-            "-# Folded turns are hidden from prompts, not deleted; turning this off brings "
-            "them back. Whispers are never summarised."
-        )
-        embed.add_field(name="Status", value="**`ON`**" if enabled else "`OFF`", inline=True)
-        embed.add_field(name="Trigger", value=f"Every `{cfg['threshold']}` turns, or `{cfg['idle_threshold']}` "
-                                              "once the channel goes quiet", inline=True)
-        embed.add_field(name="Fold Size", value=f"`{cfg['chunk']}` turns", inline=True)
-        embed.add_field(name="Length", value=f"About `{cfg['max_words']}` words", inline=True)
-        embed.add_field(name="Models", value="\n".join(chain_lines("Summariser", *self.cog.api_service.model_chain(
+
+        self._switch("Rolling Synopsis\n-# Summarises the oldest turns of a long scene, so the cast keeps "
+                     "track of it. Turning it off brings them back. Whispers are never summarised.",
+                     cfg["enabled"], lambda on: self.session.config.compaction.__setitem__("enabled", on))
+        self._form(f"Folds every `{cfg['threshold']}` turns, `{cfg['chunk']}` at a time, into about "
+                   f"`{cfg['max_words']}` words\n-# Also folds at `{cfg['idle_threshold']}` turns once the "
+                   "channel goes quiet.", CompactionSettingsModal)
+
+        async def open_summariser_models(i: discord.Interaction):
+            from .gui_slot_models import CompactionModelView
+            view = CompactionModelView(self.cog, self)
+            await i.response.edit_message(view=view.framed(view.embed()))
+        self._row("\n".join(["Summariser Model", *chain_lines("Summariser", *self.cog.api_service.model_chain(
             compaction_model_config(self.session), "compaction_model", self.session.config.owner_id,
-            guild_id=self.original_interaction.guild_id))), inline=False)
+            guild_id=self.original_interaction.guild_id))]), open_summariser_models, label="Open")
 
         log = self.session.unified_log or []
         visible = sum(
@@ -3181,7 +3059,7 @@ class SessionConfigView(PanelView):
         embed.add_field(
             name="This Session",
             value=(
-                f"`{visible}` live turn(s) \u2022 `{folded}` folded \u2022 "
+                f"`{visible}` live turn(s), `{folded}` folded, "
                 f"`{synopses}` synopsis block(s)"
             ),
             inline=False,
@@ -3189,39 +3067,27 @@ class SessionConfigView(PanelView):
         if synopses:
             latest = self._latest_synopsis()
             if latest:
-                # A field holds 1024 characters and a synopsis runs to 800 words, so this is a
-                # preview, cut where a reader can see it is. Read Synopsis shows all of it.
+                # A synopsis runs to 800 words, so this is a preview, cut where a reader can
+                # see it is. Read Synopsis shows all of it.
                 preview = latest if len(latest) <= 900 else latest[:900].rsplit(" ", 1)[0] + " \u2026"
                 embed.add_field(name="Latest Synopsis", value=f"```{preview}```", inline=False)
 
-        self._add_toggle(
-            "Toggle Compaction", enabled,
-            lambda on: self.session.config.compaction.__setitem__("enabled", on),
-            on_off_style=True)
-        self._add_modal_button("Edit Settings", CompactionSettingsModal)
-
-        async def open_summariser_models(i: discord.Interaction):
-            from .gui_slot_models import CompactionModelView
-            view = CompactionModelView(self.cog, self)
-            await i.response.edit_message(view=view.framed(view.embed()))
-        add_button(self, "Summariser Model\u2026", open_summariser_models)
-
-        # One-off actions, a row below the standing switch: the same as /compact.
-        self._add_modal_button("Compact Now", CompactNowModal, row=1, style=discord.ButtonStyle.secondary)
+        # One-off actions: the same as /compact.
+        self._add_modal_button("Compact Now", CompactNowModal, row=0, style=discord.ButtonStyle.secondary)
 
         async def uncompact(i: discord.Interaction):
             await self._run_manual_compaction(i, undo=True)
-        add_button(self, "Uncompact", uncompact, row=1, disabled=not (folded or synopses))
+        add_button(self, "Uncompact", uncompact, row=0, disabled=not (folded or synopses))
 
         async def read_synopsis(i: discord.Interaction):
-            # Read at the press: a round may have folded a newer one since the tab was drawn.
+            # Read at the press: a round may have folded a newer one since the screen was drawn.
             embeds = [discord.Embed(description=chunk, color=discord.Color.blurple())
                       for chunk in _yield_message_chunks(self._latest_synopsis() or "(none)", 4096)]
             embeds[0].title = "Latest Synopsis"
             await i.response.send_message(embed=embeds[0], ephemeral=True)
             for embed in embeds[1:]:
                 await i.followup.send(embed=embed, ephemeral=True)
-        add_button(self, "\U0001F4DC Read Synopsis", read_synopsis, row=1,
+        add_button(self, "\U0001F4DC Read Synopsis", read_synopsis, row=0,
                    style=discord.ButtonStyle.secondary, disabled=not synopses)
 
     def _latest_synopsis(self) -> str:
@@ -3229,7 +3095,7 @@ class SessionConfigView(PanelView):
                      if t.get("type") == "synopsis"), "")
 
     async def _run_manual_compaction(self, i: discord.Interaction, **kwargs):
-        # Re-tested where it is acted on, as the tab bar is: this spends summariser calls,
+        # Re-tested where it is acted on: this spends summariser calls,
         # and the view outlives a role.
         if not self._viewer_is_admin():
             await i.response.send_message(embed=text_embed("Only server administrators can compact a session."), ephemeral=True)
@@ -3243,7 +3109,7 @@ class SessionConfigView(PanelView):
         except Exception as e:
             # Settled whatever happened, as /compact is: Discord's bare "thinking..." used to
             # sit here with no word of progress, and for good if the run raised.
-            print(f"Compaction tab failed in channel {self.original_interaction.channel_id}: "
+            print(f"Compaction failed in channel {self.original_interaction.channel_id}: "
                   f"{type(e).__name__}: {e}")
             message = "❌ Compaction failed partway. Anything already folded is kept."
         await settle_status(i, message)
@@ -3251,7 +3117,7 @@ class SessionConfigView(PanelView):
 
 
     def _add_commit_button(self):
-        """The Start / Update Session button, on every tab.
+        """The Start / Update Session button, in every category.
 
         Seating and starting are two different acts. The cast dropdown applies and
         saves the moment a name is chosen -- it has to, because reactivity, wakewords
@@ -3272,7 +3138,7 @@ class SessionConfigView(PanelView):
           message rather than during it.
         * Tells **every** child bot in the cast that it is in this channel. The cast
           dropdown only announces on a live session, so a bot that arrived with a
-          restored blueprint, or through `/session swap`, was never told.
+          restored blueprint, or through `/swap`, was never told.
 
         An empty cast is allowed. A started session with nobody in it is a valid
         state -- the channel keeps its transcript and its settings, and simply has no
@@ -3330,7 +3196,7 @@ class SessionConfigView(PanelView):
                 note += "\n\n" + _permission_warning(mine, children)
             await i.followup.send(embed=text_embed(("▶️ " if not was_started else "🔄 ") + note), ephemeral=True)
         add_button(self, "▶️ Update Session" if started else "▶️ Start Session", commit,
-                   style=discord.ButtonStyle.success, row=3)
+                   style=discord.ButtonStyle.success, row=4)
 
 
 #: The audit's projection prices the next reply at the average of the profile's own last
@@ -3464,7 +3330,7 @@ def grounding_urls(meta: dict) -> List[str]:
 def add_generation_fields(embed: discord.Embed, cog, turn: dict) -> None:
     """What one generated turn cost and what went into it.
 
-    The Turn Inspector in `/session audit` and the View Generation Trace context menu
+    The Turn Inspector in `/audit` and the View Generation Trace context menu
     both render a turn here. They used to render the same `meta` separately and had
     drifted: the trace showed no tokens, cost, tier or critic, and the audit showed no
     fallback, memory event or neuro state. A new `meta` key gets shown once, here.
@@ -3597,7 +3463,7 @@ class GenerationTraceView(PanelView):
     The memories page is the profile owner's alone: it is their profile's long-term
     memory, not the conversation, and this menu is open to anyone who can right-click
     the reply. Web sources come out of the public conversation, like the critic's
-    constraint that `/session audit` already shows to anyone in the channel.
+    constraint that `/audit` already shows to anyone in the channel.
     """
 
     #: A message holds 4,000 characters, title and heading included; the rest of a long list

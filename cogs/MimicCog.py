@@ -147,7 +147,7 @@ def _feature_closed(key: str):
 
 
 def _global_chat_refused(cog, interaction: discord.Interaction) -> bool:
-    """`/profile global_chat`'s refusals that cost nothing to ask: a profile the caller does
+    """`/chat`'s refusals that cost nothing to ask: a profile the caller does
     not hold, and a host the card could not answer for. Its rating's is not asked here:
     settling a rating hashes the persona."""
     ns = interaction.namespace
@@ -1099,9 +1099,8 @@ class MimicCog(EventListeners, commands.Cog):
                 "ℹ️ **Borrowed profiles you no longer have**\n" + "\n".join(lines)
                 + "\n-# Each copy went with the memories it made."), ephemeral=True)
 
-    session_group = app_commands.Group(name="session", description="Manage chat sessions.", guild_only=True)
-
-    @session_group.command(name="config", description="Configure the unified chat session in this channel.")
+    @app_commands.command(name="session", description="Configure the unified chat session in this channel.")
+    @app_commands.guild_only()
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
     async def session_config_slash(self, interaction: discord.Interaction):
         if not self.has_lock: return
@@ -1109,7 +1108,7 @@ class MimicCog(EventListeners, commands.Cog):
         # Administrators always, plus every member when this channel's session is set
         # to Open Casting (`cast_refusal`).
         #
-        # `/session swap` is deliberately not widened by this, and neither is the
+        # `/swap` is deliberately not widened by this, and neither is the
         # `session` cast source inside the editor -- Open Casting lets a member seat
         # their own characters, not reach into anybody else's.
         refusal = cast_refusal(self, interaction)
@@ -1135,7 +1134,7 @@ class MimicCog(EventListeners, commands.Cog):
     def _session_key_block(self, guild: Optional[discord.Guild], user_id: int) -> Optional[str]:
         """Why nobody can set up a session in this server, or None when they can.
 
-        One answer for `/session config`, `/session swap`, `/start`'s cast step and `/help`: a
+        One answer for `/session`, `/swap`, `/start`'s cast step and `/help`: a
         cast seated on a server with no key could never say anything, and the round
         worker would only say so once. The bot owner is let through, because the
         Ollama profiles only they may run need no server key.
@@ -1191,7 +1190,7 @@ class MimicCog(EventListeners, commands.Cog):
         self.active_session_config_views[interaction.user.id] = view
         await view.update_display()
 
-    @session_group.command(name="swap", description="Swaps, adds, or removes a profile from the current session.")
+    @app_commands.command(name="swap", description="Swaps, adds, or removes a profile from the current session.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
     @app_commands.guild_only()
     @is_admin_or_owner_check()
@@ -1199,14 +1198,14 @@ class MimicCog(EventListeners, commands.Cog):
     @app_commands.describe(
         profile_name="The profile to swap or add, or a seated one to remove. Blank + slot also removes.",
         use_child_bot="Whether to use the linked Child Bot (if available). Defaults to True.",
-        slot="The participant number (1-200) to affect. See '/session swap' with no options for a list."
+        slot="The participant number (1-200) to affect. See '/swap' with no options for a list."
     )
     async def swap_session_slash(self, interaction: discord.Interaction, profile_name: Optional[str] = None, use_child_bot: Optional[bool] = None, slot: Optional[app_commands.Range[int, 1, 200]] = None):
         await interaction.response.defer(ephemeral=True)
         await self._swap_session_impl(interaction, profile_name, use_child_bot, slot)
 
     def _seat_embed(self, seat: Dict[str, Any], text: str) -> discord.Embed:
-        """A `/session swap` reply headed by the seat it is about: the name and small avatar
+        """A `/swap` reply headed by the seat it is about: the name and small avatar
         it speaks under, so a swap shows who came or went at a glance."""
         name, avatar = self.generation_service._resolve_appearance_data(seat["owner_id"], seat["profile_name"])
         return text_embed(text).set_author(name=name[:256], icon_url=avatar)
@@ -1215,8 +1214,8 @@ class MimicCog(EventListeners, commands.Cog):
                                           session: Session, index: int) -> None:
         """Drops one seated participant and tells its child bot to stand down.
 
-        Both removal routes land here -- `/session swap slot:<n>` with no profile, and
-        `/session swap profile_name:<name>` naming someone already seated -- so the
+        Both removal routes land here -- `/swap slot:<n>` with no profile, and
+        `/swap profile_name:<name>` naming someone already seated -- so the
         last-seat guard and the child-bot teardown cannot drift apart between them.
         The stop_typing that follows session_update_remove is not optional: a child bot
         dropped mid-round otherwise keeps its typing indicator alive in a session it is
@@ -1225,7 +1224,7 @@ class MimicCog(EventListeners, commands.Cog):
         Removing the last participant is allowed. An empty cast is a valid session --
         the channel keeps its transcript, master prompt and proactivity settings, and
         nobody speaks until someone is seated again. Refusing it here only meant the
-        one way out was `/suspend`, which throws all of that away.
+        one way out was `/end`, which throws all of that away.
         """
         removed_participant = session.profiles.pop(index)
 
@@ -1249,7 +1248,7 @@ class MimicCog(EventListeners, commands.Cog):
 
     async def _swap_session_impl(self, interaction: discord.Interaction, profile_name: Optional[str],
                                  use_child_bot: Optional[bool], slot: Optional[int]):
-        """The body of /session swap, minus the opening defer.
+        """The body of /swap, minus the opening defer.
 
         Split from the command so a "Did you mean?" correction can re-enter it: the
         component interaction that carries the correction has already been deferred, and
@@ -1362,7 +1361,7 @@ class MimicCog(EventListeners, commands.Cog):
             # Identity, not spelling. This used to compare owner_id + profile_name
             # inline -- a third copy of a rule the cast editor already owned -- so a
             # renamed profile read as unseated here while the editor still saw it in
-            # the cast, and `/session swap` would seat a second copy of it.
+            # the cast, and `/swap` would seat a second copy of it.
             new_identity = self.session_manager.participant_identity(new_participant)
             existing_index = next(
                 (n for n, p in enumerate(session.profiles if session else [])
@@ -1373,7 +1372,7 @@ class MimicCog(EventListeners, commands.Cog):
                 if slot is not None:
                     await interaction.followup.send(
                         embed=text_embed(f"`{profile_name}` is already in slot {existing_index + 1}. Run "
-                        f"`/session swap profile_name:{profile_name}` on its own to remove it, "
+                        f"`/swap profile_name:{profile_name}` on its own to remove it, "
                         f"or name a different profile to put in slot {slot}."), ephemeral=True)
                     return
                 if use_child_bot is not None:
@@ -1382,7 +1381,7 @@ class MimicCog(EventListeners, commands.Cog):
                                  else "a webhook")
                     await interaction.followup.send(
                         embed=text_embed(f"`{profile_name}` is already a participant, speaking through {seated_as}. "
-                        f"Remove it with `/session swap profile_name:{profile_name}` on its own, "
+                        f"Remove it with `/swap profile_name:{profile_name}` on its own, "
                         f"then add it back with the `use_child_bot` you want."), ephemeral=True)
                     return
                 await self._remove_session_participant(interaction, session, existing_index)
@@ -1399,7 +1398,7 @@ class MimicCog(EventListeners, commands.Cog):
             #
             # This used to seat a draft and tell the user to go and press Start /
             # Update Session, which was friction with nothing behind it: `/session
-            # swap` is admin-or-owner gated, *stricter* than `/session config`, so
+            # swap` is admin-or-owner gated, *stricter* than `/session`, so
             # everyone who can reach this line could already press that button. Naming
             # the first profile for an empty channel is an unambiguous "start talking
             # to this character", and the draft state exists for the cast editor,
@@ -1428,7 +1427,7 @@ class MimicCog(EventListeners, commands.Cog):
                 await interaction.followup.send(
                     embed=self._seat_embed(new_participant,
                     f"Session started with `{profile_name}`. Send a message in this channel to talk to it.\n"
-                    f"Add more with `/session swap`, or open `/session config` to tune reactivity, "
+                    f"Add more with `/swap`, or open `/session` to tune reactivity, "
                     f"mode and prompts."),
                     ephemeral=True)
                 return
@@ -1490,7 +1489,7 @@ class MimicCog(EventListeners, commands.Cog):
             await interaction.followup.send(embed=self._seat_embed(new_participant, action_description), ephemeral=True)
             return
 
-    @session_group.command(name="audit", description="Run a diagnostic and token telemetry audit on the active session.")
+    @app_commands.command(name="audit", description="Run a diagnostic and token telemetry audit on the active session.")
     @app_commands.checks.cooldown(2, 60.0, key=lambda i: i.user.id)
     @app_commands.guild_only()
     async def session_audit_slash(self, interaction: discord.Interaction):
@@ -1511,12 +1510,13 @@ class MimicCog(EventListeners, commands.Cog):
         view = SessionAuditView(self, interaction, session, interaction.channel_id)
         await interaction.followup.send(view=view.framed(view._build_embed()), ephemeral=True)
 
-    @session_group.command(name="view", description="View details of the current session and its participants.")
+    @app_commands.command(name="cast", description="View details of the current session and its participants.")
+    @app_commands.guild_only()
     @app_commands.checks.cooldown(5, 10.0, key=lambda i: i.user.id)
     async def session_view_slash(self, interaction: discord.Interaction):
         if not self.has_lock: return
         
-        # The live session, as /session swap's list reads it; the blueprint only where an
+        # The live session, as /swap's list reads it; the blueprint only where an
         # empty cast has been dropped from memory.
         session = self.multi_profile_channels.get(interaction.channel_id)
         if not session:
@@ -1648,9 +1648,9 @@ class MimicCog(EventListeners, commands.Cog):
                     None)
 
     # Top level rather than under /session: forcing a round is something a user does
-    # mid-conversation, alongside /refresh and /cancel, not something they go into a
+    # mid-conversation, alongside /forget and /cancel, not something they go into a
     # configuration group to find.
-    @app_commands.command(name="trigger", description="Manually triggers a new round of the session in this channel.")
+    @app_commands.command(name="continue", description="Manually triggers a new round of the session in this channel.")
     @cooldown_unless_refused(2, 10.0, lambda cog, i: _no_session_key(cog, i)
                              or _feature_closed("continue_round")(cog, i))
     @app_commands.guild_only()
@@ -1674,7 +1674,7 @@ class MimicCog(EventListeners, commands.Cog):
 
         if not self.session_manager.is_started(session):
             await interaction.followup.send(
-                embed=text_embed("This session has not been started. Run `/session config` -> **Start / Update Session**."),
+                embed=text_embed("This session has not been started. Run `/session` -> **Start / Update Session**."),
                 ephemeral=True)
             return
 
@@ -1722,14 +1722,14 @@ class MimicCog(EventListeners, commands.Cog):
 
         await interaction.followup.send(embed=text_embed("Round triggered."), ephemeral=True)
 
-    @app_commands.command(name="refresh", description="Clears the bot's short-term memory for the current context (Admin Only).")
+    @app_commands.command(name="forget", description="Clears the bot's short-term memory for the current context (Admin Only).")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
     @app_commands.guild_only()
     @is_admin_or_owner_check()
     async def refresh_slash(self, interaction: discord.Interaction):
         if not self.has_lock: return
         await self._confirm_teardown(
-            interaction, self._refresh_now, "Refreshing...", "Clear Conversation", text_embed(
+            interaction, self._refresh_now, "Forgetting...", "Clear Conversation", text_embed(
                 "The cast forgets everything said in this channel so far, including the synopsis "
                 "and whispers. The cast, session settings and long-term memories are kept, and "
                 "no messages in the channel are deleted.\n\nThis cannot be undone.",
@@ -1737,10 +1737,10 @@ class MimicCog(EventListeners, commands.Cog):
 
     async def _confirm_teardown(self, interaction: discord.Interaction, run, status: str, label: str,
                                 warning: discord.Embed):
-        """`run(interaction)` behind a confirmation, for /refresh and /suspend: both delete the
+        """`run(interaction)` behind a confirmation, for /forget and /end: both delete the
         session from disk. One ephemeral message throughout -- the prompt, then `status`
         ticking, then the result `run` settles it to. No prompt when there is nothing to
-        lose: no session, or an unstarted draft with nobody seated, which `/suspend` ends."""
+        lose: no session, or an unstarted draft with nobody seated, which `/end` ends."""
         session = self.multi_profile_channels.get(interaction.channel_id)
         if not session:
             await interaction.response.send_message(embed=text_embed("There is no session in this channel."),
@@ -1759,7 +1759,7 @@ class MimicCog(EventListeners, commands.Cog):
                                                 ephemeral=True)
 
     async def _refresh_now(self, interaction: discord.Interaction):
-        """The body of /refresh, under `send_status`: it answers by settling the status."""
+        """The body of /forget, under `send_status`: it answers by settling the status."""
         ch_id = interaction.channel_id
         held = await self._session_to_memorise(interaction)
         session = self.multi_profile_channels.get(ch_id)
@@ -1780,7 +1780,7 @@ class MimicCog(EventListeners, commands.Cog):
         session.is_hydrated = True
         session.unified_log = []
         # Derived from the log, and popped into the next reply: left, a whisper from
-        # before the refresh reaches the first turn after it.
+        # before /forget reaches the first turn after it.
         session.pending_whispers = {}
         # The queue is emptied below without a round, so no reaction it held is waiting.
         self.session_manager.forget_queued_reactions(session)
@@ -1810,7 +1810,7 @@ class MimicCog(EventListeners, commands.Cog):
         """This channel's session, hydrated, for `_memorise_held` once a teardown has
         emptied it: the turns since a seat's last memory are held nowhere else.
 
-        None without a key -- `/suspend` and `/refresh` must work on a server with none,
+        None without a key -- `/end` and `/forget` must work on a server with none,
         on a stuck session and with the API down; they just save nothing.
         """
         ch_id = interaction.channel_id
@@ -1823,7 +1823,7 @@ class MimicCog(EventListeners, commands.Cog):
             except Exception as e:
                 print(f"Hydrating {ch_id} before tearing it down failed: {e}")
                 return None
-        # A copy: /refresh empties the live session's log. The seats are shared, so
+        # A copy: /forget empties the live session's log. The seats are shared, so
         # their memory bookmarks still land on the session that keeps them.
         return dataclasses.replace(session) if session else None
 
@@ -1976,20 +1976,20 @@ class MimicCog(EventListeners, commands.Cog):
         await interaction.response.send_message(
             view=view.framed(text_embed("Are you sure you want to shut down this bot instance?")), ephemeral=True)
 
-    @app_commands.command(name="suspend", description="Suspends the bot in this channel, clearing the session (Admin Only).")
+    @app_commands.command(name="end", description="Ends the session in this channel and deletes its conversation (Admin Only).")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
     @app_commands.guild_only()
     @is_admin_or_owner_check()
     async def suspend_slash(self, interaction: discord.Interaction):
         if not self.has_lock: return
         await self._confirm_teardown(
-            interaction, self._suspend_now, "Suspending...", "End Session", text_embed(
+            interaction, self._suspend_now, "Ending...", "End Session", text_embed(
                 "The conversation, its synopsis, the cast and every session setting in this channel "
                 "are deleted, and characters stop replying here. Long-term memories are kept.\n\n"
                 "This cannot be undone.", title="End this channel's session?"))
 
     async def _suspend_now(self, interaction: discord.Interaction):
-        """The body of /suspend, under `send_status`: it answers by settling the status."""
+        """The body of /end, under `send_status`: it answers by settling the status."""
         ch_id = interaction.channel_id
 
         held = await self._session_to_memorise(interaction)
@@ -2002,7 +2002,7 @@ class MimicCog(EventListeners, commands.Cog):
         await settle_status(interaction, embed=text_embed(
             f"The conversation, synopsis, cast and session settings in {interaction.channel.mention} "
             f"are deleted. Characters won't reply here until a session is set up again with "
-            f"{self.command_mention('session swap')} or {self.command_mention('session config')}. "
+            f"{self.command_mention('swap')} or {self.command_mention('session')}. "
             "Long-term memories are kept." + note, title="Session ended"))
 
     @app_commands.command(name="purge", description="Deletes a session's latest turns from channel and memory (Admin Only), or my latest DMs.")
@@ -2245,7 +2245,7 @@ class MimicCog(EventListeners, commands.Cog):
     async def compact_slash(self, interaction: discord.Interaction,
                             keep: app_commands.Range[int, 0, COMPACT_KEEP_MAX] = COMPACT_KEEP_DEFAULT,
                             undo: bool = False):
-        """The same operation as the Compaction tab's Compact Now and Uncompact buttons."""
+        """The same operation as the session editor's Compact Now and Uncompact buttons."""
         if not self.has_lock: return
         await send_status(interaction, "Unfolding the synopsis..." if undo else "Folding the conversation into its synopsis...")
         # Unfolding is no model call, so it needs no key.
@@ -2533,21 +2533,21 @@ class MimicCog(EventListeners, commands.Cog):
             return
         await interaction.followup.send(embed=text_embed("Deleted, with the rest of that reply."), ephemeral=True)
 
-    @profile_group.command(name="global_chat",
-                           description="Talk with one profile. The conversation follows you between servers.")
+    @app_commands.command(name="chat",
+                          description="Talk with one profile. The conversation follows you between servers.")
     @cooldown_unless_refused(5, 60.0, _global_chat_refused)
     @app_commands.autocomplete(profile_name=EventListeners.master_autocomplete)
     @app_commands.describe(
         profile_name="The profile to talk with. Leave blank to browse your Global Chat histories.",
-        refresh="True to delete your Global Chat history with this profile. Asks first.",
-        suspend="True to delete your Global Chat history with every profile. Asks first."
+        clear="True to delete your Global Chat history with this profile. Asks first.",
+        clear_all="True to delete your Global Chat history with every profile. Asks first."
     )
-    async def global_chat_slash(self, interaction: discord.Interaction, profile_name: Optional[str] = None, refresh: Optional[bool] = False, suspend: Optional[bool] = False):
+    async def global_chat_slash(self, interaction: discord.Interaction, profile_name: Optional[str] = None, clear: Optional[bool] = False, clear_all: Optional[bool] = False):
         user_id = interaction.user.id
         profile_name_lower = profile_name.lower().strip() if profile_name else None
 
-        if suspend or (refresh and profile_name_lower):
-            await self._confirm_global_chat_delete(interaction, None if suspend else profile_name_lower)
+        if clear_all or (clear and profile_name_lower):
+            await self._confirm_global_chat_delete(interaction, None if clear_all else profile_name_lower)
             return
 
         if not profile_name_lower:
@@ -2577,11 +2577,11 @@ class MimicCog(EventListeners, commands.Cog):
             async def on_pick(pick_interaction: discord.Interaction, picked: str):
                 await self.global_chat_slash.callback(
                     self, pick_interaction, profile_name=picked,
-                    refresh=refresh, suspend=suspend)
+                    clear=clear, clear_all=clear_all)
 
             await suggest_profile(
                 self, interaction, profile_name_lower, candidates, on_pick,
-                # /global_chat answers publicly, so its continuation has to own the
+                # /chat answers publicly, so its continuation has to own the
                 # first response and choose ephemeral=False for itself.
                 defer_on_pick=False,
             )
@@ -2625,7 +2625,7 @@ class MimicCog(EventListeners, commands.Cog):
             pass
 
     async def _confirm_global_chat_delete(self, interaction: discord.Interaction, profile_name: Optional[str]):
-        """`refresh` (one profile's history) and `suspend` (every one) behind a confirmation:
+        """`clear` (one profile's history) and `clear_all` (every one) behind a confirmation:
         both delete for good. Through `_delete_session_from_disk`, which also drops a queued
         flush that would write the file back, and per profile the user holds, so no
         directory is walked on the event loop."""
@@ -3292,7 +3292,7 @@ class MimicCog(EventListeners, commands.Cog):
 
     def _whisper_refusal(self, session, interaction: discord.Interaction) -> Optional[str]:
         """Why `interaction.user` may not whisper in `session`, or None: its Whispers access
-        (Config -> Features), then the key it would run on. `/whisper` and Whisper History's
+        (Scene -> Whispers), then the key it would run on. `/whisper` and Whisper History's
         Whisper to... ask the same."""
         if not feature_allowed(session, "whispers", is_guild_admin(interaction.user)):
             return feature_refusal(session, "whispers")

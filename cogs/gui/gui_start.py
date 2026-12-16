@@ -1,7 +1,7 @@
 """`/start` -- the guided setup wizard.
 
 Setup crosses more than one context: a channel's cast is configured by a server
-administrator (`/session config` is guild_only, and admin unless the channel is on Open
+administrator (`/session` is guild_only, and admin unless the channel is on Open
 casting), and only in a server. So this is context-aware rather than linear. Steps that
 cannot run where you are stay **visible and greyed**, because a member who cannot see
 the seat step has no way to learn why the bot is silent.
@@ -340,7 +340,7 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
             seated_disk = bool(saved.get("profiles")) and saved.get("started", True)
 
         # Read through the manager rather than off the blueprint above: it is the same
-        # answer `/session config` gates on, live session first, and asking it here
+        # answer `/session` gates on, live session first, and asking it here
         # keeps the wizard from greying out a step the command would have allowed.
         cast_policy = (cog.session_manager.cast_policy_for_channel(guild.id, channel_id)
                        if guild is not None else DEFAULT_CAST_POLICY)
@@ -374,12 +374,12 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
         "in_guild": guild is not None,
         "is_admin": is_admin,
         "is_owner": is_owner,
-        # The `/session config` gate, mirrored: administrators always, everyone else
-        # only where the channel's cast policy says Open casting. `/session swap` is
+        # The `/session` gate, mirrored: administrators always, everyone else
+        # only where the channel's cast policy says Open casting. `/swap` is
         # not reachable from here and stays admin-only regardless.
         "can_cast": bool(guild is not None
                          and (is_admin or state["cast_policy"] == CAST_POLICY_OPEN)),
-        # `/session config`'s other gate, mirrored for the same reason.
+        # `/session`'s other gate, mirrored for the same reason.
         "server_key": guild is not None and cog._session_key_block(guild, user_id) is None,
         "guild": guild,
         "channel": interaction.channel,

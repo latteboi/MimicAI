@@ -469,7 +469,7 @@ NO_SERVER_KEY_NOTICE = (
 #: assigned there, so a server that later loses its key is told once more.
 NO_KEY_NOTICE_FLAG = "no_key_notice_sent"
 
-#: `/session config`, `/session swap` and `/start`'s cast step, refused on a server
+#: `/session`, `/swap` and `/start`'s cast step, refused on a server
 #: nothing could generate on.
 NO_SERVER_KEY_GATE = (
     "Sessions need an API key, and none is assigned to this server. " + _SERVER_KEY_HOW
@@ -641,7 +641,7 @@ THINKING_SLOT_DEFAULTS = {
 SYSTEM_THINKING_SLOTS = ('describer', 'classifier', 'generator', 'guide')
 
 #: A session's AI Director, rolling synopsis and critic, likewise under the response slot's
-#: keys, in `session['proactivity']`, `['compaction']` and `['critic']`: `/session config`'s
+#: keys, in `session['proactivity']`, `['compaction']` and `['critic']`: `/session`'s
 #: model screens.
 SESSION_THINKING_SLOTS = ('director', 'compaction', 'critic')
 
@@ -1409,7 +1409,7 @@ GIF_STILL_MAX_BYTES = 4 * 1024 * 1024
 #: frame shrunk. ~0.1 s at burst, ~0.8 s throttled worst on the e2-micro. Over it: evenly
 #: timed frames, then the first frame, then the GIF as uploaded.
 LIMIT_GIF_FRAME_PIXELS = 12_000_000
-#: How a session shows an animated GIF (Config -> Animated Images), by `session["animated_images"]`.
+#: How a session shows an animated GIF (Scene -> Animated Images), by `session["animated_images"]`.
 #: Sparse: absent is the first.
 ANIMATED_IMAGE_MODES = {"frames": "Up to 4 frames", "first": "First frame only"}
 #: What a GIF made into a sheet is called just before it (`triggers.gif_sheet_part`), so the
@@ -2041,7 +2041,7 @@ DEFAULT_CRITIC_PERSISTENCE = 1
 
 CRITIC_PERSISTENCE_MIN, CRITIC_PERSISTENCE_MAX = 0, 10
 
-#: Constraint text kept in a turn's `meta["critic"]` for `/session audit`. It rides in
+#: Constraint text kept in a turn's `meta["critic"]` for `/audit`. It rides in
 #: every turn of a log re-serialised, recompressed and re-encrypted on each structural
 #: flush, so the trail is capped rather than verbatim -- just under Discord's 1024-char
 #: field limit, so the inspector renders one without a second truncation.
@@ -2455,8 +2455,8 @@ PLACEMENT_REFUSALS = {
                 "new rating clears it."),
 }
 
-#: The same refusals, short, where the cast is listed (`/session config`, `/session swap`,
-#: `/session view`): a seat the gate refuses is skipped in silence, so these are where
+#: The same refusals, short, where the cast is listed (`/session`, `/swap`,
+#: `/cast`): a seat the gate refuses is skipped in silence, so these are where
 #: anyone reads why (`gui_sessions.silent_seats`).
 PLACEMENT_LABELS = {
     "checking": "its content rating is still being checked",
@@ -2575,8 +2575,8 @@ LOG_TRIM_HIGH_WATER = 400
 # Who may open a channel's session editor. Absent means CLOSED, so a blueprint written
 # before this field existed keeps the access it was configured under.
 #
-# OPEN widens exactly one door: `/session config` for any member, and inside it the
-# **Cast** tab alone. Not `/session swap`, which stays admin-only whatever this says;
+# OPEN widens exactly one door: `/session` for any member, and inside it the
+# **Cast** category alone. Not `/swap`, which stays admin-only whatever this says;
 # not the Config, Reactivity, Proactivity or Compaction tabs; and not the `session` cast
 # source, which lists other members' seated characters for removal.
 CAST_POLICY_CLOSED = "closed"
@@ -2588,7 +2588,7 @@ CAST_POLICIES = (
     (CAST_POLICY_CLOSED, "Admins only",
      "Only server administrators can open the session editor.", "🔒"),
     (CAST_POLICY_OPEN,   "Open casting",
-     "Any member can seat characters here. The other tabs stay admin-only.", "🔓"),
+     "Any member can seat characters here. The other settings stay admin-only.", "🔓"),
 )
 
 CAST_POLICY_LABELS = {value: label for value, label, _desc, _emoji in CAST_POLICIES}
@@ -2707,13 +2707,13 @@ DEFAULT_KICKSTART_UNANSWERED = ("<internal_note>The newest message above arrived
 DEFAULT_DIRECTOR_USER_PROMPT = "Recent History:\n{history}\n\nGenerate your Director's prompt."
 #: The AI Director's instruction where a session has written none. Resolved when it runs,
 #: never copied into the session: six copies of it had drifted, and a session made by
-#: /session swap carried none, which left its Director switched on and silent.
+#: /swap carried none, which left its Director switched on and silent.
 DEFAULT_DIRECTOR_INSTRUCTIONS = (
     "You are an AI Director for a roleplay session. Introduce a sudden event, an "
     "environmental change, or a question to spark conversation among the cast. Keep it "
     "brief (1-2 sentences).")
 
-# --- Follow-ups (`/session config` -> Proactivity -> Follow-ups; cogs/utils/follow_ups.py) ---
+# --- Follow-ups (`/session` -> Proactivity -> Follow-ups; cogs/utils/follow_ups.py) ---
 
 #: What a character is told about setting one. Static, so in the system instruction (decided
 #: 2026-11-10). On this wording the turn context buys nothing a newer model needs and makes
@@ -3152,22 +3152,24 @@ MUTE_TURN_EMOJI = "🔇"
 
 SKIP_PARTICIPANT_EMOJI = "❌"
 
-#: What a session lets people do beyond talking, each set per session under `/session config`
-#: -> Config -> Features: key -> (label, emoji, what it does). `session["features"]` stores
+#: What a session lets people do beyond talking, each set per session under `/session`: key -> (label, reaction emoji or None, what it does). `session["features"]` stores
 #: only what differs from the feature's default (`FEATURE_DEFAULT_ACCESS`, else Admins only):
 #: absent is that default, for a session saved before this existed too. Asked through
-#: `session_manager.feature_allowed` alone. The emoji is a label: `_REACTION_FEATURES`
-#: (event_listeners) names the controls, so a new key never becomes one.
+#: `session_manager.feature_allowed` alone. `REACTION_FEATURE_KEYS` names the ones a
+#: reaction works, so a new key never becomes a control by having an emoji.
 SESSION_FEATURES = {
-    "whispers": ("Whispers", "🤫", "/whisper a character in private; it acts on it in public"),
+    "whispers": ("Whispers", None, "/whisper a character in private; it acts on it in public"),
     "regenerate": ("Regenerate", REGENERATE_EMOJI, "Discard a character's reply and write a new one"),
     "next_speaker": ("Next Speaker", NEXT_SPEAKER_EMOJI, "Give the next character one turn"),
     "speak_again": ("Speak Again", SPEAK_AGAIN_EMOJI, "Give a character one more turn"),
-    "continue_round": ("Continue Round", CONTINUE_ROUND_EMOJI, "Run a round with nobody typing; /trigger too"),
+    "continue_round": ("Continue Round", CONTINUE_ROUND_EMOJI, "Run a round with nobody typing; /continue too"),
     "mute": ("Mute Turn", MUTE_TURN_EMOJI, "Hide a message from the cast; a member only their own or a character's"),
-    "images": ("Image Generation", "🎨", "!image or !imagine draws a picture"),
-    "read_reactions": ("Read Reactions", "👀", "Characters see the emoji people leave on messages"),
+    "images": ("Image Generation", None, "!image or !imagine draws a picture"),
+    "read_reactions": ("Read Reactions", None, "Characters see the emoji people leave on messages"),
 }
+#: The controls a reaction works, listed under `/session` -> Reaction Triggers. The other
+#: features are set under Scene.
+REACTION_FEATURE_KEYS = ("regenerate", "next_speaker", "speak_again", "continue_round", "mute")
 FEATURE_ACCESS_LABELS = {"off": "Disabled", "admins": "Admins only", "everyone": "Everyone"}
 #: A feature's access while the session has not set it. Absent here is Admins only.
 FEATURE_DEFAULT_ACCESS = {"read_reactions": "everyone"}
@@ -3291,7 +3293,7 @@ TICKET_CATEGORIES = {
     "other": "Something else",
 }
 
-#: Server context (`/session config` → Server Context): custom emoji names listed, and the
+#: Server context (`/session` → Server Context): custom emoji names listed, and the
 #: channel topic's length. Both sit in the system instruction on every call.
 LIMIT_SERVER_EMOJIS = 100
 SERVER_TOPIC_MAX_CHARS = 500

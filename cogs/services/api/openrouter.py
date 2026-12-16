@@ -167,7 +167,7 @@ class OpenRouterThoughtResponse:
         #: gateway returns both unasked. Kept as None when absent rather
         #: than defaulted to 0.0, because a turn that reported no cost and
         #: a turn that genuinely cost nothing are different facts and
-        #: `/session audit` labels them differently.
+        #: `/audit` labels them differently.
         self.billed_cost = billed_cost
         self.service_tier = served_tier
         #: The host OpenRouter says served it ("Google AI Studio"), which

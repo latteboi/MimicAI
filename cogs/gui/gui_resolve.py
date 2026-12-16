@@ -69,7 +69,7 @@ class ProfileSuggestionView(PanelView):
 
     Does not resolve anything itself. On a selection it invokes `on_pick`, which is the
     calling command's own continuation -- so /profile manage opens its dashboard and
-    /session swap performs its swap, from the same prompt.
+    /swap performs its swap, from the same prompt.
     """
 
     def __init__(self, cog: 'MimicCog', user_id: int, typed: str,

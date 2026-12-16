@@ -118,7 +118,7 @@ class LtmCaptureMixin:
     ) -> Tuple[List[str], List[str], List[str]]:
         """Writes a memory now for each of `seats`: (made, skipped, none) as display names.
 
-        The body of `/memorise`, and what `/suspend` runs once the log is deleted, from the
+        The body of `/memorise`, and what `/end` runs once the log is deleted, from the
         session it still holds: the turns since a seat's last memory are held nowhere else.
         `progress` hears each seat as its summariser starts: they run one after another.
         """

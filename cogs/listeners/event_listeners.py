@@ -29,10 +29,9 @@ from ..gui.gui_start import welcome_view
 from ..managers.session_manager import feature_access, feature_allowed, may_mute, retract_reaction
 from ..managers.ignored_users import IGNORED
 
-#: The reactions `/session config` -> Config -> Features opens or closes. Named, not every
-#: feature: Read Reactions' 👀 is a label, and a 👀 is read like any other emoji.
-_REACTION_FEATURES = {SESSION_FEATURES[key][1]: key for key in (
-    "regenerate", "next_speaker", "speak_again", "continue_round", "mute")}
+#: The reactions `/session` -> Reaction Triggers opens or closes. Named, not every
+#: feature: the others are not worked by a reaction.
+_REACTION_FEATURES = {SESSION_FEATURES[key][1]: key for key in REACTION_FEATURE_KEYS}
 
 
 def reaction_label(emoji: discord.PartialEmoji) -> str:
@@ -449,7 +448,7 @@ class EventListeners:
             seated = getattr(self.multi_profile_channels.get(message.channel.id), "profiles", None)
             text = (MENTION_POINTER_DRAFT if seated
                     else MENTION_POINTER_REGISTERED).format(
-                session=self.command_mention("session config"), help=self.command_mention("help"))
+                session=self.command_mention("session"), help=self.command_mention("help"))
         try:
             await message.reply(text, mention_author=False)
         except discord.HTTPException:
@@ -616,7 +615,7 @@ class EventListeners:
 
         if turn_object:
             turn_id_to_find = turn_object["turn_id"]
-            # Config -> Features, asked only where the press would act: 🍿 or 🔁 on someone's
+            # Reaction Triggers, asked only where the press would act: 🍿 or 🔁 on someone's
             # message is an ordinary emoji there, and stays. Refused, it comes back off
             # without a word, since a reaction cannot be answered privately.
             feature = _REACTION_FEATURES.get(emoji_str)
@@ -877,7 +876,7 @@ class EventListeners:
                     # Only a trigger still waiting can be withdrawn -- see cancel_queued_reaction.
                     withdrew = self.session_manager.cancel_queued_reaction(session, (payload.message_id, emoji_str))
                 # Withdrawing nothing still takes the bot's copy off. A press dropped without
-                # running (/cancel, /refresh, a 🔁 that timed out) left it there, and
+                # running (/cancel, /forget, a 🔁 that timed out) left it there, and
                 # nothing else will ever clear it.
                 try:
                     channel = self.bot.get_channel(payload.channel_id)
@@ -1272,7 +1271,7 @@ class EventListeners:
 
         `generation_blocked` -- both scopes -- not `global_blacklist`. The generation
         scope was meant to leave the command surface open, but most of it reaches a
-        model with no component in between: Ask MimicGuide, `/trigger`, `/memorise`,
+        model with no component in between: Ask MimicGuide, `/continue`, `/memorise`,
         `/whisper` and an in-character `/speak` all do. Until that check lives at the
         call itself, a narrower gate here is a hole with a label on it.
 
@@ -1463,7 +1462,7 @@ class EventListeners:
         pending: List[Tuple[str, str]] = []
         meta: Dict[str, Any] = {}
 
-        if cmd_name in ["speak", "whisper", "memorise", "trigger", "purge"]:
+        if cmd_name in ["speak", "whisper", "memorise", "continue", "purge"]:
             server_id_str = str(interaction.guild_id) if interaction.guild_id else "dm"
             server_index = self.server_manager._get_server_index(server_id_str)
             channel_str = str(interaction.channel_id)
@@ -1504,7 +1503,7 @@ class EventListeners:
                     value=val))
             return choices
 
-        elif cmd_name == "global_chat":
+        elif cmd_name == "chat":
             # Gated on the content rating, which is what the command itself checks.
             # This used to offer only profiles listed in the Public Library -- the
             # proxy the command dropped when content_capability became the single
@@ -1553,7 +1552,7 @@ class EventListeners:
         # borrow sources all come off the catalogue: nothing below opens a profile.
         user_id = interaction.user.id
         pm = self.profile_manager
-        if cmd_name == "global_chat":
+        if cmd_name == "chat":
             # Filtered before the cut to 25, not after it: cutting first hid every rated
             # profile ranked below 25 unrated ones, so a blank query on a large account
             # could offer nothing at all. The command checks the profile's own verdict.

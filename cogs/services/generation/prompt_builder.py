@@ -384,7 +384,7 @@ class PromptBuilderMixin:
         if bond_enabled:
             stable_parts.append(self.cog.global_prompts.get("BOND_DEFINITION", DEFAULT_BOND_DEFINITION))
 
-        # Sent unless the session hides time (Config → Timestamps, `timestamps_shown`).
+        # Sent unless the session hides time (Scene → Timestamps, `timestamps_shown`).
         # `time_tracking_enabled` used to switch this block off per profile; that key is
         # retired and no longer read.
         #
@@ -485,7 +485,7 @@ class PromptBuilderMixin:
         # Appended last for recency, and the only content control with any effect on
         # OpenRouter and Ollama, which ignore safety_settings. An empty /mod override falls
         # back to the shipped wording, as HARD_LIMITS does, rather than removing it.
-        # The one exception is a session the bot owner switched it off in (Config tab,
+        # The one exception is a session the bot owner switched it off in (Replies,
         # owner-only); <hard_limits> stays either way.
         if not session or session.config.content_policy:
             trailing_parts.append(self.cog.global_prompts.get("CONTENT_POLICY", "").strip() or DEFAULT_CONTENT_POLICY)

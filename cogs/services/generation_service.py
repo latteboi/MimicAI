@@ -216,7 +216,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         return surviving, beat_participant, beat_cast
 
     #: Trigger kinds that name the participant who answers first, at index 2.
-    #: A `cue` is `/trigger` with arguments: `('cue', note_or_None, seat_or_None)`.
+    #: A `cue` is `/continue` with arguments: `('cue', note_or_None, seat_or_None)`.
     SPEAKER_NAMING_TRIGGERS = ('reply', 'reaction', 'reaction_single', 'child_mention', 'game_beat', 'cue')
 
     @classmethod
@@ -418,7 +418,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 if not any(p is seated for p in active_participants):
                     active_participants.insert(0, seated)
 
-        # Likewise the seat a reply (or an @ of its child bot), a ⏯️ or a `/trigger profile:`
+        # Likewise the seat a reply (or an @ of its child bot), a ⏯️ or a `/continue profile:`
         # asks for by name: a call it lost to Chance handed the turn to whoever won theirs, or
         # to nobody -- and silence after a reply reads as the bot being broken. ▶️ and 🍿 ask
         # only for the next seat, which rolls like any. Skipped or gone since, it is not brought back.
@@ -507,7 +507,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
     def _may_still_speak(self, session, participant) -> bool:
         """Whether `participant` may still take its turn this round: it is seated now, or it
         is the guest a reply or an @ brought in. The order is fixed when the round starts and
-        nothing else tells a running round, so a seat removed since -- `/session swap`, the
+        nothing else tells a running round, so a seat removed since -- `/swap`, the
         cast dropdown -- would otherwise speak, and sit in the turn order as a guest."""
         if participant.get('ephemeral'):
             return True
@@ -1033,7 +1033,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     # it (`_settle_round`). Who speaks was rolled on what had arrived,
                     # as for a message landing mid-round; the rest is read as this round's
                     # history. Polled, not pulled, so a /cancel meanwhile drains it. A
-                    # reaction, /trigger or a game beat is the whole of what it asks for.
+                    # reaction, /continue or a game beat is the whole of what it asks for.
                     # The whole batch is filtered again, not just what came late: the
                     # message that opened the round can be deleted while it settles, and
                     # a round left with nothing to answer ends here, the finally below

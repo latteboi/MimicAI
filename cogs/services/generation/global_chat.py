@@ -216,7 +216,7 @@ def build_global_chat_card(cog, host_user_id: int, profile_name: str,
 
 
 class GlobalChatMixin:
-    """The `/profile global_chat` session (its own model-caching and history path,
+    """The `/chat` session (its own model-caching and history path,
     separate from the multi-profile worker).
 
     Not a DM and not a channel of messages: the conversation is one card, posted

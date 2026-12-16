@@ -1719,7 +1719,7 @@ def record_billed_usage(meta: Dict[str, Any], response) -> None:
     served tier and host, any thinking tokens it counted apart from the reply, and how
     much of the input it served from its prompt cache.
 
-    Written by every path that records a turn, read by `/session audit`. Only
+    Written by every path that records a turn, read by `/audit`. Only
     OpenRouter reports a cost, tier or host: it returns what it actually charged, the one
     figure that survives a flex discount, a `:floor` route or a cached-prompt rebate.
     The rate table `_calculate_turn_cost` reads is keyed on the listed model id and
@@ -2337,7 +2337,7 @@ def resolve_critic_settings(session: Optional[Session]) -> Dict[str, Any]:
     }
 
 
-# --- Server context (`/session config` -> Server Context) ---------------------------
+# --- Server context (`/session` -> Server Context) ---------------------------
 
 def server_context_guild(session: Optional[Session], channel) -> Optional[discord.Guild]:
     """The guild a session's characters are told about, or None while its Server Context

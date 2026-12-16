@@ -342,7 +342,7 @@ class ToolsService:
 
         Returns `(constraint, source)`. `source` is "lexical" when the free in-process
         scan caught it, "model" when the critic model wrote it, and None when nothing
-        was produced -- which is what `/session audit` reports per turn. It matters
+        was produced -- which is what `/audit` reports per turn. It matters
         because "full" still short-circuits on the lexical scan, so "full" in the
         settings does not mean a model call was actually paid for.
 
