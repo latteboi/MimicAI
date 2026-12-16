@@ -1,10 +1,11 @@
 """The OpenRouter speech adapter.
 
 `POST /api/v1/audio/speech` answers with the audio itself rather than JSON, so the body is
-written to a file as it arrives and the caller gets a path, as on every other media path. MP3
-is asked for -- OpenRouter does not document the PCM sample rate its hosts send, and MP3 is a
-fraction of a WAV's size against Discord's upload limit -- but the file is named for the type
-the host labels its answer with, since a host may not honour the request.
+written to a file as it arrives and the caller gets a path, as on every other media path. PCM
+is asked for, and wrapped as a WAV at the rate and channel count the answer's Content-Type
+states (`audio/pcm;rate=24000;channels=1`). Neither is ever guessed: a model that refuses
+PCM, or does not label it, is asked again for MP3. A host may ignore the request, so any
+other file is named for the type it is labelled with.
 
 What is sent differs from the Google adapter in three ways. The reply goes alone, without the
 Director's Desk, and without audio tags (bar `_AUDIO_TAG_MODELS`) or stand-alone actions: most
@@ -17,6 +18,7 @@ spliced into the body as it streams like every other file this bot sends a provi
 `APIService._instantiate_model` also refuses a model with no host known to avoid training.
 """
 
+import asyncio
 import os
 import tempfile
 from typing import Awaitable, Callable, Optional, Sequence
@@ -30,6 +32,7 @@ from ...utils.constants import (
 )
 from ...utils.helpers import speakable_text
 from ...utils.http_client import get_openrouter_client
+from .google_rest import _pcm_file_to_wav
 from .streaming import (
     _DOWNLOAD_CHUNK_BYTES, _FILE_BLOB_TOKEN, _aiter_streamed_body, _close_body_segments,
     _plan_streamed_body,
@@ -86,6 +89,20 @@ def _voice_for(requested: Optional[str], offered: Optional[Sequence[str]]) -> Op
     return by_lower.get((requested or "").lower(), offered[0])
 
 
+class _NoPCM(Exception):
+    """No PCM that can be played from this model; MP3 is asked for instead."""
+
+
+def _pcm_format(content_type: str) -> Optional[tuple]:
+    """(rate, channels) as a PCM Content-Type states them, or None where it does not."""
+    params = dict(part.strip().split("=", 1) for part in content_type.lower().split(";")[1:]
+                  if "=" in part)
+    rate, channels = params.get("rate", ""), params.get("channels", "")
+    if not (rate.isdecimal() and channels in ("1", "2") and 8000 <= int(rate) <= 192000):
+        return None
+    return int(rate), int(channels)
+
+
 def _remove(path: Optional[str]) -> None:
     if not path:
         return
@@ -131,14 +148,18 @@ class OpenRouterSpeechModel:
 
         sample = await voice_sample() if (voice_sample and self.clones) else None
         try:
-            return await self._request(text, voice_name, sample, speed)
+            try:
+                return await self._request(text, voice_name, sample, speed, "pcm")
+            except _NoPCM as e:
+                print(f"OpenRouter speech: {self.model_name} gave no usable PCM ({e}); asking for MP3.")
+                return await self._request(text, voice_name, sample, speed, "mp3")
         finally:
             if sample:
                 _remove(sample.get("path"))
 
     async def _request(self, text: str, voice_name: Optional[str], sample: Optional[dict],
-                       speed: Optional[float] = None) -> str:
-        payload = {"model": self.model_name, "input": text, "response_format": "mp3"}
+                       speed: Optional[float], response_format: str) -> str:
+        payload = {"model": self.model_name, "input": text, "response_format": response_format}
         if speed:
             payload["speed"] = speed
         if self.data_collection:
@@ -176,7 +197,8 @@ class OpenRouterSpeechModel:
         try:
             async with get_openrouter_client().stream(
                     "POST", _SPEECH_URL, content=body, headers=headers, timeout=_TIMEOUT) as response:
-                content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                labelled = response.headers.get("content-type", "")
+                content_type = labelled.split(";", 1)[0].strip().lower()
                 # A refusal is a small JSON body, sometimes under a 200. Anything else under
                 # a 200 is the audio, whatever type its host labels it.
                 if response.status_code != 200 or content_type == "application/json":
@@ -185,8 +207,19 @@ class OpenRouterSpeechModel:
                     # Said plainly, and carried whole: _format_api_error cuts at 80 characters.
                     if "data policy" in detail.lower():
                         error.formatted_reason = OPENROUTER_DATA_POLICY_BLOCKED
+                    # shortcut: any 400 is taken for a refused format, as hosts word it
+                    # differently; narrow this once their refusals have been seen.
+                    elif response_format == "pcm" and (
+                            response.status_code == 400 or "response_format" in detail):
+                        raise _NoPCM(detail[:200])
                     raise error
-                fd, path = tempfile.mkstemp(suffix=_AUDIO_SUFFIXES.get(content_type, ".mp3"))
+                pcm = None
+                if content_type == "audio/pcm":
+                    pcm = _pcm_format(labelled)
+                    if pcm is None:
+                        raise _NoPCM(f"labelled {labelled!r}")
+                fd, path = tempfile.mkstemp(
+                    suffix=".pcm" if pcm else _AUDIO_SUFFIXES.get(content_type, ".mp3"))
                 with os.fdopen(fd, "wb") as out:
                     async for chunk in response.aiter_bytes(_DOWNLOAD_CHUNK_BYTES):
                         out.write(chunk)
@@ -218,4 +251,6 @@ class OpenRouterSpeechModel:
             error = Exception(f"OpenRouter speech: {self.model_name} returned no audio.")
             error.formatted_reason = ERR_REASON_NO_AUDIO
             raise error
+        if pcm:
+            return await asyncio.to_thread(_pcm_file_to_wav, path, *pcm)
         return path

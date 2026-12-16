@@ -410,6 +410,7 @@ SETTING_LABELS = {
     "neuro_engine_enabled": "Neuro Engine",
     "bond_engine_enabled": "Bonds",
     "image_generation_enabled": "Image Generation",
+    "image_background": "Image Background",
     "speech_tts_enabled": "Text-to-Speech",
     "speech_temperature": "Speech Temperature",
     "speech_speed": "Speech Speed",

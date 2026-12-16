@@ -58,7 +58,7 @@ def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[
         output = resolve_image_output_params(config, model)
         grounded = resolve_image_tools(config, model) or image_rag_enabled(config)
         image = ((output.get("aspect_ratio"), output.get("image_size"), output.get("quality"),
-                  output.get("thinking_level"),
+                  output.get("background"), output.get("thinking_level"),
                   grounded and IMAGE_GROUNDING_LABELS.get(config.get("image_grounding_mode"))),)
     if config.get("speech_tts_enabled"):
         # Gender and character tell thirty star names apart; an unknown voice stays bare.
@@ -144,7 +144,8 @@ def feature_values(config: Dict[str, Any], speech_providers: Set[str]) -> Dict[s
         grounded = resolve_image_tools(config, model) or image_rag_enabled(config)
         text = _line(*((k, f"`{v}`") for k, v in (
             ("Ratio", output.get("aspect_ratio")), ("Size", output.get("image_size")),
-            ("Quality", output.get("quality")), ("Thinking", output.get("thinking_level")),
+            ("Quality", output.get("quality")), ("Background", output.get("background")),
+            ("Thinking", output.get("thinking_level")),
             ("Search", grounded and IMAGE_GROUNDING_LABELS.get(config.get("image_grounding_mode"))))
             if v))
         if text:

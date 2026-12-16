@@ -1216,7 +1216,7 @@ class ProfileManager:
                 # because every image model already has one and ours would only
                 # override it on profiles nobody configured.
                 "image_aspect_ratio": "", "image_size": "", "image_thinking_level": "",
-                "image_quality": "",
+                "image_quality": "", "image_background": "",
                 # Same "empty means send nothing" rule: no search tool on an image
                 # request, and no sampling overrides, unless the profile asks.
                 "image_grounding_mode": "",
@@ -1312,7 +1312,7 @@ class ProfileManager:
                 # because every image model already has one and ours would only
                 # override it on profiles nobody configured.
                 "image_aspect_ratio": "", "image_size": "", "image_thinking_level": "",
-                "image_quality": "",
+                "image_quality": "", "image_background": "",
                 # Same "empty means send nothing" rule: no search tool on an image
                 # request, and no sampling overrides, unless the profile asks.
                 "image_grounding_mode": "",

@@ -5,12 +5,14 @@ point where it can: a 500 MB video streamed to disk is safe for memory, and is s
 to the provider and billed by its length. `_stream_to_tempfile` enforces the same limit while
 it downloads, for media that arrives with no stated size.
 """
+import asyncio
 import os
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 from .constants import (ATTACHMENT_SKIPPED_NOTE, DOCUMENT_MIME_TYPES, ERR_REASON_IMAGE_TOO_LARGE,
                         defaultConfig)
 from .helpers import attachment_mime
+from . import mimic_media
 
 _MB = 1024 * 1024
 # Discord's default since 2026-09-03, for bots and webhooks too. discord.py (2.7.1 and
@@ -23,6 +25,23 @@ def upload_limit_bytes(guild: Any) -> int:
     return max(guild.filesize_limit, _DISCORD_DEFAULT_UPLOAD_BYTES)
 
 
+def _limit_for(guild: Any) -> int:
+    return upload_limit_bytes(guild) if guild is not None else _DISCORD_DEFAULT_UPLOAD_BYTES
+
+
+async def fit_upload(path: Optional[str], guild: Any) -> Tuple[Optional[str], Optional[str]]:
+    """(file to post, None), or (None, why there is none). A PNG too large for `guild` is
+    replaced by a JPEG of it where the native library can make one.
+    """
+    if path and path.lower().endswith(".png") and os.path.getsize(path) > _limit_for(guild):
+        jpeg = await asyncio.to_thread(mimic_media.png_to_jpeg, path)
+        if jpeg:
+            os.remove(path)
+            path = jpeg
+    reason = refuse_oversized_upload(path, guild)
+    return (None if reason else path), reason
+
+
 def refuse_oversized_upload(path: Optional[str], guild: Any) -> Optional[str]:
     """Deletes a generated image too large to post in `guild` and says why; None if it fits.
 
@@ -32,7 +51,7 @@ def refuse_oversized_upload(path: Optional[str], guild: Any) -> Optional[str]:
     if not path:
         return None
     size = os.path.getsize(path)
-    limit = upload_limit_bytes(guild) if guild is not None else _DISCORD_DEFAULT_UPLOAD_BYTES
+    limit = _limit_for(guild)
     if size <= limit:
         return None
     os.remove(path)

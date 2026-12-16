@@ -1070,8 +1070,8 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _pcm_file_to_wav(pcm_path: str, rate: int) -> str:
-    """Wraps a 16-bit mono PCM file in a WAV header, file to file, and removes the PCM.
+def _pcm_file_to_wav(pcm_path: str, rate: int, channels: int = 1) -> str:
+    """Wraps a 16-bit PCM file in a WAV header, file to file, and removes the PCM.
 
     Blocking: run it in a thread.
     """
@@ -1079,7 +1079,7 @@ def _pcm_file_to_wav(pcm_path: str, rate: int) -> str:
     os.close(fd)
     try:
         with open(pcm_path, 'rb') as src, wave.open(wav_path, 'wb') as wav:
-            wav.setnchannels(1)
+            wav.setnchannels(channels)
             wav.setsampwidth(2)
             wav.setframerate(rate)
             while True:

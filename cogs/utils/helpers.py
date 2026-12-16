@@ -1259,6 +1259,22 @@ def resolve_image_output_params(image_config, raw_name: Optional[str]) -> dict:
     if quality in caps["quality"]:
         out["quality"] = quality
 
+    background = cfg.get("image_background") or ""
+    if background in caps.get("background", ()):
+        out["background"] = background
+
+    # OpenRouter's Gemini models: which endpoint to post to, and the effort for an unset one.
+    if caps.get("chat"):
+        out["chat"] = True
+        if caps.get("thinking_default"):
+            out["thinking_default"] = caps["thinking_default"]
+
+    # OpenRouter's own-search models. Off is sent as well as on: see IMAGE_NATIVE_SEARCH.
+    if caps.get("search"):
+        host, option, native, off = caps["search"]
+        wanted = cfg.get("image_grounding_mode") in IMAGE_GROUNDING_TOOL_MODES
+        out["provider_options"] = {host: {option: native if wanted else off}}
+
     # Not preferences either, like `modalities`: how this model is asked to encode, and how
     # many references it takes. PNG where the model offers a choice, because the 2K cap and
     # Discord's preview were both reasoned about in PNG; a model with no choice sends its own.

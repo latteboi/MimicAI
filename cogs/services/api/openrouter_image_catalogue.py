@@ -31,7 +31,9 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 import orjson
 
 from ...managers.storage_manager import IOManager
-from ...utils.constants import IMAGE_QUALITY_LEVELS, IMAGE_RASTER_FORMATS, IMAGE_SIZES_ALL
+from ...utils.constants import (IMAGE_BACKGROUNDS, IMAGE_CHAT_THINKING_DEFAULT, IMAGE_MODEL_CAPS,
+                                IMAGE_MODEL_CAPS_DEFAULT, IMAGE_NATIVE_SEARCH, IMAGE_QUALITY_LEVELS,
+                                IMAGE_RASTER_FORMATS, IMAGE_SIZES_ALL, IMAGE_THINKING_LEVELS)
 from ...utils.helpers import install_openrouter_image_caps
 from .openrouter_catalogue import (
     AUTHOR_PREFIX, AuthorInfo, _author_display, format_price,
@@ -61,6 +63,8 @@ class ImageModelInfo(NamedTuple):
     #: As OpenRouterCatalogue's: False when a filtering account listing kept it, True when
     #: one left it out, None when none ever covered it.
     trains: Optional[bool]
+    #: Defaulted, so a listing saved before it was read still loads.
+    backgrounds: Tuple[str, ...] = ()
 
 
 def _enum(params: dict, key: str) -> Tuple[str, ...]:
@@ -164,17 +168,33 @@ def _open_to_all(info: ImageModelInfo) -> bool:
 
 
 def _caps(info: ImageModelInfo) -> dict:
-    """The `image_model_caps` shape. Nothing on this API takes thinking, a search tool or sampling."""
-    return {'sizes': info.sizes, 'ratios': info.ratios, 'thinking': False, 'modalities': (),
-            'grounding': False, 'image_search': False, 'quality': info.qualities,
+    """The `image_model_caps` shape. Nothing on the Image API takes thinking or sampling, and
+    a search is a host's own option (IMAGE_NATIVE_SEARCH) rather than a tool.
+
+    A Gemini model is drawn over chat completions instead: the Image API takes a `reasoning`
+    field and ignores it, then thinks at length (measured 2026-12-16)."""
+    caps = {'sizes': info.sizes, 'ratios': info.ratios, 'thinking': False, 'modalities': (),
+            'grounding': info.id in IMAGE_NATIVE_SEARCH, 'image_search': False,
+            'search': IMAGE_NATIVE_SEARCH.get(info.id), 'background': info.backgrounds,
+            'quality': info.qualities,
             'formats': info.formats, 'max_refs': info.max_refs, 'sampling': False}
+    if info.id.startswith("google/gemini"):
+        name = info.id[len("google/"):].removesuffix("-preview")
+        google = IMAGE_MODEL_CAPS.get(name, IMAGE_MODEL_CAPS_DEFAULT)
+        caps.update(chat=True, thinking=google['thinking'],
+                    thinking_levels=google.get('thinking_levels', IMAGE_THINKING_LEVELS),
+                    thinking_default=IMAGE_CHAT_THINKING_DEFAULT.get(name),
+                    # An Image API field: nothing says the chat endpoint takes it.
+                    background=())
+    return caps
 
 
 def _from_record(record) -> ImageModelInfo:
     info = ImageModelInfo(*record)
     # JSON has no tuples; the caps registry and the pickers compare against these.
     return info._replace(ratios=tuple(info.ratios), sizes=tuple(info.sizes),
-                         qualities=tuple(info.qualities), formats=tuple(info.formats))
+                         qualities=tuple(info.qualities), formats=tuple(info.formats),
+                         backgrounds=tuple(info.backgrounds))
 
 
 _UNIT_SUFFIXES = {"image": "/image", "megapixel": "/MP", "token": "/1M tokens"}
@@ -275,6 +295,7 @@ class OpenRouterImageCatalogue:
                 trains = previous[model_id].trains if model_id in previous else None
 
             resolutions, qualities = _enum(params, "resolution"), _enum(params, "quality")
+            backgrounds = _enum(params, "background")
             models[model_id] = ImageModelInfo(
                 id=model_id,
                 name=names.get(model_id) or raw.get("name") or model_id,
@@ -286,6 +307,7 @@ class OpenRouterImageCatalogue:
                 max_refs=max(0, _range_bound(params, "input_references", "max")),
                 price_unit=unit, price_min=low, price_max=high,
                 trains=trains,
+                backgrounds=tuple(b for b in IMAGE_BACKGROUNDS if b in backgrounds),
             )
 
         if not models:

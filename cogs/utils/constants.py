@@ -724,7 +724,7 @@ IMAGE_ASPECT_RATIOS_COMMON = (
 #: 4K streams to disk like any other size (cogs/utils/blob_stream), but a 4K PNG lands near
 #: Discord's 20 MiB unboosted limit, so one over it is refused before anything reads it --
 #: `refuse_oversized_upload` -- rather than posted and dropped by Discord.
-IMAGE_SIZES_ALL = ('512', '1K', '2K', '4K')
+IMAGE_SIZES_ALL = ('512', '768', '1K', '1.5K', '2K', '2.5K', '3.5K', '4K')
 
 #: Every thinking level any Gemini image model takes. Most take MINIMAL and HIGH only
 #: (`IMAGE_THINKING_LEVELS`); a model adding MEDIUM says so in its caps as `thinking_levels`.
@@ -746,7 +746,8 @@ IMAGE_THINKING_LEVELS_ALL = ('MINIMAL', 'MEDIUM', 'HIGH')
 #: Gemini has no quality knob, answers in PNG unasked, and takes references as File API
 #: parts the call sites cap themselves. `sampling` is whether the image_* sampling keys
 #: are sent at all.
-_GOOGLE_IMAGE_CAPS_SHARED = {'quality': (), 'formats': (), 'max_refs': None, 'sampling': True}
+_GOOGLE_IMAGE_CAPS_SHARED = {'quality': (), 'background': (), 'formats': (), 'max_refs': None,
+                             'sampling': True}
 
 IMAGE_MODEL_CAPS = {
     # 1K, 2K and 4K -- no 512, unlike 3.1 Flash. The only models taking MEDIUM thinking.
@@ -775,7 +776,7 @@ IMAGE_MODEL_CAPS_DEFAULT = {'sizes': (), 'ratios': IMAGE_ASPECT_RATIOS_COMMON, '
 #: rejects. A listed model's caps come from its own `supported_parameters`.
 OPENROUTER_IMAGE_CAPS_UNKNOWN = {'sizes': (), 'ratios': (), 'thinking': False, 'modalities': (),
                                  'grounding': False, 'image_search': False, 'quality': (),
-                                 'formats': (), 'max_refs': 0, 'sampling': False}
+                                 'background': (), 'formats': (), 'max_refs': 0, 'sampling': False}
 
 #: What each ratio is *for*: fourteen bare numbers tell nobody which is phone-shaped, and
 #: the extreme ones are easy to pick by accident.
@@ -793,8 +794,12 @@ IMAGE_ASPECT_RATIO_NOTES = {
 
 IMAGE_SIZE_NOTES = {
     '512': '0.5K — fastest and cheapest',
+    '768': '0.75K',
     '1K': '1024px on the long edge — the usual choice',
+    '1.5K': '1536px on the long edge',
     '2K': '2048px — fits any server',
+    '2.5K': '2560px on the long edge',
+    '3.5K': '3584px on the long edge',
     '4K': '4096px — can exceed an unboosted server\'s 20 MB upload limit',
 }
 
@@ -858,14 +863,35 @@ IMAGE_GROUNDING_TOOL_MODES = ('web', 'web_images')
 IMAGE_GROUNDING_NOTES = {
     'off': 'No search. The model draws from what it knows.',
     'rag': 'A second model searches and summarises first. Any image model.',
-    'web': 'Google Search for facts, then draws. 3.1 Flash and 3 Pro.',
-    'web_images': 'Also pulls reference photos off the web. 3.1 Flash only.',
+    'web': 'The image model searches the web itself, then draws.',
+    'web_images': 'Also looks up reference pictures. Gemini Flash image models only.',
 }
 
 #: The same states as a phrase short enough to sit in the /profile manage summary line
 #: beside the ratio and the resolution.
 IMAGE_GROUNDING_LABELS = {'rag': 'Web Search', 'web': 'Native',
                           'web_images': 'Native + image search'}
+
+#: OpenRouter image models with a web search of their own: id -> (host, its option, the value
+#: for Native, the value otherwise). One is always sent: FLUX 3 searches unless told not to.
+#: shortcut: a hand list, since the endpoints listing names an option and never its values.
+IMAGE_NATIVE_SEARCH = {
+    'black-forest-labs/flux-3-image': ('black-forest-labs', 'grounding', True, False),
+    'black-forest-labs/flux-3-1-image': ('black-forest-labs', 'grounding', 'auto', 'off'),
+    **{f'microsoft/mai-image-{v}': ('azure', 'web_grounding', True, False)
+       for v in ('2.6', '2.6-flash', '2.7', '2.7-flash')},
+}
+
+#: Gemini on OpenRouter is drawn over chat completions, where an unsent effort is "minimal".
+#: These think at "medium" on Google's own endpoint, so that is sent when the profile is unset.
+IMAGE_CHAT_THINKING_DEFAULT = {'gemini-nano-banana-3': 'medium', 'gemini-nano-banana-2.1': 'medium'}
+
+#: `background` on OpenRouter's Image API; its "auto" is what a blank one already asks for.
+IMAGE_BACKGROUNDS = ('transparent', 'opaque')
+IMAGE_BACKGROUND_NOTES = {
+    'transparent': 'No background, as a PNG cut-out.',
+    'opaque': 'Always a filled background.',
+}
 
 #: Sampling for the image slot, separate from the text profile's because it is a
 #: different model on a different request. Blank sends nothing, which is the safe
@@ -876,7 +902,7 @@ IMAGE_SAMPLING_KEYS = ('image_temperature', 'image_top_p', 'image_top_k')
 #: Named once, so the picker, the bulk row and the queue payload cannot disagree about
 #: which keys travel together.
 IMAGE_OUTPUT_KEYS = ('image_aspect_ratio', 'image_size', 'image_thinking_level',
-                     'image_grounding_mode', 'image_quality')
+                     'image_grounding_mode', 'image_quality', 'image_background')
 
 #: Named rather than repeated across the profile template, the pickers and four
 #: generation call sites -- which had already drifted, one defaulting to an unprefixed

@@ -36,7 +36,7 @@ from .base_components import (
     BlockedGuard,
     BaseBulkProfileView, ConfigModal, ActionTextInputModal,
     ReportErrorMixin, add_button, add_select, redraw_select, build_pagination_controls, report_form_error,
-    build_confirm_view, invalidate_model_cache, PageJumpModal, paged_nav_options,
+    build_confirm_view, invalidate_model_cache, PageJumpModal, paged_nav_options, PAGE_NAV_VALUES,
     refuse_unregistered, add_topgg_links, PanelView, closed_panel, fit_texts, INTO_V2, V2_TEXT_LIMIT,
     panel,
 )
@@ -46,6 +46,7 @@ from ..services.api.openrouter_catalogue import (
 from ..services.api.openrouter_endpoints import option_description, option_label
 from ..services.api.google_rest import voice_id_of
 from ..utils.discord_cdn import is_web_url
+from .profile_dashboard import choice
 from ..utils.data_policy import may_pick_training_models
 from .gui_data import DataManageView, StyleGuideView
 from .gui_hub import BorrowersView, HubCloneManagerView, HubShareManagerView
@@ -1222,7 +1223,7 @@ PROFILE_ACTIONS = (
                        keys=("image_generation_enabled",),
                        prompt_keys=("image_generation_prompt",))),
     _Action("image_output", "images", "Image Output",
-            "Aspect ratio, resolution, quality, thinking and web search for the images it draws.",
+            "Aspect ratio, resolution, quality, background, thinking and search for its images.",
             _method("_act_image_output", wants_profile=True), _images,
             bulk=_Bulk(_bulk_sub("ImageOutputApplyView"), scope="all",
                        keys=IMAGE_OUTPUT_KEYS)),
@@ -2663,7 +2664,8 @@ class _VoiceFormModal(ui.Modal):
 
 
 class MediaOptionsMixin:
-    """The dropdown machinery shared by the image-output and voice pickers.
+    """What the image-output and voice pickers share: the "let the model decide" row and
+    the voice dropdowns.
 
     Both settings are fixed enumerations the API validates strictly, and neither
     survives a text box: "16;9" and "Kore " are accepted by a modal and answered by a
@@ -2681,32 +2683,6 @@ class MediaOptionsMixin:
     #: an absent value is already what MediaService.resolve_image_output_params reads as
     #: "send no such field" -- storing a marker would only mean stripping it back out.
     AUTO = "__auto__"
-
-    def _add_choice_select(self, key: str, placeholder: str, values, notes: Dict[str, str],
-                           row: int, auto_label: str = "Model default",
-                           auto_description: str = "Send no preference; the model picks.",
-                           labels: Optional[Dict[str, str]] = None):
-        current = self._current_value(key)
-        options = [discord.SelectOption(
-            label=auto_label, value=self.AUTO,
-            description=auto_description,
-            default=not current)]
-        for value in values:
-            options.append(discord.SelectOption(
-                label=(labels or {}).get(value, value), value=value,
-                description=(notes.get(value) or None),
-                default=(str(current or "") == value)))
-
-        select = ui.Select(placeholder=placeholder, options=options[:25], row=row)
-
-        async def callback(interaction: discord.Interaction):
-            chosen = select.values[0]
-            self._apply(key, "" if chosen == self.AUTO else chosen)
-            self._build_view()
-            await interaction.response.edit_message(**self._render())
-
-        select.callback = callback
-        self.add_item(select)
 
     #: Voices per page for an OpenRouter model, leaving room for the two page controls.
     _VOICES_PER_PAGE = 23
@@ -2804,7 +2780,127 @@ class MediaOptionsMixin:
         return options, f"Choose a voice ({len(offered)} on this model)..."
 
 
-class SingleProfileMediaOptionsView(MediaOptionsMixin, PanelView):
+class ImageOutputRows:
+    """Image Output as one setting to a row with its Change button beside it, for one profile
+    and for the bulk step alike. Change opens that setting's dropdown, paged past 25.
+
+    Adopters provide `_current_value`, `_apply`, `_image_rows`, `_image_head`, `_image_foot`
+    and `_image_buttons`, and draw with `_build_image`."""
+
+    #: Whether an unset value is "unchanged" (a changeset) rather than the model's default.
+    STAGES = False
+    #: Options to a page once paged, leaving room for Previous, the jump and Next.
+    PER_PAGE = 22
+    #: (key, label, values) of the setting whose dropdown is open.
+    picking: Optional[tuple] = None
+    picker_page = 0
+    _row_buttons: list = []
+
+    @property
+    def controls(self) -> list:
+        return self._row_buttons + super().controls
+
+    def clear_items(self):
+        # The old panel goes too: it holds its buttons, and counts against the message's 40.
+        self._row_buttons, self._panel = [], None
+        return super().clear_items()
+
+    def _words(self, key: str) -> str:
+        value = self._current_value(key)
+        if value is None and self.STAGES:
+            return "unchanged"
+        if key == "image_grounding_mode":
+            return IMAGE_GROUNDING_LABELS.get(value) or "off"
+        return value or "model default"
+
+    async def _redraw_image(self, interaction: discord.Interaction):
+        self._build_image()
+        await interaction.response.edit_message(view=self)
+
+    def _build_image(self):
+        self.clear_items()
+        panel = ui.Container(accent_colour=discord.Colour.blurple())
+        panel.add_item(ui.TextDisplay(f"## Image Output\n{self._image_head()}"))
+        group = None
+        # A divider between groups only: each row already costs three of the message's 40.
+        for heading, key, label, values, hint in self._image_rows():
+            if heading != group:
+                group = heading
+                panel.add_item(ui.Separator())
+                panel.add_item(ui.TextDisplay(f"### {heading}"))
+            value = "fixed by the model" if values is None else choice(self._words(key))
+            words = f"{label}: {value}" + (f"\n-# {hint}" if hint else "")
+            if values is None:
+                panel.add_item(ui.TextDisplay(words))
+                continue
+            button = ui.Button(label="Change", style=discord.ButtonStyle.secondary)
+
+            async def open_picker(i: discord.Interaction, row=(key, label, values)):
+                self.picking, self.picker_page = row, 0
+                await self._redraw_image(i)
+            button.callback = open_picker
+            self._row_buttons.append(button)
+            panel.add_item(ui.Section(ui.TextDisplay(words), accessory=button))
+        if foot := self._image_foot():
+            panel.add_item(ui.Separator())
+            panel.add_item(ui.TextDisplay(foot))
+        self._panel = panel
+        if self.picking:
+            self._add_image_picker()
+        else:
+            self._image_buttons()
+        self._lay_out()
+
+    def _add_image_picker(self):
+        key, label, values = self.picking
+        current = self._current_value(key)
+        searching = key == "image_grounding_mode"
+        notes = {"image_aspect_ratio": IMAGE_ASPECT_RATIO_NOTES, "image_size": IMAGE_SIZE_NOTES,
+                 "image_quality": IMAGE_QUALITY_NOTES, "image_background": IMAGE_BACKGROUND_NOTES,
+                 "image_thinking_level": IMAGE_THINKING_NOTES,
+                 "image_grounding_mode": IMAGE_GROUNDING_NOTES}[key]
+        # A changeset with nothing staged preselects nothing: Discord sends no event for
+        # the option already picked, so "model default" could never be staged.
+        options = [discord.SelectOption(
+            label="Off" if searching else "Model default", value=self.AUTO,
+            description=("No search before the image is drawn." if searching
+                         else "Send no preference; the model picks."),
+            default=current == "" or (current is None and not self.STAGES))]
+        options += [discord.SelectOption(
+            label=IMAGE_GROUNDING_LABELS.get(v, v) if searching else v, value=v,
+            description=notes.get(v), default=current == v) for v in values]
+
+        per_page = 25 if len(options) <= 25 else self.PER_PAGE
+        pages = (len(options) - 1) // per_page + 1
+        page = max(0, min(self.picker_page, pages - 1))
+        shown = options[page * per_page:(page + 1) * per_page]
+        if pages > 1:
+            shown = paged_nav_options(page, pages) + shown
+
+        async def turn(i: discord.Interaction, to: int):
+            self.picker_page = to
+            await self._redraw_image(i)
+
+        async def pick(i: discord.Interaction):
+            chosen = i.data["values"][0]
+            prev_value, jump_value, next_value = PAGE_NAV_VALUES
+            if chosen == jump_value:
+                await i.response.send_modal(PageJumpModal(pages, turn, zero_indexed=True))
+            elif chosen in (prev_value, next_value):
+                await turn(i, page + (1 if chosen == next_value else -1))
+            else:
+                self._apply(key, "" if chosen == self.AUTO else chosen)
+                self.picking = None
+                await self._redraw_image(i)
+        add_select(self, shown, pick, row=0, placeholder=f"{label}...")
+
+        async def cancel(i: discord.Interaction):
+            self.picking = None
+            await self._redraw_image(i)
+        add_button(self, "Cancel", cancel, row=1)
+
+
+class SingleProfileMediaOptionsView(ImageOutputRows, MediaOptionsMixin, PanelView):
     """Image output settings and TTS voice for one profile, written as they are chosen.
 
     One view over both subjects rather than two near-identical ones: they differ only
@@ -2848,6 +2944,68 @@ class SingleProfileMediaOptionsView(MediaOptionsMixin, PanelView):
     def _render(self) -> Dict[str, Any]:
         return {"view": self.framed(self.embed())}
 
+    def framed(self, embed: discord.Embed, **kwargs):
+        if self.mode != "image":
+            return super().framed(embed, **kwargs)
+        self._build_image()  # rows with buttons, which an embed cannot hold
+        return self
+
+    def _image_model(self) -> str:
+        return self._profile().get("image_generation_model") or DEFAULT_IMAGE_MODEL
+
+    def _image_head(self) -> str:
+        head = (f"-# {self.profile_name}. Changes save as you make them.\n"
+                f"Image model: `{self._image_model()}`")
+        if image_model_caps(self._image_model()) is OPENROUTER_IMAGE_CAPS_UNKNOWN:
+            head += "\n-# This model is not in the OpenRouter image list, so no options are sent with it."
+        return head
+
+    def _image_rows(self) -> list:
+        caps = image_model_caps(self._image_model())
+        if caps is OPENROUTER_IMAGE_CAPS_UNKNOWN:
+            return []
+        rows = [("Shape", "image_aspect_ratio", "Aspect ratio", caps["ratios"] or None, ""),
+                ("Shape", "image_size", "Resolution", caps["sizes"] or None, "")]
+        if caps["quality"]:
+            rows.append(("Look", "image_quality", "Quality", caps["quality"], ""))
+        if caps.get("background"):
+            rows.append(("Look", "image_background", "Background", caps["background"], ""))
+        if caps["thinking"]:
+            rows.append(("Look", "image_thinking_level", "Thinking",
+                         caps.get("thinking_levels", IMAGE_THINKING_LEVELS), ""))
+        # Web Search runs before the request, so every model has it; Native needs the model's own.
+        native = (IMAGE_GROUNDING_TOOL_MODES if caps["image_search"]
+                  else IMAGE_GROUNDING_TOOL_MODES[:1] if caps["grounding"] else ())
+        hint = ""
+        if self._current_value("image_grounding_mode") in IMAGE_GROUNDING_TOOL_MODES and not native:
+            hint = ("Native is saved, but this model has no search of its own, so nothing is "
+                    "sent. Web Search works with any image model.")
+        rows.append(("Research", "image_grounding_mode", "Search grounding", ("rag",) + native, hint))
+        return rows
+
+    def _image_foot(self) -> str:
+        data = self._profile()
+        caps = image_model_caps(self._image_model())
+        lines = []
+        if caps["max_refs"]:
+            lines.append(f"Reference images: up to {caps['max_refs']} per request")
+        if caps["sampling"]:
+            set_ = [f"{label} `{data.get(key)}`"
+                    for key, label in (("image_temperature", "temperature"),
+                                       ("image_top_p", "Top P"), ("image_top_k", "Top K"))
+                    if data.get(key) not in (None, "")]
+            lines.append(f"Sampling: {', '.join(set_) or 'model default'}")
+        else:
+            lines.append("This model takes no temperature, Top P or Top K.")
+        lines.append("-# A setting this model does not take stays on the profile and is left "
+                     "out of the request.")
+        if not data.get("image_generation_enabled"):
+            lines.append("⚠️ Image generation is currently **off** for this profile.")
+        return "\n".join(lines)
+
+    def _image_buttons(self):
+        pass  # written as chosen, so there is nothing to confirm
+
     def embed(self) -> discord.Embed:
         """The same copy `_feedback` built, in the frame every other screen uses.
 
@@ -2859,7 +3017,8 @@ class SingleProfileMediaOptionsView(MediaOptionsMixin, PanelView):
         """
         e = discord.Embed(
             title="Image Output" if self.mode == "image" else "TTS Voice",
-            description=self._feedback(), colour=discord.Colour.blurple())
+            description=None if self.mode == "image" else self._feedback(),
+            colour=discord.Colour.blurple())
         e.set_footer(text=f"{self.profile_name} \u00b7 changes save as you make them")
         return e
 
@@ -2867,159 +3026,85 @@ class SingleProfileMediaOptionsView(MediaOptionsMixin, PanelView):
         data = self._profile()
         lines = []
 
-        if self.mode == "image":
-            raw = data.get("image_generation_model") or DEFAULT_IMAGE_MODEL
-            caps = image_model_caps(raw)
-            lines.append(f"**Image model:** `{raw}`")
-            if caps is OPENROUTER_IMAGE_CAPS_UNKNOWN:
-                lines.append("-# This model is not in the OpenRouter image list, so no options "
-                             "are sent with it.")
-            if caps["ratios"]:
-                lines.append(f"**Aspect ratio:** `{data.get('image_aspect_ratio') or 'model default'}`")
+        model = data.get("speech_model") or DEFAULT_SPEECH_MODEL
+        stored = data.get("speech_voice")
+        offered = self._offered_voices()
+        if offered is None:
+            voice = stored or DEFAULT_SPEECH_VOICE
+            verbatim = speaks_verbatim(model)
+            if voice.startswith(GOOGLE_VOICE_PREFIX):
+                lines.append(f"**Voice:** `{voice[len(GOOGLE_VOICE_PREFIX):]}` (Google voice id)")
+                lines.append(f"-# Gemini 3.8 and later only, so `{DEFAULT_SPEECH_VOICE}` speaks on this "
+                             "model instead." if not verbatim else
+                             "-# A designed or replicated voice speaks only with a key from the Google "
+                             f"project that made it; with any other, `{DEFAULT_SPEECH_VOICE}` speaks.")
             else:
-                lines.append("**Aspect ratio:** `fixed by the model`")
-            if caps["sizes"]:
-                lines.append(f"**Resolution:** `{data.get('image_size') or 'model default'}`")
-            else:
-                lines.append("**Resolution:** `fixed by the model` — this model renders at one "
-                             "size and rejects a resolution request.")
-            if caps["quality"]:
-                lines.append(f"**Quality:** `{data.get('image_quality') or 'model default'}`")
-            if caps["thinking"]:
-                lines.append(f"**Thinking:** `{data.get('image_thinking_level') or 'model default'}`")
-            mode = data.get("image_grounding_mode") or ""
-            grounding = f"**Search grounding:** `{IMAGE_GROUNDING_LABELS.get(mode, 'off')}`"
-            if mode in IMAGE_GROUNDING_TOOL_MODES and not caps["grounding"]:
-                grounding += (" — kept, but this model takes no search tool, so nothing is "
-                              "sent. Web Search works with any image model.")
-            lines.append(grounding)
-            if caps["max_refs"]:
-                lines.append(f"**Reference images:** up to {caps['max_refs']} per request")
-            if caps["sampling"]:
-                sampling = " · ".join(
-                    f"{label} `{data.get(key)}`"
-                    for key, label in (("image_temperature", "temp"),
-                                       ("image_top_p", "top P"),
-                                       ("image_top_k", "top K"))
-                    if data.get(key) not in (None, ""))
-                lines.append(f"**Sampling:** {sampling or '`model default`'}")
-            else:
-                lines.append("**Sampling:** `unavailable` — this model takes no temperature, "
-                             "Top P or Top K.")
-            lines.append(f"\nOptions are limited to what `{raw}` accepts. Anything this model "
-                         "does not carry is kept on the profile but left out of the request, so "
-                         "switching models back restores it.")
-            if not data.get("image_generation_enabled"):
-                lines.append("\n⚠️ Image generation is currently **off** for this profile.")
+                described = " · ".join(d for d in (TTS_VOICE_GENDER.get(voice),
+                                                   TTS_VOICE_CHARACTER.get(voice)) if d)
+                lines.append(f"**Voice:** `{voice}`" + (f" ({described})" if described else ""))
+                if voice.lower() not in TTS_VOICE_LOOKUP:
+                    lines.append(f"-# Not a Gemini voice, so `{DEFAULT_SPEECH_VOICE}` speaks instead.")
+            lines.append(f"**Speech model:** `{model}`")
+            lines.append("\nVoices are grouped by gender, then described by Google's own "
+                         "one-word character. Everything beyond that — accent, mood, pacing — is "
+                         "the Director's Desk, not the voice.")
+            if verbatim:
+                lines.append("Search Voice Library reaches Google's hundreds more; Use Voice ID takes "
+                             "one made in Google AI Studio; Design a Voice makes one from a description.")
         else:
-            model = data.get("speech_model") or DEFAULT_SPEECH_MODEL
-            stored = data.get("speech_voice")
-            offered = self._offered_voices()
-            if offered is None:
-                voice = stored or DEFAULT_SPEECH_VOICE
-                verbatim = speaks_verbatim(model)
-                if voice.startswith(GOOGLE_VOICE_PREFIX):
-                    lines.append(f"**Voice:** `{voice[len(GOOGLE_VOICE_PREFIX):]}` (Google voice id)")
-                    lines.append(f"-# Gemini 3.8 and later only, so `{DEFAULT_SPEECH_VOICE}` speaks on this "
-                                 "model instead." if not verbatim else
-                                 "-# A designed or replicated voice speaks only with a key from the Google "
-                                 f"project that made it; with any other, `{DEFAULT_SPEECH_VOICE}` speaks.")
-                else:
-                    described = " · ".join(d for d in (TTS_VOICE_GENDER.get(voice),
-                                                       TTS_VOICE_CHARACTER.get(voice)) if d)
-                    lines.append(f"**Voice:** `{voice}`" + (f" ({described})" if described else ""))
-                    if voice.lower() not in TTS_VOICE_LOOKUP:
-                        lines.append(f"-# Not a Gemini voice, so `{DEFAULT_SPEECH_VOICE}` speaks instead.")
-                lines.append(f"**Speech model:** `{model}`")
-                lines.append("\nVoices are grouped by gender, then described by Google's own "
-                             "one-word character. Everything beyond that — accent, mood, pacing — is "
-                             "the Director's Desk, not the voice.")
-                if verbatim:
-                    lines.append("Search Voice Library reaches Google's hundreds more; Use Voice ID takes "
-                                 "one made in Google AI Studio; Design a Voice makes one from a description.")
+            lines.append(f"**Voice:** `{stored or 'model default'}`")
+            if offered and (stored or "").lower() not in {v.lower() for v in offered}:
+                lines.append(f"-# Not one this model lists, so `{offered[0]}` speaks instead.")
+            lines.append(f"**Speech model:** `{model}`")
+            note = ("These are the voices this model lists on OpenRouter." if offered else
+                    "This model lists no voices to choose from, so it speaks in its own.")
+            lines.append(f"\n{note} The Director's Desk reaches Google speech models only: "
+                         "an OpenRouter model is sent the reply alone.")
+        slot = self._voice_slot()
+        selected = self.voice_samples[slot - 1]
+        if selected:
+            if model.startswith("OPENROUTER/"):
+                clones = self.cog.api_service.speech_catalogue.clones(model[len("OPENROUTER/"):])
             else:
-                lines.append(f"**Voice:** `{stored or 'model default'}`")
-                if offered and (stored or "").lower() not in {v.lower() for v in offered}:
-                    lines.append(f"-# Not one this model lists, so `{offered[0]}` speaks instead.")
-                lines.append(f"**Speech model:** `{model}`")
-                note = ("These are the voices this model lists on OpenRouter." if offered else
-                        "This model lists no voices to choose from, so it speaks in its own.")
-                lines.append(f"\n{note} The Director's Desk reaches Google speech models only: "
-                             "an OpenRouter model is sent the reply alone.")
-            slot = self._voice_slot()
-            selected = self.voice_samples[slot - 1]
-            if selected:
-                if model.startswith("OPENROUTER/"):
-                    clones = self.cog.api_service.speech_catalogue.clones(model[len("OPENROUTER/"):])
-                else:
-                    clones = speaks_verbatim(model) and bool(selected.get("consent_mime_type"))
-                lines.append(f"**Voice sample:** slot {slot} \u00b7 `{selected.get('filename') or 'recording'}`"
-                             + (" with a transcript" if selected.get("transcript") else "")
-                             + (" and a consent recording" if selected.get("consent_mime_type") else ""))
-                if clones:
-                    lines.append("-# This model clones it, so the profile speaks in that voice.")
-                elif not model.startswith("OPENROUTER/") and speaks_verbatim(model):
-                    lines.append("-# Gemini clones a voice only with the speaker's consent recording, so the "
-                                 "voice above is used. Add one with `/profile voice_sample consent:`.")
-                else:
-                    lines.append("-# This model cannot clone a voice, so the voice above is used. Choose "
-                                 "a model marked 'clones voices' to hear the sample.")
-            elif any(self.voice_samples):
-                lines.append(f"**Voice sample:** slot {slot} \u00b7 empty, so the voice above is used.")
-            elif self.cog.voice_samples.may_set_voice_sample(self.user_id, self.profile_name):
-                lines.append("-# Give this profile a cloned voice with `/profile voice_sample`.")
-            if not data.get("speech_tts_enabled"):
-                lines.append("\n⚠️ TTS is currently **off** for this profile.")
+                clones = speaks_verbatim(model) and bool(selected.get("consent_mime_type"))
+            lines.append(f"**Voice sample:** slot {slot} \u00b7 `{selected.get('filename') or 'recording'}`"
+                         + (" with a transcript" if selected.get("transcript") else "")
+                         + (" and a consent recording" if selected.get("consent_mime_type") else ""))
+            if clones:
+                lines.append("-# This model clones it, so the profile speaks in that voice.")
+            elif not model.startswith("OPENROUTER/") and speaks_verbatim(model):
+                lines.append("-# Gemini clones a voice only with the speaker's consent recording, so the "
+                             "voice above is used. Add one with `/profile voice_sample consent:`.")
+            else:
+                lines.append("-# This model cannot clone a voice, so the voice above is used. Choose "
+                             "a model marked 'clones voices' to hear the sample.")
+        elif any(self.voice_samples):
+            lines.append(f"**Voice sample:** slot {slot} \u00b7 empty, so the voice above is used.")
+        elif self.cog.voice_samples.may_set_voice_sample(self.user_id, self.profile_name):
+            lines.append("-# Give this profile a cloned voice with `/profile voice_sample`.")
+        if not data.get("speech_tts_enabled"):
+            lines.append("\n⚠️ TTS is currently **off** for this profile.")
 
         return "\n".join(lines)
 
     def _build_view(self):
-        self.clear_items()
         if self.mode == "image":
-            caps = image_model_caps(self._profile().get("image_generation_model") or DEFAULT_IMAGE_MODEL)
-            if caps["ratios"]:
-                self._add_choice_select("image_aspect_ratio", "Aspect ratio...",
-                                        caps["ratios"], IMAGE_ASPECT_RATIO_NOTES, 0)
-            if caps["sizes"]:
-                self._add_choice_select("image_size", "Resolution...",
-                                        caps["sizes"], IMAGE_SIZE_NOTES, 1)
-            # One row for whichever of the two the model takes: quality is OpenRouter's knob
-            # and thinkingLevel Gemini's, and a select needs a row to itself.
-            if caps["quality"]:
-                self._add_choice_select("image_quality", "Quality...",
-                                        caps["quality"], IMAGE_QUALITY_NOTES, 2)
-            elif caps["thinking"]:
-                self._add_choice_select("image_thinking_level", "Thinking level...",
-                                        caps.get("thinking_levels", IMAGE_THINKING_LEVELS),
-                                        IMAGE_THINKING_NOTES, 2)
-            if caps is not OPENROUTER_IMAGE_CAPS_UNKNOWN:
-                # "Off" is this row's blank, not a value of its own: an empty
-                # image_grounding_mode and a stored "off" both resolve to no search,
-                # and the AUTO option is what writes the empty one. RAG is on every
-                # model's row -- it runs before the request -- and web search only on
-                # the models that take the tool.
-                tool_modes = (IMAGE_GROUNDING_TOOL_MODES if caps["image_search"]
-                              else IMAGE_GROUNDING_TOOL_MODES[:1] if caps["grounding"] else ())
-                self._add_choice_select("image_grounding_mode", "Search grounding...",
-                                        ('rag',) + tool_modes, IMAGE_GROUNDING_NOTES, 3,
-                                        auto_label="Off",
-                                        auto_description="No search before the image is drawn.",
-                                        labels=IMAGE_GROUNDING_LABELS)
-        else:
-            self._add_voice_select("speech_voice", 0)
-            if self.library_results:
-                self._add_library_select(1)
-            if any(self.voice_samples):
-                self._add_voice_slot_select(2)
-            if self._offered_voices() is None and speaks_verbatim(self._voice_model()):
-                add_button(self, "Search Voice Library", self._search_library, emoji="🔎", row=3)
-                add_button(self, "Use Voice ID", self._use_voice_id, emoji="🆔", row=3)
-                add_button(self, "Design a Voice", self._design_voice, emoji="🎨", row=3)
-            slot = self._voice_slot()
-            if self.voice_samples[slot - 1] and self.cog.voice_samples.may_set_voice_sample(
-                    self.user_id, self.profile_name):
-                add_button(self, f"Remove Slot {slot}", self._remove_voice_sample,
-                           style=discord.ButtonStyle.danger, row=4)
+            return self._build_image()
+        self.clear_items()
+        self._add_voice_select("speech_voice", 0)
+        if self.library_results:
+            self._add_library_select(1)
+        if any(self.voice_samples):
+            self._add_voice_slot_select(2)
+        if self._offered_voices() is None and speaks_verbatim(self._voice_model()):
+            add_button(self, "Search Voice Library", self._search_library, emoji="🔎", row=3)
+            add_button(self, "Use Voice ID", self._use_voice_id, emoji="🆔", row=3)
+            add_button(self, "Design a Voice", self._design_voice, emoji="🎨", row=3)
+        slot = self._voice_slot()
+        if self.voice_samples[slot - 1] and self.cog.voice_samples.may_set_voice_sample(
+                self.user_id, self.profile_name):
+            add_button(self, f"Remove Slot {slot}", self._remove_voice_sample,
+                       style=discord.ButtonStyle.danger, row=4)
 
     def _voice_slot(self) -> int:
         return self.cog.voice_samples.voice_sample_slot(self.user_id, self.profile_name)
@@ -5081,7 +5166,7 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
 
 
 class _MediaOptionsApplyView(MediaOptionsMixin, _BulkSubView):
-    """The bulk counterpart: same dropdowns, staged instead of written.
+    """The bulk counterpart: the same settings, staged instead of written.
 
     Offers the *full* option set rather than one model's, because the selection can hold
     profiles on four different image models. Nothing is lost by that:
@@ -5122,72 +5207,47 @@ class _MediaOptionsApplyView(MediaOptionsMixin, _BulkSubView):
         await self.wizard.refresh(interaction)
 
 
-class ImageOutputApplyView(_MediaOptionsApplyView):
+class ImageOutputApplyView(ImageOutputRows, _MediaOptionsApplyView):
+    """Every image setting, since the selected profiles may be on different models."""
+
     ACTION = "image_output"
     TITLE = "Image Output"
+    STAGES = True
 
-    def __init__(self, wizard):
-        #: Whose option fills row 2. Ratio, resolution, thinking, grounding and the
-        #: Back/Stage row already take Discord's five, so OpenRouter's quality gets a page
-        #: of its own in thinking's place rather than a sixth row.
-        self.options_page = "gemini"
-        super().__init__(wizard)
+    def framed(self, embed=None, **kwargs):
+        self._build_image()  # rows with buttons, which an embed cannot hold
+        return self
 
-    def embed(self) -> discord.Embed:
-        chosen = {k: self.staged.get(k) for k in IMAGE_OUTPUT_KEYS}
-        e = discord.Embed(
-            title=self.TITLE, colour=discord.Colour.blurple(),
-            description=("Aspect ratio, resolution, quality, thinking and search for generated "
-                         "images.\n-# Each profile's image model skips what it does not support "
-                         "(Gemini: quality; OpenRouter: thinking and Native search). Web Search "
-                         "works on all of them."))
-        for key, label in (("image_aspect_ratio", "Aspect ratio"),
-                           ("image_size", "Resolution"),
-                           ("image_quality", "Quality"),
-                           ("image_thinking_level", "Thinking"),
-                           ("image_grounding_mode", "Search grounding")):
-            value = chosen.get(key)
-            if key == "image_grounding_mode":
-                shown = "off" if value == "" else (IMAGE_GROUNDING_LABELS.get(value) or "unchanged")
-            else:
-                shown = "model default" if value == "" else (value or "unchanged")
-            e.add_field(name=label, value=f"`{shown}`", inline=True)
-        e.set_footer(text=self._staging_footer())
-        return e
+    def embed(self):
+        return None
 
     def _build_view(self):
-        self.clear_items()
-        # Gemini's ratios, then any only an OpenRouter image model takes, inside the
-        # 25-option cap alongside the "model default" row.
+        self._build_image()
+
+    def _image_head(self) -> str:
+        return "-# Each profile's image model skips what it does not take."
+
+    def _image_rows(self) -> list:
+        # Gemini's ratios, then any only an OpenRouter image model takes.
         ratios = IMAGE_ASPECT_RATIOS_FULL + tuple(
             r for r in openrouter_image_ratios() if r not in IMAGE_ASPECT_RATIOS_FULL)
-        self._add_choice_select("image_aspect_ratio", "Aspect ratio...",
-                                ratios[:24], IMAGE_ASPECT_RATIO_NOTES, 0)
-        self._add_choice_select("image_size", "Resolution...",
-                                IMAGE_SIZES_ALL, IMAGE_SIZE_NOTES, 1)
-        if self.options_page == "openrouter":
-            self._add_choice_select("image_quality", "Quality...",
-                                    IMAGE_QUALITY_LEVELS, IMAGE_QUALITY_NOTES, 2)
-        else:
-            self._add_choice_select("image_thinking_level", "Thinking level...",
-                                    IMAGE_THINKING_LEVELS_ALL, IMAGE_THINKING_NOTES, 2)
-        # On both pages: Web Search reaches every model, and a Native mode is dropped by
-        # one that takes no search tool, exactly as the embed says.
-        self._add_choice_select("image_grounding_mode", "Search grounding...",
-                                ('rag',) + IMAGE_GROUNDING_TOOL_MODES, IMAGE_GROUNDING_NOTES, 3,
-                                auto_label="Off",
-                                auto_description="No search before the image is drawn.",
-                                labels=IMAGE_GROUNDING_LABELS)
-        self._stage_row(4, "Stage Image Output")
+        return [
+            ("Shape", "image_aspect_ratio", "Aspect ratio", ratios, ""),
+            ("Shape", "image_size", "Resolution", IMAGE_SIZES_ALL, ""),
+            ("Look", "image_quality", "Quality", IMAGE_QUALITY_LEVELS, "Some OpenRouter models"),
+            ("Look", "image_background", "Background", IMAGE_BACKGROUNDS, "Some OpenRouter models"),
+            ("Look", "image_thinking_level", "Thinking", IMAGE_THINKING_LEVELS_ALL,
+             "Gemini image models"),
+            ("Research", "image_grounding_mode", "Search grounding", ("rag",) + IMAGE_GROUNDING_TOOL_MODES,
+             "Web Search: any model. Native: Gemini on a Google key, FLUX 3 and MAI Image. "
+             "Image search: Gemini only."),
+        ]
 
-        other = "gemini" if self.options_page == "openrouter" else "openrouter"
+    def _image_foot(self) -> str:
+        return f"-# {self._staging_footer()}"
 
-        async def swap(interaction: discord.Interaction):
-            self.options_page = other
-            self._build_view()
-            await interaction.response.edit_message(**self._render())
-        add_button(self, "Gemini options" if other == "gemini" else "OpenRouter options", swap,
-                   style=discord.ButtonStyle.secondary, row=4)
+    def _image_buttons(self):
+        self._stage_row(1, "Stage Image Output")
 
 
 class VoiceApplyView(_MediaOptionsApplyView):

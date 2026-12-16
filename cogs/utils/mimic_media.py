@@ -1,11 +1,13 @@
 """The optional native media library, `native/mimic_media` (Rust): an animated GIF or WebP
-as one PNG sheet of its frames, for a model to read.
+as one PNG sheet of its frames, for a model to read; and a PNG too large to post as a JPEG.
 
 Loaded once, at import, with stdlib ctypes -- `CDLL`, never `PyDLL`: only `CDLL` releases
 the GIL for the call. Not built, failing to load, or built for another ABI version, it is
-off (`LIB is None`) and every GIF goes to a model as it was uploaded, as before it existed.
+off (`LIB is None`): every GIF goes to a model as it was uploaded and an oversized picture
+is refused, as before it existed.
 A WebP that is not animated is left alone either way: every provider reads one.
 """
+import contextlib
 import ctypes
 import mmap
 import os
@@ -19,8 +21,8 @@ from typing import NamedTuple, Optional
 from .constants import LIMIT_GIF_FRAME_PIXELS
 
 #: The library's own `ABI_VERSION`. ctypes checks no signatures: a library built from older
-#: source and called with these argument lists is memory corruption, not an error. 2: WebP.
-ABI_VERSION = 2
+#: source and called with these argument lists is memory corruption, not an error. 2: WebP. 3: png_to_jpeg.
+ABI_VERSION = 3
 LIBRARY = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "native", "mimic_media", "target", "release",
@@ -34,13 +36,15 @@ _U32 = ctypes.c_uint32
 _U32P = ctypes.POINTER(_U32)
 #: `gif_sheet_distinct`'s stats[0] when distinct frames were over budget.
 _OVER_BUDGET = 0xFFFFFFFF
+#: 4.4 MB for a 4K picture in 0.6 s on the e2-micro; lossy WebP took 1.7 s for the same size.
+JPEG_QUALITY = 95
 #: One conversion at a time: each is a burst of CPU on a 0.25 vCPU host.
 _ONE_AT_A_TIME = threading.Lock()
 
 
 def _load():
     if not os.path.exists(LIBRARY):
-        print("mimic_media is not built: animated GIFs go to models as uploaded (Rust is optional).")
+        print("mimic_media is not built: GIFs go as uploaded, oversized pictures are refused (Rust is optional).")
         return None
     try:
         lib = ctypes.CDLL(LIBRARY)
@@ -54,11 +58,12 @@ def _load():
         lib.gif_sheet.argtypes = [vp, sz, _U32, _U32, u64, vp, sz, _U32P, _U32P, _U32P]
         lib.gif_sheet_distinct.argtypes = [vp, sz, _U32, _U32, u64, vp, sz, _U32P, _U32P, _U32P, _U32P, _U32P]
         lib.gif_frame.argtypes = [vp, sz, _U32, vp, sz]
-        for f in (lib.gif_info, lib.gif_sheet, lib.gif_sheet_distinct, lib.gif_frame):
+        lib.png_to_jpeg.argtypes = [vp, sz, ctypes.c_char_p, sz, _U32]
+        for f in (lib.gif_info, lib.gif_sheet, lib.gif_sheet_distinct, lib.gif_frame, lib.png_to_jpeg):
             f.restype = ctypes.c_int32
         return lib
     except (OSError, AttributeError) as e:  # AttributeError: a library from before the handshake
-        print(f"mimic_media did not load ({type(e).__name__}: {e}): animated GIFs go to models as uploaded.")
+        print(f"mimic_media did not load ({type(e).__name__}: {e}): off.")
         return None
 
 
@@ -72,31 +77,60 @@ class Sheet(NamedTuple):
     distinct: bool   # chosen because they differ; False when evenly timed or the first frame
 
 
+@contextlib.contextmanager
+def _mapped(path: str):
+    """(address, length) of the file at `path`, or None if it will not open.
+
+    Memory-mapped rather than read, so a large file is never a Python bytes object.
+    `ACCESS_COPY`, because `from_buffer` refuses a read-only map; and the ctypes view goes
+    before the map closes, or `close()` raises BufferError.
+    """
+    try:
+        with open(path, "rb") as f:
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY)
+    except (OSError, ValueError):  # ValueError: an empty file
+        yield None
+        return
+    try:
+        view = ctypes.c_char.from_buffer(mm)
+        try:
+            yield ctypes.addressof(view), len(mm)
+        finally:
+            del view
+    finally:
+        mm.close()
+
+
 def gif_sheet(path: str, first_only: bool = False) -> Optional[Sheet]:
     """The GIF or animated WebP at `path` as a PNG sheet of its frames, or None: no library,
     a file it cannot read, one over LIMIT_GIF_FRAME_PIXELS even as its first frame, or a
     WebP that does not move. Blocking: run it in a thread.
-
-    Memory-mapped rather than read, so a large GIF is never a Python bytes object.
-    `ACCESS_COPY`, because `from_buffer` refuses a read-only map; and the ctypes view goes
-    before the map closes, or `close()` raises BufferError.
     """
     if LIB is None:
         return None
-    with _ONE_AT_A_TIME:
-        try:
-            with open(path, "rb") as f:
-                mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_COPY)
-        except (OSError, ValueError):  # ValueError: an empty file
+    with _ONE_AT_A_TIME, _mapped(path) as mapped:
+        return _sheet(LIB, *mapped, first_only) if mapped else None
+
+
+def png_to_jpeg(path: str) -> Optional[str]:
+    """The PNG at `path` as a new JPEG file, the caller's to delete, or None: no library,
+    not a PNG it can read, see-through pixels, or too many of them. Blocking: run it in a
+    thread.
+    """
+    if LIB is None:
+        return None
+    with _ONE_AT_A_TIME, _mapped(path) as mapped:
+        if mapped is None:
             return None
-        try:
-            view = ctypes.c_char.from_buffer(mm)
-            try:
-                return _sheet(LIB, ctypes.addressof(view), len(mm), first_only)
-            finally:
-                del view
-        finally:
-            mm.close()
+        fd, jpeg_path = tempfile.mkstemp(suffix=".jpg")
+        os.close(fd)
+        out = os.fsencode(jpeg_path)
+        rc = LIB.png_to_jpeg(*mapped, out, len(out), JPEG_QUALITY)
+    if rc != 0:
+        os.remove(jpeg_path)
+        print(f"JPEG: none for an oversized picture (code {rc}).")
+        return None
+    return jpeg_path
 
 
 def _sheet(lib, data: int, size: int, first_only: bool) -> Optional[Sheet]:

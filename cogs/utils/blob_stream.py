@@ -43,7 +43,7 @@ rather than an incremental JSON parser:
 import binascii
 import os
 import tempfile
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 #: Only a `data` value longer than this is diverted to disk. Comfortably above the
 #: largest base64 field the bot sees that is not media -- thought signatures run to
@@ -78,7 +78,7 @@ class InlineBlobExtractor:
     Not thread-safe and not reusable: one instance per response.
     """
 
-    __slots__ = ("skeleton", "blob_paths", "_key", "_threshold", "_suffix", "_dir",
+    __slots__ = ("skeleton", "blob_paths", "blob_types", "_key", "_threshold", "_suffix", "_dir",
                  "_buf", "_state", "_scan_from", "_pending_key", "_blob_buf",
                  "_blob_file", "_blob_path", "_carry")
 
@@ -86,6 +86,8 @@ class InlineBlobExtractor:
                  suffix: str = ".bin", dir: Optional[str] = None):
         self.skeleton = bytearray()
         self.blob_paths: List[str] = []
+        #: path -> the type a diverted `data:` URL named.
+        self.blob_types: Dict[str, str] = {}
         self._key = key
         self._threshold = threshold
         self._suffix = suffix
@@ -280,6 +282,13 @@ class InlineBlobExtractor:
             fd, self._blob_path = tempfile.mkstemp(suffix=self._suffix, dir=self._dir)
             self._blob_file = os.fdopen(fd, 'wb')
             self._blob_buf = None
+            comma = pending.find(b",") if pending.startswith(b"data:") else -1
+            if comma >= 0:
+                # A data URL's header is not base64, and a2b_base64 would skip what it does
+                # not know and decode the rest of it into the file.
+                kind = bytes(pending[5:comma]).split(b";")[0].decode("ascii", "replace")
+                self.blob_types[self._blob_path] = kind
+                del pending[:comma + 1]
             self._decode_into_file(pending)
         else:
             self._decode_into_file(data)
