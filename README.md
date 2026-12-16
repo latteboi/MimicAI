@@ -200,6 +200,13 @@ The setup utility creates a virtual environment, installs dependencies from
 `requirements.txt`, builds the data directories, and prompts for your bot token and Discord
 user ID. On Linux it will offer to install a systemd service for 24/7 uptime.
 
+To update, `git pull` and run `python3 setup.py` again. It keeps your `.env`, shows what would
+change in the service file before replacing it, and offers to restart. **Back up `.env`**: without
+its encryption key your saved data cannot be read.
+
+`python3 remove.py` uninstalls. It keeps your data and `.env` unless you type `DELETE`, and offers
+a backup first.
+
 Rust is optional: with `cargo` installed, setup also builds `native/mimic_media`, which shows
 characters the frames of an animated GIF or WebP (Klipy's GIFs are WebP). Without it, they go
 to models as sent.

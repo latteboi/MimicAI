@@ -4,14 +4,22 @@ Unreadable Attachments can describe every file, links that blocked the bot open 
 - **Always On for Unreadable Attachments.** A cheap model describes every image, audio and video file before the first request, and the character is sent the description instead of the file, even if its model could read it. It reads the file by what was said beside it, and replying to a picture describes it again for your question. It costs a call whenever a file is posted. If no describer can read a file, the character is sent the file. `/profile manage` → Tools → Unreadable Attachments.
 - **Start setup and Help buttons** on the message MimicAI posts when it joins a server.
 - **A blocked link is tried again as a browser.** When a site answers a link with 403, 429 or 503, URL Context retries it once with Chrome's connection fingerprint. Sites that block on IP address or a CAPTCHA still refuse.
+- **More Image Output options on OpenRouter.** The 768, 1.5K, 2.5K and 3.5K resolutions can now be picked on the models that take them. Some models take a transparent or opaque background. FLUX 3 and MAI Image models offer Native search.
 ## **Changed**
+- **Gemini image models on OpenRouter have a Thinking setting.** There was no way to turn their thinking down. Minimal is faster and cheaper. Nano Banana 3 loses the Background setting.
+- **Image Output has a Change button beside each setting,** on one profile and in bulk edits. The bulk screen lists every setting at once.
+- **Eight commands have new names.** `/session config` is now `/session`, `/session swap` is `/swap`, `/session view` is `/cast`, `/session audit` is `/audit`, `/trigger` is `/continue`, `/refresh` is `/forget`, `/suspend` is `/end` and `/profile global_chat` is `/chat`, whose `refresh` and `suspend` options are `clear` and `clear_all`. Permissions set for the old names under Server Settings → Integrations need setting again.
+- **`/session` shows one category at a time,** chosen from **What would you like to do?**, with a button beside each setting. Features is gone: Whispers, Image Generation, Text-to-Speech and Read Reactions are under **Scene**, the reaction controls under **Reaction Triggers**, and Cast Access under **Cast**. Compaction is now **Memory**. In Reactivity, picking characters opens their form.
 - **`/start` is four steps:** provider, key, profile and cast. Talking in the channel is no longer a step.
-- **Create Account is one tick** for the Terms, Privacy Policy and your age. **Change provider** reopens the form with the provider choice alone.
+- **Create Account is one tick** for the Terms, Privacy Policy and your age.
 - **`/start` is easier to read,** with headings and dividers. Done steps say how to change them.
-- **The first-session prompt carries on.** After you confirm that members were told, the cast editor, `/session swap` or MimicGuide continues without being run again.
+- **The first-session prompt carries on.** After you confirm that members were told, the cast editor, `/swap` or MimicGuide continues without being run again.
 - **Mentioning the bot outside a session** gets a shorter reply, at most once a minute per person (it was ten). A channel with a cast that isn't started says so.
 - **`/profile manage` shows one category at a time,** chosen from **What would you like to do?**, with every setting's value under it. The picture sits beside Home.
 - **Unreadable Attachments is Off, On or Always On.** On is what Simulated was: a description only when neither of the profile's models can read the file. It moved to Tools, and settings descriptions were reworded.
+- **A picture too large to post is sent as a JPEG** instead of failing.
 ## **Fixed**
+- **FLUX 3 on OpenRouter was never told whether to search.** It searches unless told not to, so Search set to Off now says so.
+- **The bulk Image Output screen could not offer every aspect ratio.** The list now has pages.
 - **Gemini on OpenRouter ignored Media Input Resolution.** It is now sent. Ultra High goes as High.
 - **A follow-up whose ID came with its header was dropped.** A character that wrote the person as `ID: …` or with a closing bracket set a follow-up that never fired. The ID is now found inside what it wrote.

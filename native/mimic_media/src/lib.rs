@@ -11,12 +11,14 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+mod jpeg;
 mod webp;
 
 /// Bumped on any change to an export's arguments or meaning. ctypes checks no signatures:
 /// an old library called with a new argument list is memory corruption, not an error, so
 /// the loader refuses a library whose number is not its own. 2: WebP as well as GIF.
-const ABI_VERSION: u32 = 2;
+/// 3: `png_to_jpeg`.
+const ABI_VERSION: u32 = 3;
 
 #[no_mangle]
 pub extern "C" fn mimic_abi_version() -> u32 {
@@ -34,6 +36,8 @@ const E_FORMAT: i32 = -1;
 const E_LIMIT: i32 = -2;
 const E_ARGS: i32 = -3;
 const E_PANIC: i32 = -4;
+const E_ALPHA: i32 = -5;
+const E_WRITE: i32 = -6;
 
 struct Frame {
     left: usize,
@@ -528,6 +532,22 @@ fn shrink_into(canvas: &[u32], cw: usize, ch: usize, sheet: &mut [u8], sw: usize
             sheet[o + 2] = (b / area) as u8;
         }
     }
+}
+
+/// The PNG in `data` written as a JPEG to the UTF-8 path in `out`. 0, or a negative error:
+/// E_ALPHA for a picture with see-through pixels, which a JPEG cannot hold.
+#[no_mangle]
+pub extern "C" fn png_to_jpeg(data: *const u8, len: usize, out: *const u8, out_len: usize,
+                              quality: u32) -> i32 {
+    if data.is_null() || out.is_null() || !(1..=100).contains(&quality) {
+        return E_ARGS;
+    }
+    let d = unsafe { std::slice::from_raw_parts(data, len) };
+    let path = unsafe { std::slice::from_raw_parts(out, out_len) };
+    guarded(|| {
+        let path = std::str::from_utf8(path).map_err(|_| E_ARGS)?;
+        jpeg::convert(d, path, quality as u8)
+    })
 }
 
 fn guarded(f: impl FnOnce() -> Result<(), i32>) -> i32 {

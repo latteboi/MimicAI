@@ -1,3 +1,7 @@
+"""Installs MimicAI, or updates an install. Safe to run again: it never replaces an
+encryption key, and asks before replacing the service file or restarting the bot.
+"""
+import difflib
 import os
 import subprocess
 import sys
@@ -5,7 +9,38 @@ import venv
 import platform
 import shutil
 
+ROOT = os.path.dirname(os.path.abspath(__file__))
+SERVICE_NAME = "mimicai.service"
+SERVICE_PATH = f"/etc/systemd/system/{SERVICE_NAME}"
 MEDIA_MANIFEST = os.path.join("native", "mimic_media", "Cargo.toml")
+
+def data_dir():
+    return os.getenv("MIMIC_DATA_DIR") or os.path.join("cogs", "data")
+
+def has_data():
+    """Whether there is anything a new key could not read. Hidden files do not count."""
+    return any(not name.startswith(".") for _, _, names in os.walk(data_dir()) for name in names)
+
+def ask(question):
+    return input(f"{question} [y/N]: ").strip().lower() == "y"
+
+def read_service():
+    try:
+        with open(SERVICE_PATH, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+def service_folder():
+    """The folder the installed service runs, or None."""
+    for line in (read_service() or "").splitlines():
+        if line.startswith("WorkingDirectory="):
+            return line.split("=", 1)[1].strip()
+    return None
+
+def runs_this_folder():
+    folder = service_folder()
+    return folder is not None and os.path.realpath(folder) == os.path.realpath(ROOT)
 
 def get_venv_python():
     """Returns the path to the python executable within the venv based on OS."""
@@ -21,8 +56,111 @@ def run_pip(python_exe, command):
         print(f"Error installing dependencies: {e}")
         sys.exit(1)
 
+def configure_env(venv_python):
+    """Writes .env on a first install, and at no other time. The bot writes its own
+    system_lock.json on first start, once the credentials are shown to work."""
+    if os.path.exists(".env"):
+        print(" - .env found: your token and encryption key are kept.")
+        return
+    if has_data():
+        print(" ! There is saved data but no .env here. No key was made: a new one could not read it.")
+        print("   If your key is in Google Secret Manager or environment variables, this is expected.")
+        print("   Otherwise restore .env from a backup before starting the bot.")
+        return
+
+    def clean(value):
+        return "".join(str(value or "").replace('"', "").replace("'", "").split())
+
+    print(" - Generating secure encryption key...")
+    gen_key_code = "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    key = clean(subprocess.check_output([venv_python, "-c", gen_key_code]).decode())
+
+    token = clean(input("Enter your Discord Bot Token (SDK): "))
+    while not token:
+        token = clean(input("The token cannot be blank. Enter it again: "))
+    owner_id = clean(input("Enter your Discord User ID (Owner): "))
+    while not owner_id.isdigit():
+        owner_id = clean(input("That is not a numeric Discord User ID. Enter it again: "))
+
+    # O_EXCL: never over a file that is there. 0600: it holds the token and the key.
+    with os.fdopen(os.open(".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(f"PLACEHOLDER_EMOJI=⌛\nDISCORD_SDK={token}\nDISCORD_OWNER_ID={owner_id}\nENCRYPTION_KEY={key}\n")
+    print("\nSUCCESS: .env created. Back it up somewhere safe: without its key, your saved data cannot be read.")
+
+def unit_text(venv_python):
+    import getpass
+    # Rebuilds the media library after an update (about a second when nothing
+    # changed). `-`: a failed build still starts the bot, without the library. A
+    # cold build on a small VM can take minutes, and ExecStartPre counts against
+    # the start timeout, which fails the start whatever the `-` says: hence 300 s.
+    cargo = shutil.which("cargo")
+    rebuild = (f"ExecStartPre=-{cargo} build --release --manifest-path "
+               f"{os.path.join(ROOT, MEDIA_MANIFEST)}\nTimeoutStartSec=300\n") if cargo else ""
+    return f"""[Unit]
+Description=MimicAI Self-Hosted Bot
+After=network.target
+
+[Service]
+Type=simple
+User={getpass.getuser()}
+WorkingDirectory={ROOT}
+# glibc allocator tuning. BotManager applies the same settings via mallopt() at
+# startup, but these apply from process start — before the interpreter has
+# allocated anything — so they are strictly better where systemd is in play.
+# MALLOC_MMAP_THRESHOLD_ pinned at 128 KB disables glibc's dynamic threshold
+# growth, which otherwise strands a multi-megabyte image buffer in the heap for
+# the life of the process. MALLOC_ARENA_MAX=2 suits a 0.25 vCPU baseline.
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_MMAP_THRESHOLD_=131072
+Environment=MALLOC_TRIM_THRESHOLD_=131072
+{rebuild}ExecStart={os.path.abspath(venv_python)} BotManager.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+def configure_service(venv_python):
+    """Installs the service, or shows what a newer one would change and offers a restart."""
+    current, wanted = read_service(), unit_text(venv_python)
+    if current is None:
+        if not ask("\nDo you want to install MimicAI as a system service? (Auto-start on boot)"):
+            return
+    elif current != wanted:
+        print("\nThe service file differs from the standard one:")
+        print("".join(difflib.unified_diff(current.splitlines(True), wanted.splitlines(True),
+                                           "installed", "standard")))
+        if not ask("Replace it? Lines marked - are lost"):
+            wanted = current
+    else:
+        print(" - The service file is up to date.")
+
+    try:
+        if wanted != current:
+            with open(SERVICE_NAME, "w", encoding="utf-8") as f:
+                f.write(wanted)
+            print("\n - Requesting permissions to install service...")
+            for cmd in (["sudo", "mv", os.path.join(ROOT, SERVICE_NAME), SERVICE_PATH],
+                        ["sudo", "chown", "root:root", SERVICE_PATH],
+                        ["sudo", "systemctl", "daemon-reload"]):
+                subprocess.check_call(cmd)
+        if current is None:
+            subprocess.check_call(["sudo", "systemctl", "enable", "--now", SERVICE_NAME])
+            print(f"SUCCESS: MimicAI service is active and set to run on boot.")
+        elif not runs_this_folder():
+            print(f" ! The service runs {service_folder()}, not this folder, so it was not restarted.")
+        elif ask("\nRestart MimicAI now to apply the update?"):
+            subprocess.check_call(["sudo", "systemctl", "restart", SERVICE_NAME])
+            print(" - Restarted.")
+    except (OSError, subprocess.CalledProcessError) as e:
+        print(f"\n ! The service step failed: {e}")
+        print(f"   Run it again, or finish by hand with: sudo systemctl daemon-reload && sudo systemctl restart {SERVICE_NAME}")
+
 def setup_mimic():
-    print("--- MimicAI Self-Hosted Setup ---")
+    os.chdir(ROOT)  # every path below is relative to the bot's folder, wherever this is run from
+    updating = os.path.exists(".env") or has_data()
+    print("--- MimicAI Setup: updating this install ---" if updating else "--- MimicAI Self-Hosted Setup ---")
 
     # 0. Linux-specific preparation
     if platform.system() == "Linux":
@@ -90,9 +228,9 @@ def setup_mimic():
     if cargo:
         print(" - Building the native media library (native/mimic_media)...")
         if subprocess.run([cargo, "build", "--release", "--manifest-path", MEDIA_MANIFEST]).returncode:
-            print(" ! The media library did not build; GIFs will go to models as uploaded.")
+            print(" ! The media library did not build; GIFs will go to models as uploaded, and oversized pictures will fail.")
     else:
-        print(" - Rust not found: skipping the optional media library (GIFs go to models as uploaded).")
+        print(" - Rust not found: skipping the optional media library (GIFs go to models as uploaded, oversized pictures fail).")
 
     # 3. Create Directory Structure
     print("\n[4/5] Creating data directories...")
@@ -110,122 +248,21 @@ def setup_mimic():
 
     # 4. Handle Environment Variables
     print("\n[5/5] Configuring environment...")
-    
-    def _clean_key(val):
-        if not val: return ""
-        import re
-        return re.sub(r'\s+', '', str(val).replace('"', '').replace("'", ""))
-
-    if not os.path.exists(".env"):
-        print(" - Generating secure encryption key...")
-        gen_key_code = "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-        fernet_key = _clean_key(subprocess.check_output([venv_python, "-c", gen_key_code]).decode())
-        
-        sdk_token = _clean_key(input("Enter your Discord Bot Token (SDK): "))
-        owner_id = _clean_key(input("Enter your Discord User ID (Owner): "))
-        while not owner_id.isdigit():  # the lock below records it: a blank one fails every later start
-            owner_id = _clean_key(input("That is not a numeric Discord User ID. Enter it again: "))
-        
-        import hashlib
-        import json
-        lock_data = {
-            "sdk_hash": hashlib.sha256(sdk_token.encode()).hexdigest(),
-            "owner_hash": hashlib.sha256(owner_id.encode()).hexdigest(),
-            "key_hash": hashlib.sha256(fernet_key.encode()).hexdigest()
-        }
-        os.makedirs("cogs/data", exist_ok=True)
-        with open("cogs/data/system_lock.json", "w") as f:
-            json.dump(lock_data, f)
-        
-        env_content = (
-            f"PLACEHOLDER_EMOJI=⌛\n"
-            f"DISCORD_SDK={sdk_token}\n"
-            f"DISCORD_OWNER_ID={owner_id}\n"
-            f"ENCRYPTION_KEY={fernet_key}\n"
-        )
-
-        with open(".env", "w", encoding="utf-8") as f:
-            f.write(env_content)
-        print("\nSUCCESS: .env file and system lock created.")
-    else:
-        print("\nINFO: .env file already exists. Configuration skipped to protect existing keys.")
+    configure_env(venv_python)
 
     # 5. Linux Service Configuration (systemd)
     if platform.system() == "Linux":
-        choice = input("\nDo you want to install MimicAI as a system service? (Auto-start on boot) [y/N]: ").strip().lower()
-        if choice == 'y':
-            import getpass
-            username = getpass.getuser()
-            current_dir = os.getcwd()
-            venv_python_abs = os.path.abspath(venv_python)
-            service_name = "mimicai.service"
-            # Rebuilds the media library after an update (about a second when nothing
-            # changed). `-`: a failed build still starts the bot, without the library. A
-            # cold build on a small VM can take minutes, and ExecStartPre counts against
-            # the start timeout, which fails the start whatever the `-` says: hence 300 s.
-            cargo = shutil.which("cargo")
-            rebuild = (f"ExecStartPre=-{cargo} build --release --manifest-path "
-                       f"{os.path.join(current_dir, MEDIA_MANIFEST)}\nTimeoutStartSec=300\n") if cargo else ""
-            service_path = f"/etc/systemd/system/{service_name}"
-            
-            service_content = f"""[Unit]
-Description=MimicAI Self-Hosted Bot
-After=network.target
-
-[Service]
-Type=simple
-User={username}
-WorkingDirectory={current_dir}
-# glibc allocator tuning. BotManager applies the same settings via mallopt() at
-# startup, but these apply from process start — before the interpreter has
-# allocated anything — so they are strictly better where systemd is in play.
-# MALLOC_MMAP_THRESHOLD_ pinned at 128 KB disables glibc's dynamic threshold
-# growth, which otherwise strands a multi-megabyte image buffer in the heap for
-# the life of the process. MALLOC_ARENA_MAX=2 suits a 0.25 vCPU baseline.
-Environment=MALLOC_ARENA_MAX=2
-Environment=MALLOC_MMAP_THRESHOLD_=131072
-Environment=MALLOC_TRIM_THRESHOLD_=131072
-{rebuild}ExecStart={venv_python_abs} BotManager.py
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-"""
-            try:
-                with open(service_name, "w") as f:
-                    f.write(service_content)
-                
-                print("\n - Requesting permissions to install service...")
-                cmds = [
-                    ["sudo", "mv", os.path.join(current_dir, service_name), service_path],
-                    ["sudo", "chown", "root:root", service_path],
-                    ["sudo", "systemctl", "daemon-reload"],
-                    ["sudo", "systemctl", "enable", service_name],
-                    ["sudo", "systemctl", "start", service_name]
-                ]
-                
-                for cmd in cmds:
-                    subprocess.check_call(cmd)
-                
-                print(f"SUCCESS: MimicAI service is active and set to run on boot.")
-                print(f" - View logs: journalctl -u {service_name} -f")
-            except subprocess.CalledProcessError:
-                print(f"\n ! Automation failed (likely password rejected). Please run manually:")
-                print(f"   sudo mv {current_dir}/{service_name} /etc/systemd/system/")
-                print(f"   sudo systemctl daemon-reload && sudo systemctl enable {service_name} --now")
-            except Exception as e:
-                print(f" ! Error installing service: {e}")
+        configure_service(venv_python)
 
     activate_cmd = "source .venv/bin/activate" if platform.system() != "Windows" else ".venv\\Scripts\\activate"
-    service_installed = (platform.system() == "Linux" and os.path.exists("/etc/systemd/system/mimicai.service"))
+    service_installed = platform.system() == "Linux" and runs_this_folder()
     
     print("\n" + "="*48)
     print("SETUP COMPLETE!")
     print("="*48)
     
     if service_installed:
-        print("STATUS: MimicAI is now running in the background.")
+        print("STATUS: MimicAI runs as a background service.")
         print(" - View logs:  journalctl -u mimicai -f")
         print(" - Stop bot:   sudo systemctl stop mimicai")
         print(" - Start bot:  sudo systemctl start mimicai")

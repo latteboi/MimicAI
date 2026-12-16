@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-# One dependency, on purpose: the decoders read untrusted bytes. The GIF decoder and all
+# Few dependencies, on purpose: the decoders read untrusted bytes. The GIF decoder and all
 # compositing are here; `image-webp` (pure Rust, `forbid(unsafe_code)`, from image-rs)
 # decodes one WebP frame's pixels, since lossy VP8 is far more code than the GIF decoder.
+# `png` (image-rs) and `jpeg-encoder` turn an oversized generated picture into a JPEG;
+# `simd` is its AVX2 path, chosen at run time (a fifth off the whole job on the e2-micro).
 [dependencies]
 image-webp = "0.2.4"
+png = "0.18"
+jpeg-encoder = { version = "0.6", features = ["simd"] }
 
 [lib]
 crate-type = ["cdylib"]

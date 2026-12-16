@@ -525,7 +525,7 @@ shared with every channel it sits in.
 |---|---|---|
 | `GOOGLE/` | `GoogleRESTModel` | Hand-rolled REST over `httpx` |
 | `OPENROUTER/` | `OpenRouterModel` | OpenAI-compatible chat completions |
-| `OPENROUTER/`, image slot | `OpenRouterImageModel` | `/api/v1/images`; built only with `image_config=`, streamed like Gemini's `inlineData` |
+| `OPENROUTER/`, image slot | `OpenRouterImageModel` | `/api/v1/images`, chat completions for a Gemini model; built only with `image_config=`, streamed like Gemini's `inlineData` |
 | `OLLAMA/` | `OllamaModel` | Host URL per profile; bot owner's configs only |
 | *(bare)* | heuristic | A `/` in the name, or `grok`/`anthropic`, implies OpenRouter |
 
@@ -900,7 +900,7 @@ It is optional. Every call site is guarded by `_HAS_NATIVE_CORE` and `hasattr`, 
 NumPy or pure-Python fallback beside it. **Keep both paths working and behaviourally
 identical** — most installs will not have the extension built.
 
-### `mimic_media`: animated GIFs and WebPs
+### `mimic_media`: animated GIFs, WebPs and oversized pictures
 
 A second native library, separate from `mimic_core`: a C library in `native/mimic_media`
 (Rust) loaded with stdlib `ctypes` by `cogs/utils/mimic_media.py`, not a Python
@@ -924,7 +924,12 @@ in `webp.rs`, each from the keyframe before it.
 - **Budget:** `LIMIT_GIF_FRAME_PIXELS` work pixels (a WebP pixel counts 3, `webp::WORK`);
   over it, evenly timed frames, then the first frame, then the file as sent. One conversion at a time, in a thread (`CDLL`
   releases the GIL), skipped when `low_memory()`.
-- Built by `setup.py` when `cargo` is installed (the first build fetches `image-webp` from
+- **Oversized pictures:** `attachment_limits.fit_upload` turns a generated PNG over the
+  server's upload limit into a JPEG (`png_to_jpeg`, quality 95, `png` and `jpeg-encoder` with
+  AVX2) before the character sees it. See-through pixels, over 24 million pixels, another
+  format or no library: refused as before. The colour profile is kept, other metadata
+  (C2PA included) is not. Measured 0.63 s for 5504x3072 on the e2-micro, unthrottled.
+- Built by `setup.py` when `cargo` is installed (the first build fetches its crates from
   crates.io, pinned by `Cargo.lock`); the unit it writes rebuilds on start.
   Design, measurements and open questions: `DOCS/GIF_project.md`.
 
