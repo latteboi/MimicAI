@@ -15,6 +15,7 @@ import traceback
 from collections import Counter, OrderedDict
 from typing import TYPE_CHECKING, Callable, Dict, List, Any, NamedTuple, Optional, Sequence, Tuple
 import discord
+from cryptography.fernet import InvalidToken
 
 
 class _LazyNumpy:
@@ -57,7 +58,7 @@ from ..utils.constants import (
 )
 from ..utils.helpers import (TURN_TIME_FORMAT, Timeout, _format_api_error, _resolve_zoneinfo,
                             clip_to_sentence, clean_imported_text, ltm_auto_recall_enabled,
-                            resolve_thinking_params, suppress_link_previews, system_model)
+                            resolve_thinking_params, suppress_link_previews, system_model, _get_user_hash)
 from .storage_manager import IOManager, _shard_stamp
 from ..services.api.embeddings import embedding_model_key
 from ..utils import fixed_examples
@@ -95,7 +96,8 @@ def _ltm_entry(summary: str, embedding_b64: str, guild_id: int, model: str,
     read on its own -- an export, a dump -- still says where each memory belongs.
 
     `who` is the Discord IDs of the people whose words it was written from, what
-    `forget_person` erases by. Never in an export (`exported_ltm`): it names other people."""
+    `forget_person` erases by. An export carries it sealed or not at all (`exported_ltm`):
+    it names other people."""
     entry: Dict[str, Any] = {
         # 64 random bits: delete_ltms removes every entry sharing an id, and 32 bits
         # collided in ~0.3% of profiles at LIMIT_LTM. Older 8-char ids stay valid.
@@ -347,12 +349,43 @@ def exported_ltm(data: Any) -> List[Dict[str, Any]]:
 
 
 def read_ltm_dir(p_dir: str, fernet) -> List[Dict[str, Any]]:
-    """Every memory in a profile folder, every server, oldest first: what an export holds."""
+    """Every memory in a profile folder, every server, oldest first, as stored."""
     entries = []
     for _gid, path in ltm_files(p_dir):
-        entries += exported_ltm(IOManager.read_json_gzip(path, fernet))
+        data = IOManager.read_json_gzip(path, fernet)
+        entries += [e for e in (data if isinstance(data, list) else ()) if isinstance(e, dict)]
     entries.sort(key=lambda e: e.get("created_ts") or e.get("ts") or "")
     return entries
+
+
+def portable_ltm(entries: List[Dict[str, Any]], user_id: int, fernet) -> Tuple[List[Dict[str, Any]], int]:
+    """What of a profile's memories goes into a .mimic made by `user_id`, and how many stay.
+
+    A file leaves this instance, past any erase, so it takes only memories written from
+    their words alone, and those typed by hand. Anyone else's words, or no record of
+    whose, and it stays. `who` goes sealed (`who_sealed`), ciphertext only this instance
+    opens, so a re-import can still be erased."""
+    mine = [str(user_id)]
+    token = fernet.encrypt(mine[0].encode()).decode()
+    kept = []
+    for e in entries:
+        who = e.get("who")
+        if who == mine or (not who and e.get("src") == "manual"):
+            entry = exported_ltm([e])[0]
+            if who:
+                entry["who_sealed"] = token
+            kept.append(entry)
+    return kept, len(entries) - len(kept)
+
+
+def _unsealed_who(token: Any, fernet) -> List[str]:
+    """`who_sealed` read back: [] where absent, forged, or sealed by another instance."""
+    if not isinstance(token, str):
+        return []
+    try:
+        return [w for w in fernet.decrypt(token.encode()).decode().split(",") if w.isdigit()]
+    except InvalidToken:
+        return []
 
 
 #: The keys an imported memory may carry; anything else in the file is dropped.
@@ -360,12 +393,14 @@ _LTM_KEYS = ("id", "created_ts", "modified_ts", "ts", "sum", "s_emb_b64", "emb_m
              "context_id", "usr", "src")
 
 
-def write_imported_ltm(p_dir: str, entries: Any, fernet) -> None:
+def write_imported_ltm(p_dir: str, entries: Any, fernet) -> Dict[str, List[str]]:
     """An imported profile's memories, filed one server a file. Blocking.
 
     A file someone else wrote: text is cleaned at the editor's cap, unknown keys go, a
     server id must be digits (it names a file), each server keeps its newest LIMIT_LTM,
     and only the LTM_IMPORT_MAX_SERVERS servers with the newest memories are kept.
+
+    Returns {file written: whose words it holds}, for `index_files`.
     """
     by_guild: Dict[str, List[Dict[str, Any]]] = {}
     for e in entries if isinstance(entries, list) else ():
@@ -375,17 +410,24 @@ def write_imported_ltm(p_dir: str, entries: Any, fernet) -> None:
         text = clean_imported_text(e.get("sum"), 2000)
         if not gid.isdigit() or not text.strip():
             continue
+        who = _unsealed_who(e.get("who_sealed"), fernet)
         # An id is how one is held, edited or deleted, so a memory without one is given one.
         by_guild.setdefault(gid, []).append({"id": os.urandom(8).hex(), **{k: e[k] for k in _LTM_KEYS if k in e},
-                                             "sum": text})
+                                             "sum": text, **({"who": who} if who else {})})
 
     def newest(group):
         return max(e.get("created_ts") or e.get("ts") or "" for e in group)
     kept = sorted(by_guild.items(), key=lambda item: newest(item[1]), reverse=True)
+    files: Dict[str, List[str]] = {}
     for gid, group in kept[:LTM_IMPORT_MAX_SERVERS]:
         group.sort(key=lambda e: e.get("created_ts") or e.get("ts") or "")
-        IOManager.write_json_gzip(group[-defaultConfig.LIMIT_LTM:],
-                                  os.path.join(p_dir, "ltm", f"{gid}.json.gz"), fernet)
+        group = group[-defaultConfig.LIMIT_LTM:]
+        path = os.path.join(p_dir, "ltm", f"{gid}.json.gz")
+        IOManager.write_json_gzip(group, path, fernet)
+        who = sorted({w for e in group for w in e.get("who", ())})
+        if who:
+            files[path] = who
+    return files
 
 
 def _recent_recalls(log: list, speaker_pid: str) -> Tuple[List[str], Dict[str, Tuple[int, float]]]:
@@ -557,36 +599,54 @@ class MemoryManager:
     # --- Whose words: data/ltm_people.json.gz --------------------------------------
     # Discord ID -> the memory files (relative to USERS_DIR) holding a memory written from
     # their words, so `forget_person` reads those files and not every one on disk. Sealed:
-    # it says who each character remembers. Only ever added to, bar an erase taking its
-    # own key and an account deletion its own folder: a stale path costs one read. No
-    # path copies an `ltm` folder (a profile copy starts with none), so no file has a twin
-    # the index could miss.
+    # it says who each character remembers. Added to by a capture and by an import, the two
+    # writers of `who`; a profile copy starts with no `ltm` folder. Cut only by an erase
+    # taking its own key and an account deletion its own folder: a stale path costs one read.
+    #
+    # Beside it, data/ltm_erased.json.gz: keyed ID -> when that person last erased, so what
+    # they said before then, still in a session log, is never written into a new memory.
 
     def _people_file(self) -> str:
         return os.path.join(os.path.dirname(self.cog.USERS_DIR), "ltm_people.json.gz")
 
-    def _edit_people(self, edit: Callable[[Dict[str, List[str]]], bool]) -> None:
-        """Read the index, `edit` it in place, and write it back only if `edit` says it
-        changed. Blocking. Its own lock: an account deletion writes it outside the shard lock."""
-        path, fernet = self._people_file(), self.cog.storage_manager.fernet
+    def _erased_file(self) -> str:
+        return os.path.join(os.path.dirname(self.cog.USERS_DIR), "ltm_erased.json.gz")
+
+    def _read_record(self, path: str) -> Dict[str, Any]:
+        """That file, {} where there is none. Raises where it is there and
+        would not open: an edit saved over an empty stand-in would be the whole file."""
+        data = IOManager.read_json_gzip(path, self.cog.storage_manager.fernet)
+        if data is None and os.path.exists(path):
+            raise OSError("A memory record could not be read. Try again later.")
+        return data if isinstance(data, dict) else {}
+
+    def _edit_record(self, path: str, edit: Callable[[Dict[str, Any]], bool]) -> None:
+        """Read it, `edit` it in place, and write it back only if `edit` says it changed.
+        Blocking. Its own lock: an account deletion writes outside the shard lock."""
         with _PEOPLE_LOCK:
-            index = IOManager.read_json_gzip(path, fernet)
-            index = index if isinstance(index, dict) else {}
-            if edit(index):
-                IOManager.write_json_gzip(index, path, fernet)
+            record = self._read_record(path)
+            if edit(record):
+                IOManager.write_json_gzip(record, path, self.cog.storage_manager.fernet)
 
-    def _index_people(self, who: Sequence[str], path: Optional[str]) -> None:
-        """Points each of `who` at the memory file `path`. Blocking."""
-        if not path:
-            return
-        rel = os.path.relpath(path, self.cog.USERS_DIR)
+    def erasures(self) -> Dict[str, str]:
+        """`_get_user_hash` -> when that person last erased their memories. Blocking."""
+        return self._read_record(self._erased_file())
 
+    def index_files(self, files: Dict[str, Sequence[str]]) -> None:
+        """Points each file's people at it, in one write. Blocking."""
         def add(index) -> bool:
-            new = [uid for uid in who if rel not in index.get(uid, ())]
-            for uid in new:
-                index.setdefault(uid, []).append(rel)
-            return bool(new)
-        self._edit_people(add)
+            changed = False
+            for path, who in files.items():
+                if not path:   # no server or no profile: nothing was written
+                    continue
+                rel = os.path.relpath(path, self.cog.USERS_DIR)
+                for uid in who:
+                    if rel not in index.get(uid, ()):
+                        index.setdefault(uid, []).append(rel)
+                        changed = True
+            return changed
+        if files:
+            self._edit_record(self._people_file(), add)
 
     def drop_owner_from_people(self, owner_id: int) -> None:
         """Forgets every memory file under `owner_id`'s folder, which is being deleted:
@@ -604,11 +664,15 @@ class MemoryManager:
                     else:
                         del index[uid]
             return changed
-        self._edit_people(drop)
+        try:
+            self._edit_record(self._people_file(), drop)
+        except OSError as e:   # the rest of the deletion still has to happen
+            print(f"LTM index: {owner_id}'s files left in it ({e})")
 
-    async def forget_person(self, user_id: int) -> Tuple[int, int]:
+    async def forget_person(self, user_id: int) -> Tuple[int, int, int]:
         """Erases every memory written from `user_id`'s words, on every profile holding one,
-        copies included: (memories erased, profiles they were on).
+        copies included: (memories erased, profiles they were on, files that would not
+        open). Those stay in the index, so pressing again reaches them.
 
         By batch, not by memory: every memory one capture wrote carries everyone in its
         excerpt, so one about someone else in the same conversation goes too. A memory
@@ -617,14 +681,25 @@ class MemoryManager:
         uid = str(user_id)
         fernet = self.cog.storage_manager.fernet
 
-        def _forget() -> Tuple[int, int]:
-            index = IOManager.read_json_gzip(self._people_file(), fernet)
-            gone, profiles = 0, set()
-            for rel in (index.get(uid) or []) if isinstance(index, dict) else []:
+        def _forget() -> Tuple[int, int, int]:
+            def record(erased) -> bool:
+                erased[_get_user_hash(uid)] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                return True
+            try:
+                # First: a capture must see it even if the erasing below fails part way.
+                self._edit_record(self._erased_file(), record)
+                index = self._read_record(self._people_file())
+            except OSError:
+                return 0, 0, 1
+            gone, profiles, unread = 0, set(), []
+            for rel in index.get(uid) or []:
                 path = os.path.join(self.cog.USERS_DIR, rel)
                 entries = IOManager.read_json_gzip(path, fernet)
                 if not isinstance(entries, list):
-                    continue   # gone, or quarantined: never a reason to delete
+                    # Gone or quarantined is never a reason to delete; still there is unread.
+                    if os.path.exists(path):
+                        unread.append(rel)
+                    continue
                 kept = [e for e in entries if not (isinstance(e, dict) and uid in (e.get("who") or ()))]
                 if len(kept) == len(entries):
                     continue
@@ -637,9 +712,15 @@ class MemoryManager:
                         pass
                 gone += len(entries) - len(kept)
                 profiles.add(os.path.dirname(os.path.dirname(rel)))
+
+            def settle(index) -> bool:
+                if unread:
+                    index[uid] = unread
+                    return True
+                return index.pop(uid, None) is not None
             # Shards first, index second: a crash leaves the pointers, and pressing again finishes.
-            self._edit_people(lambda index: index.pop(uid, None) is not None)
-            return gone, len(profiles)
+            self._edit_record(self._people_file(), settle)
+            return gone, len(profiles), len(unread)
 
         async with _SHARD_WRITE_LOCK:
             return await asyncio.to_thread(_forget)
@@ -677,7 +758,7 @@ class MemoryManager:
                         duplicate_similarity: Optional[float] = None,
                         source: Optional[str] = None,
                         session_owner_id: Optional[int] = None,
-                        who: Sequence[str] = ()) -> int:
+                        who: Sequence[str] = (), read_at: str = "") -> int:
         """Appends (summary, embedding_b64) memories to one server's file, in one read and
         one write. Returns how many were stored.
 
@@ -695,7 +776,8 @@ class MemoryManager:
 
         `source` is how it came to be -- "auto", "memorise" or "manual" -- for the memory
         screen. `user_dn` is who that was. `who` is whose words they were written from
-        (`_ltm_entry`), indexed after the write so `forget_person` can find them.
+        (`_ltm_entry`), indexed after the write so `forget_person` can find them. `read_at`
+        is when those words were read: anyone in `who` erasing since, nothing is stored.
         """
         if not guild_id or not memories:
             return 0
@@ -703,6 +785,10 @@ class MemoryManager:
         user_id = str(user_id)
         model = self._embedding_models()[0]
         async with _SHARD_WRITE_LOCK:
+            if who and read_at:
+                erased = await asyncio.to_thread(self.erasures)
+                if any(erased.get(_get_user_hash(w), "") >= read_at for w in who):
+                    return 0
             entries = await asyncio.to_thread(self._load_ltm_shard, user_id, name, guild_id)
 
             if duplicate_similarity is not None:
@@ -740,7 +826,7 @@ class MemoryManager:
                         for summary, b64 in memories]
             await asyncio.to_thread(self._save_ltm_shard, user_id, name, guild_id, entries)
             if who:   # shard first, index second: a crash orphans a pointer, never a memory
-                await asyncio.to_thread(self._index_people, who, self._ltm_path(user_id, name, guild_id))
+                await asyncio.to_thread(self.index_files, {self._ltm_path(user_id, name, guild_id): who})
             return len(memories)
 
     async def update_ltm(self, profile_owner_id: int, profile_name: str, guild_id, ltm_id: str,

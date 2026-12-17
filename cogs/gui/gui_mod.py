@@ -30,6 +30,7 @@ from .gui_profiles import (ModelPickerMixin, OpenRouterHostView, ProfileManageVi
                            SingleProfileThinkingView, ThinkingPickerMixin)
 from .base_components import text_embed
 from ..managers.session_state import Session
+from ..services.generation.speak import TRAILING_CREDIT
 from ..services.help_service import HELP_DEFAULTS, HELP_LIMITS, HELP_SETTINGS_KEY, help_settings
 
 class ModBaseView(TabbedView):
@@ -631,7 +632,7 @@ class ModBlacklistView(ModBaseView):
             if is_users:
                 embed.description = (
                     f"Blocked users: **{total}**{kept}\n\n"
-                    "A blocked user is never told. They keep `/data`, `/terms`, `/privacy`, and a "
+                    "A blocked user is never told. They keep `/data`, `/terms`, `/billing`, `/privacy`, and a "
                     "`/settings` page showing that they are restricted and the dates — "
                     "not the reason, and not who set it.\n\n"
                     f"**{BLACKLIST_SCOPE_LABELS[BLACKLIST_SCOPE_GENERATION]}** is enforced "
@@ -1557,6 +1558,10 @@ async def trace_signature(cog, message: discord.Message, *, posted_by_us: bool =
         note = ("\n⚠️ Discord could not confirm that account just now, so this is unverified: "
                 "a signature made with another key reads as an answer about 2% of the time. Try again.")
     what = await asyncio.to_thread(cog.profile_manager.describe_signature, user_id, pid)
+    # Whose words these are, if not the runner's: the line ends the message, past the quote.
+    credit = TRAILING_CREDIT.search(signatures.unsign(texts[-1]).removesuffix("\n\u200b"))
+    if credit:
+        note = f"\n**Credit on the message:** {credit[1]}{note}"
     return f"**Ran by:** <@{user_id}> ({user_id})\n**Profile:** `{pid}` -- {what}{note}"
 
 

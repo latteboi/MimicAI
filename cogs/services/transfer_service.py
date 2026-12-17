@@ -9,18 +9,23 @@ import zlib
 import zstandard as zstd
 import datetime
 import asyncio
+import tempfile
+import uuid
+import zipfile
 import discord
 from typing import Dict, List, Set, Any, Optional, Tuple
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from .api.google_rest import delete_designed_voice
 from ..utils.constants import (
     USERS_DIR, defaultConfig, CONTENT_RATING_UNRATED, CONTENT_RATING_GENERAL, CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED, PERSONA_TEXT_INPUT_MAX_LENGTH,
-    LIBRARY_INTRO_MAX_CHARS)
+    LIBRARY_INTRO_MAX_CHARS, EXAMPLE_SAID_MAX_CHARS, EXAMPLE_REPLY_MAX_CHARS, GOOGLE_VOICE_PREFIX)
 from ..utils.helpers import suppress_link_previews, clean_imported_text
 from ..utils import fixed_examples, lorebook
 from ..managers.storage_manager import IOManager, _get_compressor, _get_decompressor
-from ..managers.memory_manager import exported_ltm, read_ltm_dir, write_imported_ltm
+from ..managers.memory_manager import (
+    exported_ltm, portable_ltm, read_ltm_dir, write_imported_ltm, _SHARD_WRITE_LOCK)
 from ..gui.base_components import text_embed
 from .api.stripe import StripeError
 try:
@@ -39,6 +44,10 @@ _GZIP_MAGIC = b"\x1f\x8b"
 #: A borrow's pointer at its source. Written only by a borrow being made, so an import --
 #: always a personal profile -- that carries one is carrying a claim on someone else's
 #: profile, which the borrow index would read. The retired keys are stripped with them.
+#: What a memory or training example is searched by: numbers nobody reads, and most of the
+#: privacy export's size.
+_VECTOR_KEYS = ("s_emb_b64", "s_emb", "u_emb_b64", "u_emb")
+
 _BORROW_POINTER_KEYS = ("original_owner_id", "original_pid", "original_profile_id",
                         "original_profile_name", "pointer")
 
@@ -77,6 +86,25 @@ def _clean_imported_config_text(config: Dict[str, Any]) -> None:
             config.pop(key)
         else:
             config[key] = text
+
+
+def _clean_imported_training(training: Any) -> List[Dict[str, Any]]:
+    """A .mimic profile's training examples as the training editor would take them: both
+    halves cleaned at its caps, one missing either dropped, and no key of the file's own."""
+    out = []
+    for item in training if isinstance(training, list) else ():
+        if not isinstance(item, dict):
+            continue
+        said = clean_imported_text(item.get("u_in"), EXAMPLE_SAID_MAX_CHARS).strip()
+        reply = clean_imported_text(item.get("b_out"), EXAMPLE_REPLY_MAX_CHARS).strip()
+        if not said or not reply:
+            continue
+        entry = {k: item[k] for k in ("created_ts", "modified_ts", "u_emb_b64", "emb_model")
+                 if isinstance(item.get(k), str)}
+        held_id = item.get("id")
+        entry["id"] = held_id if isinstance(held_id, str) and 0 < len(held_id) <= 16 else str(uuid.uuid4())[:8]
+        out.append({**entry, "u_in": said, "b_out": reply})
+    return out
 
 
 def _passphrase_fernet(passphrase: str, salt: bytes) -> Fernet:
@@ -126,7 +154,7 @@ class TransferService:
         # Names resolve here, on the loop, against the cog's index; the shard reads, the
         # seal and the passphrase's key derivation all run off it.
         pids = {name: self.cog.profile_manager._get_pid_from_name(user_id, name) for name in profile_names}
-        file_data = await asyncio.to_thread(self._build_export, user_id, pids, filters, passphrase)
+        file_data, left_out = await asyncio.to_thread(self._build_export, user_id, pids, filters, passphrase)
 
         # Discord's default upload: what every channel takes, a DM or an unboosted server.
         limit = discord.utils.DEFAULT_FILE_SIZE_LIMIT_BYTES
@@ -146,11 +174,16 @@ class TransferService:
         else:
             msg += " Your data is encrypted with this instance's master key, so only this instance can import it."
 
+        if left_out:
+            msg += (f"\n-# {left_out} {'memory was' if left_out == 1 else 'memories were'} left out. An export "
+                    "takes only memories written from your messages alone, and ones typed by hand.")
+
         await interaction.followup.send(embed=text_embed(msg), file=discord_file, ephemeral=True)
 
     def _build_export(self, user_id: int, pids: Dict[str, Optional[str]], filters: Set[str],
-                      passphrase: Optional[str]) -> bytes:
-        """The .mimic file for `pids` (name -> PID), as bytes. Blocking: run it in a thread."""
+                      passphrase: Optional[str]) -> Tuple[bytes, int]:
+        """The .mimic file for `pids` (name -> PID), and how many memories it left out
+        (`portable_ltm`). Blocking: run it in a thread."""
         user_dir = os.path.join(USERS_DIR, str(user_id), "profiles")
         decrypt = self.cog.storage_manager._decrypt_data
 
@@ -162,10 +195,11 @@ class TransferService:
             if isinstance(value, list):
                 return [unseal(v) for v in value]
             if isinstance(value, dict):
-                return {k: unseal(v) for k, v in value.items()}
+                # `who_sealed` is meant to stay shut (`exported_ltm`).
+                return {k: v if k == "who_sealed" else unseal(v) for k, v in value.items()}
             return value
 
-        profiles = {}
+        profiles, left_out = {}, 0
         for name, pid in pids.items():
             p_dir = os.path.join(user_dir, pid) if pid else None
             if not p_dir or not os.path.isdir(p_dir):
@@ -179,7 +213,8 @@ class TransferService:
             if "ltm" in filters:
                 # One list, every server, as a .mimic has always carried it: the per-server
                 # files are this instance's layout, and any version reads a list.
-                entry["ltm"] = read_ltm_dir(p_dir, self.cog.fernet)
+                entry["ltm"], left = portable_ltm(read_ltm_dir(p_dir, self.cog.fernet), user_id, self.cog.fernet)
+                left_out += left
             if "training" in filters:
                 entry["training"] = IOManager.read_json_gzip(
                     os.path.join(p_dir, "training.json.gz"), self.cog.fernet) or []
@@ -201,7 +236,7 @@ class TransferService:
         else:
             container["auth_mode"] = "master"
             container["payload"] = self.cog.fernet.encrypt(compressed).decode('utf-8')
-        return json.dumps(container, option=json.OPT_INDENT_2)
+        return json.dumps(container, option=json.OPT_INDENT_2), left_out
 
     def _open_export(self, file_bytes: bytes, passphrase: Optional[str]) -> Dict[str, Any]:
         """A .mimic file decrypted, inflated and parsed. Blocking: run it in a thread.
@@ -247,6 +282,7 @@ class TransferService:
                 _clean_imported_config_text(p_data["config"])
             if isinstance(p_data.get("prompts"), dict):
                 p_data["prompts"] = _clean_imported_prompts(p_data["prompts"])
+            p_data["training"] = _clean_imported_training(p_data.get("training"))
         return data
 
     async def _execute_import(self, interaction: discord.Interaction, file_bytes: bytes, passphrase: Optional[str] = None):
@@ -308,7 +344,10 @@ class TransferService:
                 personal[local_name] = new_pid
 
             try:
-                await asyncio.to_thread(self._write_imported_profiles, user_id, jobs)
+                # Under the lock: an erase running alongside would drop the index
+                # entries this adds.
+                async with _SHARD_WRITE_LOCK:
+                    await asyncio.to_thread(self._write_imported_profiles, user_id, jobs)
             except BaseException:
                 for _, profile, _, _ in jobs:
                     personal.pop(profile["name"], None)
@@ -343,16 +382,18 @@ class TransferService:
         All or nothing: a failure removes what this call wrote, which a rebuild would
         otherwise adopt as profiles nobody asked for.
         """
-        written = []
+        written, memory_files = [], {}
         try:
             for pid, profile, ltm, training in jobs:
                 p_dir = os.path.join(USERS_DIR, str(user_id), "profiles", pid)
                 written.append(p_dir)
                 self.cog.profile_manager._save_profile_by_pid(user_id, pid, profile)
                 if ltm:
-                    write_imported_ltm(p_dir, ltm, self.cog.fernet)
+                    memory_files.update(write_imported_ltm(p_dir, ltm, self.cog.fernet))
                 if training:
                     IOManager.write_json_gzip(training, os.path.join(p_dir, "training.json.gz"), self.cog.fernet)
+            if memory_files:   # shards first, index second
+                self.cog.memory_manager.index_files(memory_files)
         except BaseException:
             for p_dir in written:
                 shutil.rmtree(p_dir, ignore_errors=True)
@@ -365,12 +406,10 @@ class TransferService:
         if not os.path.exists(user_dir):
             await interaction.followup.send(embed=text_embed("No data found for your account."), ephemeral=True)
             return
-            
-        import tempfile
 
         def decrypt_payload(data):
             if isinstance(data, dict):
-                return {k: decrypt_payload(v) for k, v in data.items()}
+                return {k: decrypt_payload(v) for k, v in data.items() if k not in _VECTOR_KEYS}
             elif isinstance(data, list):
                 return[decrypt_payload(i) for i in data]
             elif isinstance(data, str):
@@ -380,62 +419,130 @@ class TransferService:
             else:
                 return data
 
-        def make_zip():
-            temp_d = tempfile.mkdtemp()
-            export_base = os.path.join(temp_d, f"mimicai_data_{user_id_str}")
-            os.makedirs(export_base)
-            
-            for root, dirs, files in os.walk(user_dir):
-                rel_path = os.path.relpath(root, user_dir)
-                target_dir = os.path.join(export_base, rel_path) if rel_path != '.' else export_base
-                os.makedirs(target_dir, exist_ok=True)
-                
+        def make_zips(temp_d) -> List[str]:
+            """Zips of everything, each within one upload and each opening on its own."""
+            limit = discord.utils.DEFAULT_FILE_SIZE_LIMIT_BYTES
+            paths, archive, used = [], None, 0
+
+            def add(name: str, payload: bytes):
+                nonlocal archive, used
+                # Its size compressed, and its two headers.
+                cost = len(zlib.compress(payload)) + 2 * len(name.encode()) + 128
+                # shortcut: a single file over the limit fails to send; none comes near it
+                if archive is None or used + cost > limit:
+                    if archive:
+                        archive.close()
+                    paths.append(os.path.join(temp_d, f"{len(paths) + 1}.zip"))
+                    archive, used = zipfile.ZipFile(paths[-1], "w", zipfile.ZIP_DEFLATED), 0
+                archive.writestr(name, payload)
+                used += cost
+
+            for root, _dirs, files in os.walk(user_dir):
                 for file in files:
                     src_file = os.path.join(root, file)
-                    
+                    name = os.path.relpath(src_file, user_dir)
+
                     if file.endswith('.json.gz'):
                         is_encrypted = file != 'child_bot.json.gz'
                         data = self.cog.storage_manager._load_json_gzip(src_file, encrypted=is_encrypted)
-                        
                         if data is not None:
                             decrypted_data = decrypt_payload(data)
                             if os.path.basename(root) == "ltm":
                                 decrypted_data = exported_ltm(decrypted_data)
-                            target_file = os.path.join(target_dir, file[:-3]) 
-                            with open(target_file, 'wb') as f:
-                                f.write(json.dumps(decrypted_data, option=json.OPT_INDENT_2))
-                    
+                            add(name[:-3], json.dumps(decrypted_data, option=json.OPT_INDENT_2))
+
                     elif file.endswith('.json') or file.endswith('.txt'):
-                        target_file = os.path.join(target_dir, file)
-                        shutil.copy2(src_file, target_file)
+                        with open(src_file, 'rb') as f:
+                            payload = f.read()
+                        # The index keeps its catalogue sealed inside plaintext JSON.
+                        if file == 'index.json':
+                            index = IOManager.read_json(src_file)
+                            if isinstance(index, dict) and "catalogue" in index:
+                                index["catalogue"] = self.cog.profile_manager._open_catalogue(index["catalogue"])
+                                payload = json.dumps(index, option=json.OPT_INDENT_2)
+                        add(name, payload)
 
                     elif file.endswith('.bin'):
                         # Voice recordings and spoken consent, sealed audio. Exported as the
                         # plain file under its own name; the record beside it gives the type.
                         audio = IOManager.read_blob(src_file, self.cog.fernet)
                         if audio is not None:
-                            with open(os.path.join(target_dir, file), 'wb') as f:
-                                f.write(audio)
-            
+                            add(name, audio)
+
             # Kept outside their folder, so added here: never the key or its hash.
             subscription = self.cog.subscriptions.export_row(user_id)
             if subscription:
-                with open(os.path.join(export_base, "subscription.json"), 'wb') as f:
-                    f.write(json.dumps(subscription, option=json.OPT_INDENT_2))
+                add("subscription.json", json.dumps(subscription, option=json.OPT_INDENT_2))
 
-            zip_base = os.path.join(temp_d, f"mimicai_data_{user_id_str}")
-            shutil.make_archive(zip_base, 'zip', export_base)
-            return temp_d, f"{zip_base}.zip"
-            
-        temp_dir, zip_path = await asyncio.to_thread(make_zip)
-        
+            if archive:
+                archive.close()
+            return paths
+
+        # Everything in it is decrypted, so it goes however this ends.
+        with tempfile.TemporaryDirectory() as temp_d:
+            try:
+                paths = await asyncio.to_thread(make_zips, temp_d)
+            except Exception as e:
+                print(f"Privacy export for {user_id} failed: {e!r}")
+                await interaction.followup.send(embed=text_embed(
+                    "❌ Your data couldn't be exported. Try again later."), ephemeral=True)
+                return
+            if not paths:
+                await interaction.followup.send(embed=text_embed("No data found for your account."), ephemeral=True)
+                return
+            try:
+                total = len(paths)
+                for number, path in enumerate(paths, start=1):
+                    part = "" if total == 1 else f"_{number}of{total}"
+                    if number == 1:
+                        text = ("Here is your complete data export. This archive contains your profiles, API keys and memory data in unencrypted, uncompressed JSON format, and your voice recordings as plain audio (`.bin`). The numbers memories and training examples are searched by are left out. Keep it safe: your API keys are in it unencrypted.")
+                        if total > 1:
+                            text += f"\n-# It is split into {total} zips, each of which opens on its own."
+                    else:
+                        text = f"Part {number} of {total}."
+                    file = discord.File(path, filename=f"privacy_export_{user_id_str}{part}.zip")
+                    await interaction.followup.send(embed=text_embed(text), file=file, ephemeral=True)
+            except Exception as e:
+                await interaction.followup.send(embed=text_embed(f"Failed to send export file: {suppress_link_previews(str(e))}"), ephemeral=True)
+
+    async def _delete_designed_voices(self, user_id: int) -> bool:
+        """Deletes the designed voices set on this account's own profiles from Google, with
+        their own keys, while both still exist. False when one may be left there.
+
+        shortcut: only the voice a profile holds now, and only under the name it was designed
+        as, so a redesigned or renamed one stays; record ids at design time if that matters.
+        """
+        def _gather():
+            index = self.cog.profile_manager._get_user_index(user_id)
+            voices = {}
+            for category in ("personal", "system"):
+                for name in index.get(category) or {}:
+                    config = self.cog.profile_manager._get_profile_config(user_id, name, False) or {}
+                    voice = str(config.get("speech_voice") or "").removeprefix(GOOGLE_VOICE_PREFIX)
+                    if voice.startswith("voice_"):   # a designed one (`voice_id_of`)
+                        voices.setdefault(voice, name[:100])
+            data = self.cog.storage_manager._get_user_keys_data(user_id)
+            keys = [self.cog.storage_manager._key_in_slot(user_id, slot_id, data)
+                    for slot_id, slot in (data.get("slots") or {}).items() if slot.get("provider") == "gemini"]
+            return voices, [k for k in keys if k]
+
         try:
-            file = discord.File(zip_path, filename=f"privacy_export_{user_id_str}.zip")
-            await interaction.followup.send(embed=text_embed("Here is your complete data export. This archive contains your profiles, API keys and memory data in unencrypted, uncompressed JSON format, and your voice recordings as plain audio (`.bin`). Keep it safe: your API keys are in it unencrypted."), file=file, ephemeral=True)
+            voices, keys = await asyncio.to_thread(_gather)
         except Exception as e:
-            await interaction.followup.send(embed=text_embed(f"Failed to send export file: {suppress_link_previews(str(e))}"), ephemeral=True)
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
+            print(f"Account deletion for {user_id}: designed voices not read ({e!r})")
+            return False
+        gone = True
+        for voice_id, name in voices.items():
+            outcome = "absent"
+            for key in keys:
+                try:
+                    outcome = await asyncio.wait_for(delete_designed_voice(key, voice_id, name), 20)
+                except Exception as e:
+                    print(f"Account deletion for {user_id}: a designed voice not deleted ({e!r})")
+                if outcome != "absent":
+                    break
+            gone = gone and outcome != "absent"
+        return gone
 
     async def _execute_account_deletion(self, user_id: int, interaction: discord.Interaction):
         user_id_str = str(user_id)
@@ -458,18 +565,34 @@ class TransferService:
             bot = self.cog.child_bots.pop(bot_id, None) or {}
             self.cog.child_bots_by_owner_profile.pop((user_id, bot.get("profile_name")), None)
 
+        # Screens opened before now are refused from here on (`BlockedGuard`): one press on an
+        # old /settings screen wrote the account's folder back.
+        self.cog.deleted_accounts[user_id] = discord.utils.utcnow()
+
+        # Before the profiles naming them and the keys that reach them go.
+        voices_gone = await self._delete_designed_voices(user_id)
+
         guild_ids = [g.id for g in self.cog.bot.guilds]
+        failed: List[str] = []
 
-        def _scrub():  # Steps 2-4b: every one writes a file, the rmtree a whole tree.
-            # 2. Scrub from Public Hub
-            pids_to_unpublish = [d["id"] for d in self.cog.library._iter_public_entries(user_id, include_orphaned=True)]
-            for pid in pids_to_unpublish:
-                self.cog.public_profiles.pop(pid, None)
-            if pids_to_unpublish:
-                self.cog.library._save_public_index()
+        def _scrub():  # Every step writes a file, one of them a whole tree.
+            def step(what: str, work):
+                # One failing must not cost the rest: the billing is already cancelled.
+                try:
+                    work()
+                except Exception as e:
+                    print(f"Account deletion for {user_id}: {what} not removed ({e!r})")
+                    if what not in failed:
+                        failed.append(what)
 
-            # 3. Scrub from Server Pointers
-            for gid in guild_ids:
+            def unpublish():
+                pids = [d["id"] for d in self.cog.library._iter_public_entries(user_id, include_orphaned=True)]
+                for pid in pids:
+                    self.cog.public_profiles.pop(pid, None)
+                if pids:
+                    self.cog.library._save_public_index()
+
+            def unassign_keys(gid: int):
                 idx = self.cog.server_manager._get_server_index(str(gid))
                 changed = False
                 for prov in list(idx.get("assigned_keys", {}).keys()):
@@ -477,33 +600,50 @@ class TransferService:
                         del idx["assigned_keys"][prov]
                         self.cog.server_key_pointers.pop((gid, prov), None)
                         changed = True
+                # And the old record of which profile they had active in each channel.
+                if (idx.get("user_active_profiles") or {}).pop(user_id_str, None) is not None:
+                    changed = True
                 if changed:
                     self.cog.server_manager._save_server_index(str(gid), idx)
 
-            # 3b. End everyone's borrows of their profiles, each named to its borrower,
-            # while the borrow index still knows who holds them: 4b forgets it, and then
-            # only the daily sweep could find them.
-            index = self.cog.profile_manager._get_user_index(user_id)
-            ended = [e for category in ("personal", "system")
-                     for pid in (index.get(category) or {}).values()
-                     for e in self.cog.sharing._end_borrows(user_id, pid, "deleted")]
+            # Each borrow named to its borrower, while the borrow index still knows who
+            # holds them: forget it first and only the daily sweep could find them.
+            ended: list = []
 
-            # 4. Delete Core User Directory
-            user_dir = os.path.join(self.cog.USERS_DIR, user_id_str)
-            if os.path.exists(user_dir):
-                shutil.rmtree(user_dir, ignore_errors=True)
+            def end_borrows():
+                index = self.cog.profile_manager._get_user_index(user_id)
+                for category in ("personal", "system"):
+                    for pid in (index.get(category) or {}).values():
+                        ended.extend(self.cog.sharing._end_borrows(user_id, pid, "deleted"))
 
-            # 4b. Forget them in the borrow index, as borrower and as source. The rmtree
-            # above never writes their index.json, so the reconcile in _save_user_index
-            # cannot fire and both directions would otherwise survive the deletion.
-            self.cog.borrows._borrow_index_drop_user(user_id)
-            # 4c. And in the ticket index: their ticket files went with the tree.
-            self.cog.tickets.drop_user(user_id)
-            # 4d. And the subscription record, which lives outside the tree. Its key, which
-            # nothing names any more, is deleted by the next reconcile's sweep.
-            self.cog.subscriptions.drop_user(user_id)
-            # 4e. And their memory files, which the who-said-what index points at.
-            self.cog.memory_manager.drop_owner_from_people(user_id)
+            def delete_folder():
+                user_dir = os.path.join(self.cog.USERS_DIR, user_id_str)
+                if os.path.exists(user_dir):
+                    shutil.rmtree(user_dir, ignore_errors=True)
+                    if os.path.exists(user_dir):
+                        raise OSError("files left behind")
+
+            def withdraw_shares():   # offers of theirs waiting in other people's folders
+                for recipient in list(self.cog.profile_shares):
+                    self.cog.sharing._drop_pending_shares(
+                        int(recipient), lambda s: s.get("sharer_id") == user_id)
+
+            step("your Public Library listings", unpublish)
+            for gid in guild_ids:
+                step("your server records", lambda: unassign_keys(gid))
+            step("borrows of your profiles", end_borrows)
+            step("some of your files", delete_folder)
+            # The rmtree never writes their index.json, so the reconcile in
+            # _save_user_index cannot fire: both directions would survive.
+            step("your borrow records", lambda: self.cog.borrows._borrow_index_drop_user(user_id))
+            # Their ticket files went with the tree.
+            step("your ticket records", lambda: self.cog.tickets.drop_user(user_id))
+            # Outside the tree. Its key, which nothing names any more, goes on the next sweep.
+            step("your subscription record", lambda: self.cog.subscriptions.drop_user(user_id))
+            # Their memory files, which the who-said-what index points at.
+            step("your memory records", lambda: self.cog.memory_manager.drop_owner_from_people(user_id))
+            step("your review list entries", lambda: self.cog.content_rating.drop_owner_refusals(user_id))
+            step("profiles you offered to others", withdraw_shares)
             return ended
         ended = await asyncio.to_thread(_scrub)
 
@@ -528,9 +668,20 @@ class TransferService:
 
         # 7. Their seats and their borrowers' seats, now: their index is gone from memory
         # above, so every one of their profiles reads as missing.
-        await self.cog.session_manager.drop_missing_seats({user_id} | {borrower for borrower, _ in ended})
+        try:
+            await self.cog.session_manager.drop_missing_seats({user_id} | {borrower for borrower, _ in ended})
+        except Exception as e:   # the next message in each channel drops them
+            print(f"Account deletion for {user_id}: seats not dropped ({e!r})")
 
-        await interaction.followup.send(embed=text_embed("Account Deleted. All your profiles, memories, and settings have been permanently erased from this instance."), ephemeral=True)
+        if failed:
+            text = (f"⚠️ Your account was only partly deleted. Not removed: {', '.join(failed)}. Press "
+                    "**Delete My Account** again, and tell the instance owner if this comes back.")
+        else:
+            text = "Account Deleted. All your profiles, memories, and settings have been permanently erased from this instance."
+        if not voices_gone:
+            text += (" A voice you designed may still be in your Google project: Google removes it after "
+                     "a year unused.")
+        await interaction.followup.send(embed=text_embed(text), ephemeral=True)
 
     def _generate_unique_local_name(self, user_id: int, original_name: str) -> str:
         """The source's own name, else the first free `name-2`, `name-3`..., cut to

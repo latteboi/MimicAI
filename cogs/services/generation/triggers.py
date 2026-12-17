@@ -544,6 +544,8 @@ def reply_record(unified_log: List[Dict[str, Any]], ref: Optional[Dict[str, Any]
         record["speaker"] = (ref["author_name"] if ref.get("author_is_bot")
                              else f"{ref['author_name']} [ID: {_get_user_hash(ref['author_id'])}]")
         record["at"] = ref["created_at"]
+        if not ref.get("author_is_bot"):
+            record["author_id"] = str(ref["author_id"])   # whose words, for a memory's `who`
         record["quote"] = reply_quote(ref.get("content") or "")
     return record, reply_media
 

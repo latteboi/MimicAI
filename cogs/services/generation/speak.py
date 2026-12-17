@@ -29,7 +29,7 @@ from ...managers.session_state import Session
 #: the mention a "mention" response mode puts first, and a /speak or edit credit line.
 _LEADING_MENTION = re.compile(r'<@!?\d+> ')
 _MENTION = re.compile(r'<@!?(\d+)>')
-_TRAILING_CREDIT = re.compile(r'\n\n\|\|-# (?:Authored|Directed|Edited) by <@\d+> \(\d+\)\.\|\|\Z')
+TRAILING_CREDIT = re.compile(r'\n\n\|\|-# ((?:Authored|Directed|Edited) by <@\d+> \(\d+\))\.\|\|\Z')
 
 
 def edit_attribution(editor_id: int) -> str:
@@ -465,7 +465,7 @@ class SpeakAsMixin:
             return None, "That reply is stored in an older format and cannot be edited."
         # Less the spacer a message carrying a file is sent with (`_send_channel_message_once`):
         # str.split() keeps a zero-width space as a word the stored reply never said.
-        posted = _TRAILING_CREDIT.sub("", unsign(message.content or "").removesuffix("\n​"))
+        posted = TRAILING_CREDIT.sub("", unsign(message.content or "").removesuffix("\n​"))
         mention = _LEADING_MENTION.match(posted)
         prefix = mention.group(0) if mention else ""
         posted = posted[len(prefix):].strip()

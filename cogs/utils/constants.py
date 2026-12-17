@@ -2548,7 +2548,7 @@ GUILD_BLOCK_LABELS = {
 #: standing. Everything else refuses without a word -- saying why tells them what an alt
 #: has to avoid. Matched against `qualified_name`, so a subcommand sharing a name is not
 #: let through.
-BLACKLIST_EXEMPT_COMMANDS = frozenset({"data", "privacy", "terms", "settings"})
+BLACKLIST_EXEMPT_COMMANDS = frozenset({"data", "privacy", "terms", "billing", "settings"})
 
 
 # --- Sessions: rounds, turns and delivery -------------------------------------

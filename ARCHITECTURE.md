@@ -252,6 +252,8 @@ public_profiles/                      the shared library index: each listing und
 borrows.json                          plaintext reverse index: source PID -> borrow PIDs
 ltm_people.json.gz                    sealed index: Discord ID -> memory files holding one
                                       written from their words (`forget_person`)
+ltm_erased.json.gz    sealed: keyed ID -> when that person last erased, so a capture leaves
+                      out what was said before then (`rememberable`)
 tickets.json                          plaintext ticket index: who, category, status, times,
                                       unread flags -- never the text (`TicketStore`)
 mod/                                  blacklist, global prompt and system model overrides, docs
@@ -625,7 +627,8 @@ model's `/models/{id}/endpoints` (hosts, price, whether it takes a voice sample)
 proof rules. The TTS category browses it, and the voice screen offers the chosen model's own
 voices. Each speech adapter swaps a voice its model lacks for one it has — the Gemini
 default, or an OpenRouter model's first — so a fallback on the other provider still speaks.
-An OpenRouter model is sent the reply alone, as MP3: the Director's Desk reaches Google only.
+An OpenRouter model is sent the reply alone (the Director's Desk reaches Google only) and is asked
+for PCM, wrapped as WAV from the rate and channels its Content-Type states, else MP3.
 Gemini 3.8 reads its text verbatim, so it gets the reply with its actions as vocal tags
 (`<sigh>`) and the Desk as one `speechMetadata.style` line; earlier models get the Desk itself.
 
@@ -725,7 +728,8 @@ not.
 **A memory lives in its server's file**, `ltm/<guild_id>.json.gz`, because it is only ever
 recalled there: a turn reads one server's memories and nothing else, and `LIMIT_LTM` applies
 to each server on its own, so a busy server never trims a quiet one. A `.mimic` still
-carries one list (`read_ltm_dir` / `write_imported_ltm`).
+carries one list (`read_ltm_dir` / `write_imported_ltm`), and only the exporter's own
+(`portable_ltm`), each `who` sealed with the instance key (`who_sealed`).
 
 **Retrieval reads the vector cache, not the file.** `_cached_vectors` holds, per file, the
 unit rows and the few fields a recall shows (`_Vectors`), built from one read and stored

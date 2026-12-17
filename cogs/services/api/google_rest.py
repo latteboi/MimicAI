@@ -1347,6 +1347,26 @@ async def _voices_call(api_key: str, method: str, url: str, *, params: Optional[
         raise Exception("Google API Error: a Voices API response that could not be read.")
 
 
+async def delete_designed_voice(api_key: str, voice_id: str, display_name: str) -> str:
+    """Deletes `voice_id` from this key's project, only if designed under `display_name`:
+    "deleted", "kept" (a voice made elsewhere and typed in), or "absent" (not this key's)."""
+    url = f"{_VOICES_URL}/{quote(voice_id, safe='')}"
+    try:
+        voice, blobs = await _voices_call(api_key, "GET", url)
+    except Exception as e:
+        if getattr(e, "status", None) in (400, 403, 404):
+            return "absent"
+        raise
+    for path in blobs:
+        _remove_quietly(path)
+    if voice.get("display_name") != display_name:
+        return "kept"
+    _, blobs = await _voices_call(api_key, "DELETE", url)
+    for path in blobs:
+        _remove_quietly(path)
+    return "deleted"
+
+
 def voice_id_of(voice: dict) -> str:
     """A Voices API voice's id: `achird` for one of the thirty, `ar-001-tutor-3` from the
     library, `voice_...` for a designed one (prod_tests/google_voices_live.py)."""

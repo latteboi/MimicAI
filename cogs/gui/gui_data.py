@@ -877,7 +877,7 @@ FORGET_ME_PROMPT = (
     "character that holds one, whoever owns it. A memory written from the same conversation goes too, "
     "even where it is about someone else.\n\n"
     "Session logs stay as they are. Deleting one of your messages in Discord while the bot is online "
-    "removes it from its log.\n\n"
+    "removes it from its log. What was said before now won't be written into new memories.\n\n"
     "Memories written before v0.8.4 don't record who was in the conversation, so this can't find them. "
     "To stop new memories being written from your messages, use **Ignore My Messages** as well.\n\n"
     "This can't be undone.")
@@ -965,10 +965,13 @@ class PrivacyDashboardView(PanelView):
     async def forget_me(self, interaction: discord.Interaction):
         async def confirm(i: discord.Interaction):
             await i.response.defer()
-            memories, profiles = await self.cog.memory_manager.forget_person(self.user_id)
+            memories, profiles, unread = await self.cog.memory_manager.forget_person(self.user_id)
             text = (f"Erased **{memories}** long-term {'memory' if memories == 1 else 'memories'} from "
                     f"**{profiles}** {'character' if profiles == 1 else 'characters'}." if memories else
                     "No character holds a long-term memory written from your messages.")
+            if unread:
+                text = ((f"{text}\n\n" if memories else "") + "Some memories couldn't be read, so not "
+                        "everything is erased. Press **Erase** again later.")
             await i.edit_original_response(view=closed_panel(text))
 
         await interaction.response.send_message(
@@ -1058,7 +1061,7 @@ class BulkExportView(BaseBulkProfileView):
         self._build_profile_select_ui(row=0)
         
         filter_options = [
-            discord.SelectOption(label="Long-Term Memories", value="ltm", description="Optional. Include compiled conversation memories.", default="ltm" in self.export_filters),
+            discord.SelectOption(label="Long-Term Memories", value="ltm", description="Optional. Memories from your messages alone, and typed ones.", default="ltm" in self.export_filters),
             discord.SelectOption(label="Training Examples", value="training", description="Optional. Include training input/output style examples.", default="training" in self.export_filters)
         ]
         

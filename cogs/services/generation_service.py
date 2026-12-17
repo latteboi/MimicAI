@@ -314,7 +314,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         if bot_id:
             await self.cog.manager_queue.put({
                 "action": "send_to_child", "bot_id": bot_id,
-                "payload": {"action": "send_message", "channel_id": channel.id, "content": text}})
+                "payload": {"action": "send_message", "channel_id": channel.id, "content": text,
+                            "signer": None}})
             return
         try:
             await channel.send(text, allowed_mentions=discord.AllowedMentions(

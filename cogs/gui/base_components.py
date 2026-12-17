@@ -372,6 +372,14 @@ class BlockedGuard:
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         cog = getattr(self, "cog", None)
+        # A screen of their own from before Delete My Account: pressing it would write the
+        # account back. Public messages stay usable, and so does /data, to delete again.
+        deleted = cog and not self.block_exempt and getattr(cog, "deleted_accounts", {}).get(interaction.user.id)
+        message = interaction.message if deleted else None
+        if message and message.flags.ephemeral and message.created_at < deleted:
+            await interaction.response.send_message(embed=text_embed(
+                "This screen is from before you deleted your account. Run the command again."), ephemeral=True)
+            return False
         if cog is None or interaction.user.id not in cog.generation_blocked:
             return True
         return self.block_exempt

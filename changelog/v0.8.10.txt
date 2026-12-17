@@ -1,25 +1,32 @@
-v0.8.10 Beta — 2026-12-15 (UTC)
-Unreadable Attachments can describe every file, links that blocked the bot open more often, and `/start` and the join greeting are shorter.
+v0.8.10 Beta — 2026-12-17 (UTC)
+Unreadable Attachments can describe every file, data export and deletion are stricter, setup is shorter and the Privacy Policy is revised.
 ## **Added**
-- **Always On for Unreadable Attachments.** A cheap model describes every image, audio and video file before the first request, and the character is sent the description instead of the file, even if its model could read it. It reads the file by what was said beside it, and replying to a picture describes it again for your question. It costs a call whenever a file is posted. If no describer can read a file, the character is sent the file. `/profile manage` → Tools → Unreadable Attachments.
+- **`/billing`.** The Subscription's terms (billing, cancelling and refunds) moved there from `/terms`.
+- **Always On for Unreadable Attachments.** A cheap model describes every image, audio and video file, and the character is sent the description instead, even if its model could read the file. Replying to a picture describes it again for your question. If no describer can read a file, the character is sent the file. It costs a call whenever a file is posted. `/profile manage` → Tools.
 - **Start setup and Help buttons** on the message MimicAI posts when it joins a server.
-- **A blocked link is tried again as a browser.** When a site answers a link with 403, 429 or 503, URL Context retries it once with Chrome's connection fingerprint. Sites that block on IP address or a CAPTCHA still refuse.
-- **More Image Output options on OpenRouter.** The 768, 1.5K, 2.5K and 3.5K resolutions can now be picked on the models that take them. Some models take a transparent or opaque background. FLUX 3 and MAI Image models offer Native search.
+- **A blocked link is tried again as a browser** when a site answers 403, 429 or 503. Sites that block by IP address or CAPTCHA still refuse.
+- **More Image Output options on OpenRouter:** more resolutions, backgrounds and Native search, on models that take them.
 ## **Changed**
+- **Privacy Policy revised, effective 17 December 2026,** shown in `/terms`. It covers exports, erasure, designed voices and server records.
+- **`/export` takes only your own memories:** typed ones and those from your messages alone.
+- **`/data` exports leave out search data** and arrive as several zips when large.
 - **Gemini image models on OpenRouter have a Thinking setting.** There was no way to turn their thinking down. Minimal is faster and cheaper. Nano Banana 3 loses the Background setting.
-- **Image Output has a Change button beside each setting,** on one profile and in bulk edits. The bulk screen lists every setting at once.
-- **Eight commands have new names.** `/session config` is now `/session`, `/session swap` is `/swap`, `/session view` is `/cast`, `/session audit` is `/audit`, `/trigger` is `/continue`, `/refresh` is `/forget`, `/suspend` is `/end` and `/profile global_chat` is `/chat`, whose `refresh` and `suspend` options are `clear` and `clear_all`. Permissions set for the old names under Server Settings → Integrations need setting again.
-- **`/session` shows one category at a time,** chosen from **What would you like to do?**, with a button beside each setting. Features is gone: Whispers, Image Generation, Text-to-Speech and Read Reactions are under **Scene**, the reaction controls under **Reaction Triggers**, and Cast Access under **Cast**. Compaction is now **Memory**. In Reactivity, picking characters opens their form.
-- **`/start` is four steps:** provider, key, profile and cast. Talking in the channel is no longer a step.
-- **Create Account is one tick** for the Terms, Privacy Policy and your age.
-- **`/start` is easier to read,** with headings and dividers. Done steps say how to change them.
-- **The first-session prompt carries on.** After you confirm that members were told, the cast editor, `/swap` or MimicGuide continues without being run again.
-- **Mentioning the bot outside a session** gets a shorter reply, at most once a minute per person (it was ten). A channel with a cast that isn't started says so.
-- **`/profile manage` shows one category at a time,** chosen from **What would you like to do?**, with every setting's value under it. The picture sits beside Home.
-- **Unreadable Attachments is Off, On or Always On.** On is what Simulated was: a description only when neither of the profile's models can read the file. It moved to Tools, and settings descriptions were reworded.
-- **A picture too large to post is sent as a JPEG** instead of failing.
+- **Image Output has a Change button beside each setting,** on one profile and in bulk.
+- **Eight commands have new names.** `/session config` → `/session`, `session swap` → `/swap`, `session view` → `/cast`, `session audit` → `/audit`, `/trigger` → `/continue`, `/refresh` → `/forget`, `/suspend` → `/end`, `/profile global_chat` → `/chat` (`clear`, `clear_all`). Set their Integrations permissions again.
+- **`/session` and `/profile manage` show one category at a time,** with a button or value per setting. Features moved to Scene, Reaction Triggers and Cast, and Compaction is now Memory.
+- **`/start` is four steps:** provider, key, profile and cast. It has headings and dividers, and done steps say how to change them.
+- **Create Account is one tick.**
+- **The first-session prompt carries on** after you confirm members were told.
+- **Mentioning the bot outside a session** gets a shorter reply, at most once a minute (it was ten). A channel with a cast that isn't started says so.
+- **Unreadable Attachments is Off, On or Always On.** On is what Simulated was: a description only when neither of the profile's models can read the file. It moved to Tools.
+- **A picture too large to post is sent as a JPEG.**
 ## **Fixed**
-- **FLUX 3 on OpenRouter was never told whether to search.** It searches unless told not to, so Search set to Off now says so.
-- **The bulk Image Output screen could not offer every aspect ratio.** The list now has pages.
-- **Gemini on OpenRouter ignored Media Input Resolution.** It is now sent. Ultra High goes as High.
+- **Delete My Account could stop partway without saying.** It now says what's left, deletes the designed voices it can reach, and clears review list entries and pending shares.
+- **Erase Long-Term Memories of Me missed imported copies,** and erased words could be written into new memories.
+- **A character wasn't told it had saved a memory.**
+- **Imported training examples** are now cut to the editor's limits.
+- **Trace Message now shows who edited a reply.**
+- **FLUX 3 on OpenRouter searched with Search Off.**
+- **The bulk Image Output screen could not offer every aspect ratio.**
+- **Gemini on OpenRouter ignored Media Input Resolution.**
 - **A follow-up whose ID came with its header was dropped.** A character that wrote the person as `ID: …` or with a closing bracket set a follow-up that never fired. The ID is now found inside what it wrote.

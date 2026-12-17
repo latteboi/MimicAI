@@ -618,6 +618,7 @@ class ProfileManager:
             ended = [e for pid in sources for e in self.cog.sharing._cascade_delete_borrowed_profiles(user_id, pid)]
             for pid in doomed:
                 shutil.rmtree(os.path.join(profiles_dir, pid), ignore_errors=True)
+                self.cog.content_rating._set_refused_entry(user_id, pid, None)
             self._save_user_index(user_id, index)
             return ended
         ended = await asyncio.to_thread(_remove)

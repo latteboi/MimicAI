@@ -918,7 +918,7 @@ class ContentRatingManager:
     # of profiles no model gave a verdict for (`flagged`). A confirmed or upheld refusal is
     # not on it: it settled itself. Answering "which?" from the shards would decrypt every
     # profile on the instance. Written where a verdict lands, is cleared, appealed, upheld
-    # or is not given. A profile deleted or reset since is not removed here:
+    # or is not given, and where a profile or account is deleted. One reset since stays:
     # `refused_profiles` drops whatever no longer reads either when asked.
 
     def _set_refused_entry(self, owner_id: int, pid: Optional[str], name: Optional[str]) -> None:
@@ -933,6 +933,15 @@ class ContentRatingManager:
             elif index.pop(key, None) is None:
                 return
             IOManager.write_json(index, REFUSED_INDEX_FILE)
+
+    def drop_owner_refusals(self, owner_id: int) -> None:
+        """Delists every profile of a deleted account: the list named it until next read."""
+        prefix = f"{int(owner_id)}:"
+        with _REFUSED_INDEX_LOCK:
+            index = IOManager.read_json(REFUSED_INDEX_FILE) or {}
+            kept = {key: entry for key, entry in index.items() if not key.startswith(prefix)}
+            if len(kept) != len(index):
+                IOManager.write_json(kept, REFUSED_INDEX_FILE)
 
     def refused_profiles(self) -> List[Tuple[int, str, int, Optional[str], Optional[str]]]:
         """(owner_id, current name, listed at, why flagged -- None when Refused, why a

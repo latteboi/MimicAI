@@ -382,6 +382,9 @@ class MimicCog(EventListeners, commands.Cog):
         # only writer of all four; do not mutate them.
         self.blacklist_records: Dict[str, Dict[str, Any]] = {"users": {}, "guilds": {}, "strikes": {}}
         self.global_blacklist: FrozenSet[int] = frozenset()      # scope: full
+        #: user id -> when Delete My Account ran, for `BlockedGuard`. In memory: a restart
+        #: ends the screens it guards against.
+        self.deleted_accounts: LRUCache = LRUCache(max_size=256)
         self.generation_blocked: FrozenSet[int] = frozenset()    # full + generation
         self.blocked_guilds_leave: FrozenSet[int] = frozenset()
         self.quarantined_guilds: FrozenSet[int] = frozenset()
@@ -2949,8 +2952,13 @@ class MimicCog(EventListeners, commands.Cog):
     @app_commands.command(name="terms", description="Read the MimicAI Terms of Service.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
     async def terms_slash(self, interaction: discord.Interaction):
-        await self.send_legal(interaction, ("Terms of Service", "Terms of Service (Subscription)"),
-                              "MimicAI Terms of Service")
+        await self.send_legal(interaction, ("Terms of Service",),
+                              "MimicAI Terms of Service (Section 11 is in /billing)")
+
+    @app_commands.command(name="billing", description="Read the MimicAI Subscription's terms: billing, cancelling and refunds.")
+    @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
+    async def billing_slash(self, interaction: discord.Interaction):
+        await self.send_legal(interaction, ("Terms of Service (Subscription)",), "MimicAI Subscription Terms")
 
     @app_commands.command(name="privacy", description="Read the MimicAI Privacy Policy.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
@@ -2973,7 +2981,7 @@ class MimicCog(EventListeners, commands.Cog):
             f"{title} · Effective {LEGAL_EFFECTIVE_DATE}",
             # Carrd scroll points above each document on the site.
             links=[("View on mimic-ai.org", "https://mimic-ai.org/#"
-                    + ("terms" if "Terms of Service" in documents else "privacy"))])
+                    + ("privacy" if tuple(documents) == ("Privacy Policy",) else "terms"))])
         view.block_exempt = True
         await interaction.followup.send(view=view.render(), ephemeral=True)
 

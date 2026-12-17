@@ -6,7 +6,8 @@ import discord
 
 from ...utils.constants import (LTM_DUPLICATE_SIMILARITY, LTM_EXCERPT_TURNS,
                                 LTM_FLAG_MIN_REPLIES, MIN_HISTORY_FOR_LTM_CREATION)
-from ...utils.helpers import ltm_flag_enabled, restamp_turn, turn_posted_at
+from ...utils.helpers import ltm_flag_enabled, restamp_turn, turn_posted_at, _get_user_hash
+from ...managers.ignored_users import IGNORED
 from ...managers.memory_manager import encode_embedding_b64
 from ...managers.session_history import get_latest_synopsis, reader_clock, reply_tags, turn_lookup, with_reply
 from .compaction import Progress, _no_progress
@@ -73,6 +74,49 @@ def memory_written_ago(log: List[Dict[str, Any]], pid: str) -> Optional[int]:
         if back >= LTM_FLAG_MIN_REPLIES:
             return None
     return None
+
+
+def _moment(stamp: Any) -> Optional[datetime.datetime]:
+    try:
+        return datetime.datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+
+
+def rememberable(turns: List[Dict[str, Any]], find, erased: Dict[str, str]) -> List[Dict[str, Any]]:
+    """`turns` as a new memory may read them.
+
+    Someone ignored (/data) leaves no words: their turns go, and quotes of them. Someone
+    who erased their memories takes the whole stretch up to that moment with them, as the
+    erase takes whole batches -- the replies in it repeat what they said.
+    """
+    def said_by(turn):
+        uid = str(turn.get("speaker_pid") or "")
+        return uid if turn.get("is_user") and uid.isdigit() else None
+
+    def erased_at(uid):
+        return _moment(erased.get(_get_user_hash(uid))) if uid else None
+
+    cut = None
+    for turn in turns:
+        at, moment = erased_at(said_by(turn)), turn_posted_at(turn)
+        if at and (not moment or moment <= at):
+            cut = max(cut or at, at)
+
+    kept = []
+    for turn in turns:
+        uid, moment = said_by(turn), turn_posted_at(turn)
+        if (uid and int(uid) in IGNORED) or (cut and (not moment or moment <= cut)):
+            continue
+        reply = turn.get("reply_to") or {}
+        quoted = find(reply.get("turn_id") or "")
+        uid = said_by(quoted) if quoted else reply.get("author_id")
+        moment = turn_posted_at(quoted) if quoted else _moment(reply.get("at"))
+        at = erased_at(uid)
+        if uid and (int(uid) in IGNORED or (at and (not moment or moment <= at))):
+            turn = {**turn, "reply_to": None}
+        kept.append(turn)
+    return kept
 
 
 class LtmCaptureMixin:
@@ -181,18 +225,26 @@ class LtmCaptureMixin:
         read_through = turn_posted_at(turns[-1]) or datetime.datetime.now(datetime.timezone.utc)
         read_through_id = turns[-1].get("turn_id")
         clock = reader_clock(session, p_settings.get("timezone"))
-        tags, find = reply_tags(turns), turn_lookup(log)
+        mm = self.cog.memory_manager
+        # After the bookmark is taken: what is left out here is never read again.
+        read_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        find = turn_lookup(log)
+        turns = rememberable(turns, find, await asyncio.to_thread(mm.erasures))
+        tags = reply_tags(turns)
         excerpt = [with_reply(restamp_turn(t.get("content") or "", turn_posted_at(t), clock), t, clock, tags, find)
                    for t in turns]
         # Whose words the summariser reads: everyone who spoke in the excerpt, and anyone a
         # reply in it quotes. Every memory from it carries them all (`forget_person`).
         who = set()
         for t in turns:
-            quoted = find((t.get("reply_to") or {}).get("turn_id") or "") or {}
+            reply = t.get("reply_to") or {}
+            quoted = find(reply.get("turn_id") or "") or {}
+            if reply.get("author_id"):   # quoted from outside the log
+                who.add(reply["author_id"])
             for said in (t, quoted):
-                pid = str(said.get("speaker_pid") or "")
-                if said.get("is_user") and pid.isdigit():
-                    who.add(pid)
+                speaker = str(said.get("speaker_pid") or "")
+                if said.get("is_user") and speaker.isdigit():
+                    who.add(speaker)
 
         # The name this seat's turns carry, `<Name> [ID: ...]`, so the summariser is told
         # which speaker in the transcript it is writing for.
@@ -201,7 +253,6 @@ class LtmCaptureMixin:
         end = header.find("> [ID: ")
         character_name = header[1:end] if header.startswith("<") and end > 1 else profile_name
 
-        mm = self.cog.memory_manager
         memories = await mm._generate_ltm_data_from_history(
             excerpt, r_author, guild_id, character_name,
             profile_owner_id=owner_id, profile_name=profile_name, warning_channel=warning_channel,
@@ -219,7 +270,7 @@ class LtmCaptureMixin:
                     owner_id, profile_name,
                     [(m, encode_embedding_b64(e)) for m, e in zip(memories, embeddings)],
                     guild_id, r_author, duplicate_similarity=LTM_DUPLICATE_SIMILARITY, source=source,
-                    session_owner_id=session.config.owner_id, who=sorted(who))
+                    session_owner_id=session.config.owner_id, who=sorted(who), read_at=read_at)
         if memories is None:
             # The bookmark stays, so the same turns are read again -- once another
             # interval's worth of replies has built up, not on every round while the
