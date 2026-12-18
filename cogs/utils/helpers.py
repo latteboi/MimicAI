@@ -27,7 +27,7 @@ from .constants import (
     PATTERN_SPEAKER_CLOSE, PATTERN_STRAY_WRAPPERS, PATTERN_BARE_TURN_TAG,
     PATTERN_WHITESPACE_CLEANUP, NO_FALLBACK, SYSTEM_MODEL_DEFAULTS,
     SYSTEM_MODEL_DEFAULTS_BY_PROVIDER, AUTO_MODEL_PREFIX, AUTO_SLOT_PAIRS, AUTO_TIER_KEYS,
-    AUTO_ENDPOINTS_KEY, AUTO_SERVICE_TIERS_KEY, AUTO_TIER_TABS,
+    AUTO_ENDPOINTS_KEY, AUTO_TIER_TABS,
     SUBSCRIPTION_MODELS, SUBSCRIPTION_SETTINGS_KEY, SUBSCRIPTION_TEXT_MODELS,
     NEURO_AXES, NEURO_DEFAULT_STATE, NEURO_HALF_LIFE_HOURS, MOOD_AVATAR_THRESHOLD, MOOD_AVATAR_MARGIN,
     IMAGE_COMMAND_PREFIXES, IMAGE_MODEL_CAPS, IMAGE_MODEL_CAPS_DEFAULT, IMAGE_THINKING_LEVELS,
@@ -48,7 +48,7 @@ from .constants import (
     DEFAULT_KICKSTART_CONTINUE, DEFAULT_KICKSTART_IDLE, DEFAULT_KICKSTART_UNANSWERED,
     DEFAULT_WHISPER_RECAP,
     SUPERSEDED_LTM_SUMMARIZATION_HASHES,
-    OPENROUTER_SERVICE_TIER_VALUES, GOOGLE_SERVICE_TIER_VALUES,
+    GOOGLE_SERVICE_TIER_VALUES,
     UNREADABLE_MEDIA_DEFAULT, UNREADABLE_MEDIA_KEYS, UNREADABLE_MEDIA_LABELS,
     UNREADABLE_MEDIA_VALUES,
     GOOGLE_VOICE_PREFIX, PROSE_DIRECTED_TTS_MODELS, TTS_VOICE_LOOKUP,
@@ -1668,18 +1668,6 @@ def resolve_openrouter_media_resolution(config: Optional[Dict[str, Any]]) -> Opt
     return MEDIA_RESOLUTION_TO_OPENROUTER_REQUEST.get(value, value) or None
 
 
-def resolve_openrouter_service_tier(config: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The profile's OpenRouter service tier, or None for "let OpenRouter route".
-
-    Validated rather than trusted: the value goes straight onto the wire as
-    `service_tier`, and an imported profile or a shard written before this existed can
-    carry anything at all. "" and absent both resolve to None, which is the tier the
-    adapter has always used.
-    """
-    value = str((config or {}).get("openrouter_service_tier") or "").lower()
-    return value if value in OPENROUTER_SERVICE_TIER_VALUES else None
-
-
 def resolve_google_service_tier(config: Optional[Dict[str, Any]]) -> Optional[str]:
     """The profile's native Google service tier, or None for Standard. Validated as the
     OpenRouter one is: an unknown value is a 400 on every turn."""
@@ -1972,7 +1960,7 @@ def subscription_thinking(cog) -> Dict[str, Any]:
 
 
 def system_settings(cog, category: str, provider: Optional[str] = None) -> Dict[str, Any]:
-    """One `/mod` System Models tab's own settings -- its thinking and its Hosts & Tier, under
+    """One `/mod` System Models tab's own settings -- its thinking and its Hosts, under
     a profile's key names -- or {} where none are set. `provider` is the preference whose
     chain the tab shows, for the categories shipping one per preference, as `system_model`
     reads it; None reads the file's shared tabs, MimicAI Auto's."""
@@ -1992,7 +1980,7 @@ def is_guide(owner_id, profile_name: Optional[str]) -> bool:
 def auto_thinking(cog, config: Optional[Dict[str, Any]], slot: str) -> Dict[str, Any]:
     """The thinking keys of profile `slot` that the bot owner set for the MimicAI Auto tier
     it runs on, under the profile's own key names: they stand in for the profile's, as the
-    tier's Hosts & Tier do. Per role, since a Fallback can be moved off the tier. Empty
+    tier's Hosts do. Per role, since a Fallback can be moved off the tier. Empty
     where the slot is not on Auto or its tab sets nothing."""
     roles = THINKING_SLOT_KEYS.get(slot)
     slot_key = THINKING_SLOT_MODELS.get(slot)
@@ -2041,11 +2029,11 @@ def resolve_auto_models(cog, config: Optional[Dict[str, Any]]) -> Dict[str, Any]
 
 
 def openrouter_routing(cog, config: Optional[Dict[str, Any]],
-                       raw_model_name: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
-    """(pinned endpoint, service tier) an OpenRouter model is sent with under `config`.
+                       raw_model_name: Optional[str]) -> Optional[str]:
+    """The endpoint an OpenRouter model is pinned to under `config`, or None.
 
     A model one of the profile's slots runs through MimicAI Auto is routed as the bot owner
-    set that tier in /mod, the profile's own pins and tier aside: the owner chose the model,
+    set that tier in /mod, the profile's own pins aside: the owner chose the model,
     so the owner chooses its host. By model name, as a pin is, because `_instantiate_model`
     is never told the slot.
     """
@@ -2057,9 +2045,8 @@ def openrouter_routing(cog, config: Optional[Dict[str, Any]],
                  and resolve_auto_model(cog, config.get(key), role, slot) == raw_model_name), None)
     if tier:
         stored = getattr(cog, "system_models", None) or {}
-        config = {"openrouter_endpoints": stored.get(AUTO_ENDPOINTS_KEY),
-                  "openrouter_service_tier": (stored.get(AUTO_SERVICE_TIERS_KEY) or {}).get(tier)}
-    return resolve_openrouter_endpoint(config, model_id), resolve_openrouter_service_tier(config)
+        config = {"openrouter_endpoints": stored.get(AUTO_ENDPOINTS_KEY)}
+    return resolve_openrouter_endpoint(config, model_id)
 
 
 def _neuro_level(value: Any, default: int) -> int:

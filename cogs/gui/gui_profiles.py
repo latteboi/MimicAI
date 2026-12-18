@@ -41,9 +41,11 @@ from .base_components import (
     panel,
 )
 from ..services.api.openrouter_catalogue import (
-    AUTHOR_PREFIX, BROWSE_CHEAPEST, BROWSE_POPULAR, BROWSE_TRENDING,
+    AUTHOR_PREFIX, BROWSE_CHEAPEST, BROWSE_POPULAR, BROWSE_TRENDING, Provider,
 )
-from ..services.api.openrouter_endpoints import option_description, option_label
+from ..services.api.openrouter_endpoints import (
+    ENDPOINT_FILTERS, ENDPOINT_SORTS, filter_endpoints, host_details, host_line, host_prices,
+    option_description, option_label, rank_endpoints, served_under_deny, sort_endpoints, why_best)
 from ..services.api.google_rest import voice_id_of
 from ..utils.discord_cdn import is_web_url
 from .profile_dashboard import choice
@@ -1003,7 +1005,7 @@ PROFILE_ACTIONS = (
                              "speech_model", "speech_fallback_model",
                              "grounding_rag_model", "grounding_rag_fallback_model",
                              "ltm_model", "ltm_fallback_model",
-                             "ollama_host_url", "openrouter_service_tier",
+                             "ollama_host_url",
                              "openrouter_endpoints", "google_service_tier"))),
     _Action("gen_params", "params", "Generation Parameters", "How random or predictable its replies are: Temperature, Top P and Top K.",
             _modal("ProfileParamsModal"),
@@ -3800,7 +3802,7 @@ class ModelPickerMixin(ReportErrorMixin):
                    for key, _wording, _default in self._CATEGORY_KEYS[self.category])
 
     def _add_openrouter_buttons(self, *, row: int):
-        """The OpenRouter tab's own buttons: Hosts & Tier, on every adopter.
+        """The OpenRouter tab's own buttons: Hosts, on every adopter.
 
         Declared here and implemented nowhere, because the three screens differ in both
         halves -- which Hosts view they open, and what counts as a pin being set on a
@@ -3816,8 +3818,8 @@ class ModelPickerMixin(ReportErrorMixin):
                                   if str(value).startswith("OPENROUTER/")))
 
     def _add_hosts_button(self, *, row: int, view_cls, lit: bool):
-        """Opens `view_cls` (a Hosts & Tier screen) onto this message, as Thinking opens its
-        picker. Lit when a tier or a pin is set, so neither is ever invisible from here."""
+        """Opens `view_cls` (a Hosts screen) onto this message, as Thinking opens its
+        picker. Lit when a pin is set, so it is never invisible from here."""
         models = self._pinnable_openrouter_models()
 
         async def hosts_cb(i: discord.Interaction):
@@ -3834,38 +3836,32 @@ class ModelPickerMixin(ReportErrorMixin):
             view = view_cls(self, dict(zip(models, fetched)))
             await i.edit_original_response(**view._render())
 
-        add_button(self, "Hosts & Tier…", hosts_cb, row=row,
+        add_button(self, "Hosts…", hosts_cb, row=row,
                    style=discord.ButtonStyle.blurple if lit else discord.ButtonStyle.secondary)
 
-    #: Button colour per tier. The *wording* is not repeated here -- it comes off
-    #: OPENROUTER_SERVICE_TIERS, so the three screens and the constant cannot drift
-    #: about what "flex" is called. `None` is in neither: it means "this screen is not
-    #: writing the key at all", which the three adopters word differently.
+    #: Button colour per Google tier. `None` is not in it: it means "this screen is not
+    #: writing the key at all", which the adopters word differently.
     _TIER_BUTTON_STYLES = {
         "": discord.ButtonStyle.secondary,
         "flex": discord.ButtonStyle.success,
         "priority": discord.ButtonStyle.blurple,
     }
-    _TIER_WORDING = {value: label for value, label, _desc in OPENROUTER_SERVICE_TIERS}
 
     #: How `None` reads on a screen whose cycle includes it.
     _TIER_UNSET_WORDING = "Unchanged"
 
-    def _next_service_tier(self, current=...):
-        """The value one press of a tier button moves to: OpenRouter's, or `current`'s."""
+    def _next_service_tier(self, current):
+        """The value one press of the Google tier button moves to from `current`."""
         cycle = self._tier_cycle()
-        if current is ...:
-            current = self._current_service_tier()
         return cycle[(cycle.index(current) + 1) % len(cycle)] if current in cycle else cycle[0]
 
     _GOOGLE_TIER_WORDING = {value: label for value, label, _desc in GOOGLE_SERVICE_TIERS}
 
     def _add_google_tier_button(self, *, row: int):
-        """The Google tab's tier: one cycling button, as Google has no hosts to pin. It
-        steps through the same `_tier_cycle` as OpenRouter's, so each screen's own "not
-        set" (Unchanged, Platform default) comes with it."""
+        """The Google tab's tier: one cycling button, as Google has no hosts to pin. Each
+        screen's own "not set" (Unchanged, Platform default) comes with `_tier_cycle`."""
         current = self._current_google_tier()
-        style, wording = self.tier_wording(current, self._GOOGLE_TIER_WORDING)
+        style, wording = self.tier_wording(current)
 
         async def tier_cb(i: discord.Interaction):
             self._set_google_tier(self._next_service_tier(current))
@@ -3881,27 +3877,23 @@ class ModelPickerMixin(ReportErrorMixin):
         self._save_changes("google_service_tier", value)
 
     @classmethod
-    def tier_wording(cls, value, wordings=None):
-        """(button style, wording) for a stored tier.
+    def tier_wording(cls, value):
+        """(button style, wording) for a stored Google tier.
 
-        Falls through to Auto rather than raising: an imported profile or a shard
+        Falls through to Standard rather than raising: an imported profile or a shard
         written by a later build can carry a tier this one has never heard of, and the
-        picker has to render it. `resolve_openrouter_service_tier` refuses the same
+        picker has to render it. `resolve_google_service_tier` refuses the same
         value at the wire, so nothing unknown is ever actually sent.
         """
-        wordings = wordings or cls._TIER_WORDING
+        wordings = cls._GOOGLE_TIER_WORDING
         if value is None:
             return discord.ButtonStyle.secondary, cls._TIER_UNSET_WORDING
         if value not in wordings:
             value = ""
         return cls._TIER_BUTTON_STYLES[value], wordings[value]
 
-    def _set_service_tier(self, value):
-        """Overridden where "not set" is an absence rather than a stored value."""
-        self._save_changes("openrouter_service_tier", value)
-
     def _tier_cycle(self) -> tuple:
-        """The states the tier button steps through.
+        """The states the Google tier button steps through.
 
         Three here, because the single-profile picker writes on every press and so has
         nothing to represent with a fourth. The two screens that do not write straight
@@ -3909,11 +3901,6 @@ class ModelPickerMixin(ReportErrorMixin):
         own kind of "not set".
         """
         return ("", "flex", "priority")
-
-    def _current_service_tier(self):
-        """The single-profile shape. Both staging adopters override this, as they do
-        `_ollama_host_url`, because neither has a profile to read."""
-        return self._get_current_profile_data().get("openrouter_service_tier") or ""
 
 
 
@@ -4020,9 +4007,6 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
             e.add_field(name="Fallback Indicator",
                         value="**`ON`**" if state else "`OFF`", inline=True)
         if self.view_mode == 'openrouter' and self._tier_applies():
-            e.add_field(name="Service Tier",
-                        value=f"`{self.tier_wording(self._current_service_tier())[1]}`",
-                        inline=True)
             pins = []
             for _key, slot_wording, value in self._pinnable_slots():
                 tag = (resolve_openrouter_endpoint(data, self.strip_prefix(value))
@@ -4113,15 +4097,9 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
                 if key not in self._NON_CHAT_MODEL_KEYS]
 
     def _add_openrouter_buttons(self, *, row: int):
-        """Hosts & Tier, onto OpenRouterHostView.
-
-        The tier lives there too, as the one every unpinned model is sent with: one
-        button for both, because a pin names its own tier and the two answer the same
-        question.
-        """
+        """Hosts, onto OpenRouterHostView."""
         data = self._get_current_profile_data()
-        lit = bool(self._current_service_tier()) or any(
-            resolve_openrouter_endpoint(data, m) for m in self._pinnable_openrouter_models())
+        lit = any(resolve_openrouter_endpoint(data, m) for m in self._pinnable_openrouter_models())
         self._add_hosts_button(row=row, view_cls=OpenRouterHostView, lit=lit)
 
 
@@ -4129,12 +4107,17 @@ class OpenRouterHostView(PanelView):
     """Which OpenRouter endpoint each model on one Models tab is sent to.
 
     An endpoint is a host at a tier -- Gemini 3.8 Flash lists AI Studio and Vertex at
-    flex, standard and priority -- so one dropdown per slot offers every one of them,
-    plus Auto. Auto sends the profile's Default Tier, whose button lives here too: it is
-    what every unpinned model gets, and it still does what no pin can -- any host at a
-    tier, on every model, including ones never opened here. Opened from Models onto
-    the same message, with a Back that returns to it, as Thinking is. A slot holding a
-    Google or Ollama model gets a greyed dropdown saying why rather than none.
+    flex, standard and priority -- so a model's dropdown offers every one of them, plus
+    Auto. One screen: a line a slot saying where its model goes, then the model chosen
+    in the first dropdown, its hosts sorted by the second and picked from the third, with
+    two filters and Find Best Hosts beneath. Opened from Models onto the same message, with
+    a Back that returns to it, as Thinking is. A slot holding a Google or Ollama model says
+    why it has no host to choose.
+
+    Find Best Hosts pins every model here to the first endpoint `rank_endpoints` returns,
+    Flex hosts included: a pinned Flex host that reports no capacity routes on at standard
+    rates. There is no profile-wide tier: a pin names its own, so a tier would only be a
+    second way to say the same thing.
 
     The bulk picker opens BulkOpenRouterHostView, which stages rather than writes, and
     My Defaults opens DefaultsOpenRouterHostView, where a slot left on the platform
@@ -4144,10 +4127,11 @@ class OpenRouterHostView(PanelView):
     _AUTO = "__auto__"
     #: Offered by the bulk screen only: "leave each profile's pin for this model alone".
     _UNCHANGED = "__unchanged__"
-    #: What the Default Tier reaches, under its field.
-    _TIER_REACH = "Every OpenRouter text model this profile leaves on Auto, on every tab."
 
     _TIMEOUT = 300
+    #: Hosts per page of the dropdown: 25 options less three of navigation, Auto and the one
+    #: that shows a pin the filters hide. The bulk screen adds Unchanged, so takes one fewer.
+    _HOSTS_PER_PAGE = 20
 
     def __init__(self, parent: 'SingleProfileModelView', listings: Dict[str, Any]):
         super().__init__(timeout=self._TIMEOUT)
@@ -4156,7 +4140,12 @@ class OpenRouterHostView(PanelView):
         self.user_id = parent.user_id
         #: model id -> its endpoints, or None where OpenRouter could not be asked.
         self.listings = listings
-        self._pin_unpinned()
+        #: model id -> the page of hosts turned to, where it has more than one.
+        self._pages: Dict[str, int] = {}
+        #: How the focused model's hosts are ordered and which are hidden; the model itself.
+        self._sort = "best"
+        self._filters: set = set()
+        self._focus: Optional[str] = None
         self._build_view()
 
     def _render(self) -> Dict[str, Any]:
@@ -4182,44 +4171,10 @@ class OpenRouterHostView(PanelView):
         # a cached OpenRouterModel carries the endpoint it was built with.
         self.parent._save_changes("openrouter_endpoints", pins)
 
-    def _tier_choice(self, tier, listing) -> str:
-        """The dropdown value a Default Tier press moves one model to: Flex its cheapest
-        endpoint, Priority its best, Auto no pin. Without this the press changed nothing
-        on screen, and nothing at all for a model already pinned, whose tag wins."""
-        if tier == "flex":
-            return listing[0].tag  # parse_endpoints sorts cheapest first
-        if tier == "priority":
-            # Ties keep listing order, so the cheapest of equals.
-            return max(listing, key=lambda e: (e.tier == "priority", e.takes_temperature,
-                                               e.uptime or 0.0)).tag
-        return self._AUTO
-
-    def _pin_for_tier(self, tier, *, unpinned_only: bool = False):
-        for model_id in self.parent._pinnable_openrouter_models():
-            if self.listings.get(model_id) and not (unpinned_only and self._tag(self._chosen(model_id))):
-                self._choose(model_id, self._tier_choice(tier, self.listings[model_id]))
-
-    def _pin_unpinned(self):
-        """At Flex or Priority, pins what the Default Tier press has not reached yet: a
-        model chosen since, or one on another tab. Otherwise a new model read Auto (Flex)
-        beside pins the press had made. Run on opening and on Retry, never on a
-        dropdown's own rebuild, so Auto can still be chosen -- it lasts until reopened.
-        """
-        tier = self._tier()[0]
-        if tier:
-            self._pin_for_tier(tier, unpinned_only=True)
-
-    def _head_options(self, chosen: str, tier, tier_wording: str) -> List[discord.SelectOption]:
+    def _head_options(self, chosen: str) -> List[discord.SelectOption]:
         """The options above the hosts."""
-        if tier is None:
-            description = "Any host, at each profile's own tier."
-        elif tier:
-            description = "Any host, at the Default Tier."
-        else:
-            description = "Let OpenRouter choose, at standard rates."
-        return [discord.SelectOption(label=f"Auto ({tier_wording})" if tier else "Auto",
-                                     value=self._AUTO, default=chosen == self._AUTO,
-                                     description=description)]
+        return [discord.SelectOption(label="Auto", value=self._AUTO, default=chosen == self._AUTO,
+                                     description="Let OpenRouter choose.")]
 
     def _no_host(self, value) -> tuple:
         """(embed text, dropdown reason) for a slot holding no OpenRouter model."""
@@ -4232,11 +4187,10 @@ class OpenRouterHostView(PanelView):
                 "so there is no host to choose.", "not an OpenRouter model")
 
     def _intro(self) -> str:
-        return ("Pin each model to one OpenRouter host. A pinned host is tried first; if it "
-                "fails, OpenRouter routes as usual.\n"
-                "-# A pin overrides the Default Tier for its model; a primary and fallback on "
-                "one model share it. Changing the Default Tier re-pins: Flex → cheapest, "
-                "Priority → best, Auto → none.")
+        return ("Pin a model to one OpenRouter host. It is tried first, and if it fails OpenRouter "
+                "routes as usual. A model left on Auto goes wherever OpenRouter chooses.\n"
+                "-# Find Best Hosts picks one for each model from price, speed and uptime, "
+                "within the data policy.")
 
     def _footer(self) -> str:
         return f"{self.parent.profile_name} · changes save as you make them"
@@ -4249,117 +4203,253 @@ class OpenRouterHostView(PanelView):
     def _endpoint(self, model_id: str, tag: Optional[str]):
         return next((e for e in self.listings.get(model_id) or () if e.tag == tag), None)
 
-    def _tier(self):
-        """(stored tier, its wording, its description) for the profile's Default Tier."""
-        value = self.parent._current_service_tier()
-        if value is None:
-            # The bulk screen's "not part of the changeset".
-            return None, self.parent.tier_wording(None)[1], "Each profile keeps the tier it has."
-        # Anything unrecognised is refused at the wire, so it reads as the default here.
-        value = value if value in OPENROUTER_SERVICE_TIER_VALUES else ""
-        wording = self.parent.tier_wording(value)[1]
-        desc = next((d for v, _l, d in OPENROUTER_SERVICE_TIERS if v == value),
-                    OPENROUTER_SERVICE_TIERS[0][2])
-        return value, wording, desc
-
     def _tag(self, chosen: str) -> Optional[str]:
         """The pinned tag a dropdown value names, or None for Auto and Unchanged."""
         return None if chosen in (self._AUTO, self._UNCHANGED) else chosen
 
+    def _pin_text(self, model_id: str) -> str:
+        """Where `model_id` is pinned, in the words of its line."""
+        listing = self.listings.get(model_id)
+        chosen = self._chosen(model_id)
+        tag = self._tag(chosen)
+        if listing is None:
+            return ((f"`{tag}` is pinned. " if tag else "")
+                    + "Could not get this model's hosts from OpenRouter.")
+        if chosen == self._UNCHANGED:
+            return "Unchanged. Each profile keeps its own host for this model."
+        if not tag:
+            return (f"Auto. OpenRouter chooses among {len(listing)} host{'s' if len(listing) != 1 else ''}."
+                    if listing else "Auto. OpenRouter lists no hosts for this model.")
+        endpoint = self._endpoint(model_id, tag)
+        if endpoint is None:
+            return f"`{tag}` is no longer listed by OpenRouter, so requests route as if on Auto."
+        return (f"{option_label(endpoint)}, {host_prices(endpoint)}"
+                + (", zero-retention" if tag in self._zdr(model_id) else "")
+                + ("" if endpoint.takes_temperature else ", ignores temperature"))
+
     def embed(self) -> discord.Embed:
-        _tier, tier_wording, tier_desc = self._tier()
-        e = discord.Embed(title="OpenRouter Hosts & Tier", colour=discord.Colour.blurple())
-        e.description = self._intro()
-        e.add_field(name="Default Tier", inline=False,
-                    value=f"`{tier_wording}` \u2014 {tier_desc}\n-# {self._TIER_REACH}")
         catalogue = self.parent._openrouter_catalogue()
-        for _key, wording, value in self.parent._pinnable_slots():
+        lines = [self._intro(), ""]
+        for _key, slot, value in self.parent._pinnable_slots():
             model_id = self._model_id(value)
-            if model_id is None:
-                e.add_field(name=wording, inline=False, value=self._no_host(value)[0])
-                continue
-            name = f"{wording} \u00b7 {catalogue.label(model_id)}"[:256]
-            chosen = self._chosen(model_id)
-            tag = self._tag(chosen)
-            listing = self.listings.get(model_id)
-            if listing is None:
-                body = "Could not get this model's hosts from OpenRouter."
-                if tag:
-                    body = f"Pinned: `{tag}`\n" + body
-            elif chosen == self._UNCHANGED:
-                body = "Unchanged \u2014 each profile keeps whatever host it has for this model."
-            elif not tag:
-                body = (f"Auto \u2014 OpenRouter chooses among {len(listing)} "
-                        f"endpoint{'s' if len(listing) != 1 else ''}.")
-            else:
-                chosen = self._endpoint(model_id, tag)
-                body = (f"Pinned: **{option_label(chosen)}** (`{tag}`)\n{option_description(chosen)}"
-                        if chosen else
-                        f"Pinned: `{tag}`\n\u26a0 OpenRouter no longer lists this endpoint, "
-                        "so every request routes as if on Auto.")
-            e.add_field(name=name, value=body[:1024], inline=False)
+            lines.append(f"**{slot}**: {self._no_host(value)[0]}" if model_id is None else
+                         f"**{slot}**, {catalogue.label(model_id)}: {self._pin_text(model_id)}")
+        focus = self._focused()
+        if focus and self.listings.get(focus):
+            lines += ["", self._focus_text(focus)]
+        e = discord.Embed(title="OpenRouter Hosts", colour=discord.Colour.blurple())
+        e.description = "\n".join(lines)
         e.set_footer(text=self._footer())
         return e
 
-    def _add_slot_select(self, wording: str, value, row: int):
-        model_id = self._model_id(value)
-        listing = self.listings.get(model_id) if model_id else None
-        if not listing:
-            reason = (self._no_host(value)[1] if model_id is None
-                      else "OpenRouter listed no hosts" if listing == ()
-                      else "hosts unavailable")
-            add_select(self, [discord.SelectOption(label="Auto", value=self._AUTO)],
-                       self._noop, row=row, disabled=True,
-                       placeholder=f"{wording}: {reason}"[:150])
-            return
+    # --- one model's hosts -------------------------------------------------------------
 
+    def _models(self) -> List[str]:
+        return self.parent._pinnable_openrouter_models()
+
+    def _focused(self) -> Optional[str]:
+        """The model whose hosts are listed: the one chosen, else the first OpenRouter has hosts for."""
+        models = self._models()
+        if self._focus not in models:
+            self._focus = next((m for m in models if self.listings.get(m)), models[0] if models else None)
+        return self._focus
+
+    def _focus_text(self, model_id: str) -> str:
+        """The focused model's pinned host, who runs it, and how the dropdown below is cut."""
+        listing = self.listings[model_id]
+        visible = self._visible(model_id)
+        tag = self._tag(self._chosen(model_id))
+        endpoint = self._endpoint(model_id, tag) if tag else None
+        lines = [f"**Hosts for {self.parent._openrouter_catalogue().label(model_id)}**"]
+        if endpoint:
+            lines.append("Pinned: " + host_line(endpoint, zdr=tag in self._zdr(model_id)))
+            lines += [self._pinned_details(model_id)] if self._pinned_details(model_id) else []
+        sort = next(label for value, label, _d in ENDPOINT_SORTS if value == self._sort)
+        note = f"{sort}. {len(visible)} of {len(listing)} hosts, prices per million tokens."
+        shown = [label for value, label, _d in ENDPOINT_FILTERS if value in self._filters]
+        if shown:
+            note += f" Filters on: {', '.join(shown)}."
+        lines.append(f"-# {note}")
+        if not visible:
+            lines.append("No host passes these filters.")
+        return "\n".join(lines)
+
+    def _zdr(self, model_id: str) -> frozenset:
+        return self.parent._openrouter_catalogue().zdr_endpoints(model_id)
+
+    def _accepted(self, model_id: str) -> frozenset:
+        """The tags a server's data policy is known to accept: zero-retention ones, and hosts that
+        have answered this model under `deny` since the bot started (`served_under_deny`)."""
+        return self._zdr(model_id) | served_under_deny(model_id, self.listings.get(model_id))
+
+    def _visible(self, model_id: str) -> list:
+        """`model_id`'s endpoints as the filters and the sort leave them."""
+        return sort_endpoints(
+            filter_endpoints(self.listings.get(model_id) or (), self._filters, self._zdr(model_id)),
+            self._sort, only=self._accepted(model_id))
+
+    def _page_of(self, model_id: str, visible: list) -> tuple:
+        """(page shown, pages) for `model_id`'s hosts: the one turned to, else the pin's."""
+        per = self._HOSTS_PER_PAGE
+        pages = max(1, -(-len(visible) // per))
+        tag = self._tag(self._chosen(model_id))
+        pinned_at = next((n for n, e in enumerate(visible) if e.tag == tag), 0)
+        return min(self._pages.get(model_id, pinned_at // per), pages - 1), pages
+
+    def _pinned_details(self, model_id: str) -> str:
+        """The pinned host's provider, where it is based and its policy links; "" when on Auto."""
+        tag = self._tag(self._chosen(model_id))
+        endpoint = self._endpoint(model_id, tag) if tag else None
+        if endpoint is None:
+            return ""
+        provider = self.parent._openrouter_catalogue().provider(tag)
+        return host_details(endpoint, provider if isinstance(provider, Provider) else None)[:900]
+
+    def _pin_summary(self, model_id: str) -> str:
+        """Where `model_id` is pinned, in a dropdown option's 100 characters."""
         chosen = self._chosen(model_id)
         tag = self._tag(chosen)
-        tier, tier_wording, _desc = self._tier()
-        opts = self._head_options(chosen, tier, tier_wording)
-        if tag and self._endpoint(model_id, tag) is None:
-            opts.append(discord.SelectOption(label=f"Current: {tag}"[:100], value=tag, default=True,
-                                             description="No longer listed by OpenRouter."))
-        for endpoint in listing[:25 - len(opts)]:
-            opts.append(discord.SelectOption(label=option_label(endpoint), value=endpoint.tag,
-                                             description=option_description(endpoint),
-                                             default=endpoint.tag == tag))
+        if tag is None:
+            return "Unchanged" if chosen == self._UNCHANGED else "Auto"
+        endpoint = self._endpoint(model_id, tag)
+        return f"Pinned: {option_label(endpoint) if endpoint else tag}"[:100]
+
+    def _add_host_select(self, model_id: str, row: int):
+        """The dropdown of one model's hosts: Auto, then a page of the visible ones, nav first."""
+        chosen = self._chosen(model_id)
+        tag = self._tag(chosen)
+        visible = self._visible(model_id)
+        zdr = self._zdr(model_id)
+        opts = self._head_options(chosen)
+        if tag and not any(e.tag == tag for e in visible):
+            held = self._endpoint(model_id, tag)
+            opts.append(discord.SelectOption(
+                label=f"Current: {option_label(held) if held else tag}"[:100], value=tag, default=True,
+                description="Hidden by the filters." if held else "No longer listed by OpenRouter."))
+        page, pages = self._page_of(model_id, visible)
+        nav_values = ("hosts_prev", "hosts_jump", "hosts_next") if pages > 1 else ()
+        if nav_values:
+            opts = paged_nav_options(page, pages, values=nav_values) + opts
+        per = self._HOSTS_PER_PAGE
+        for endpoint in visible[page * per:(page + 1) * per]:
+            opts.append(discord.SelectOption(
+                label=option_label(endpoint), value=endpoint.tag,
+                description=option_description(endpoint, zdr=endpoint.tag in zdr),
+                default=endpoint.tag == tag))
 
         async def callback(interaction: discord.Interaction):
-            self._choose(model_id, interaction.data["values"][0])
-            self._build_view()
-            await interaction.response.edit_message(**self._render())
+            value = interaction.data["values"][0]
+            if value in nav_values:
+                prev, jump, _next = nav_values
 
-        add_select(self, opts, callback, row=row, placeholder=f"{wording} host...")
+                async def to_page(i: discord.Interaction, n: int):
+                    self._pages[model_id] = n
+                    await self._redraw(i)
+
+                if value == jump:
+                    await interaction.response.send_modal(PageJumpModal(pages, to_page, zero_indexed=True))
+                else:
+                    await to_page(interaction, page + (-1 if value == prev else 1))
+                return
+            self._pages[model_id] = page  # a choice keeps the page it was made on
+            self._choose(model_id, value)
+            await self._redraw(interaction)
+
+        label = self.parent._openrouter_catalogue().label(model_id)
+        add_select(self, opts, callback, row=row, placeholder=f"{label} host..."[:150])
 
     @staticmethod
     async def _noop(interaction: discord.Interaction):
         await interaction.response.defer()
 
+    async def _redraw(self, interaction: discord.Interaction):
+        self._build_view()
+        await interaction.response.edit_message(**self._render())
+
+    def _add_model_select(self, choices: List[str], focus: str, row: int):
+        catalogue = self.parent._openrouter_catalogue()
+
+        async def model_cb(i: discord.Interaction):
+            self._focus = choices[int(i.data["values"][0])]
+            await self._redraw(i)
+        add_select(self, [discord.SelectOption(label=catalogue.label(m)[:100], value=str(n),
+                                               description=self._pin_summary(m), default=m == focus)
+                          for n, m in enumerate(choices)], model_cb, row=row, placeholder="Model...")
+
+    def _add_sort_select(self, row: int):
+        async def sort_cb(i: discord.Interaction):
+            self._sort = i.data["values"][0]
+            self._pages.clear()
+            await self._redraw(i)
+        add_select(self, [discord.SelectOption(label=label, value=value, description=desc[:100],
+                                               default=value == self._sort)
+                          for value, label, desc in ENDPOINT_SORTS], sort_cb, row=row,
+                   placeholder="Sort hosts by...")
+
+    def _add_scan_button(self, models: List[str], row: int):
+        catalogue = self.parent._openrouter_catalogue()
+
+        async def scan_cb(i: discord.Interaction):
+            picked, left = [], []
+            for model_id in models:
+                listing = self.listings.get(model_id)
+                ranked = rank_endpoints(listing, only=self._accepted(model_id))
+                if ranked:
+                    self._choose(model_id, ranked[0].tag)
+                    picked.append((model_id, ranked))
+                elif listing:
+                    left.append(model_id)
+            self._pages.clear()  # the dropdown opens on the page holding its new pin
+            await self._redraw(i)
+            lines = ["Only hosts a server's data policy accepts were considered."]
+            lines += [f"**{catalogue.label(m)}**: {option_label(r[0])}, {host_prices(r[0])}. "
+                      f"{why_best(r[0], r)}" for m, r in picked]
+            lines += [f"**{catalogue.label(m)}**: no host passes the policy, so it was left as it was."
+                      for m in left]
+            if left:
+                lines.append("OpenRouter drops a pinned host the policy refuses.")
+            await i.followup.send(embed=text_embed("\n".join(lines)), ephemeral=True)
+        add_button(self, "Find Best Hosts", scan_cb, style=discord.ButtonStyle.blurple, row=row,
+                   disabled=not any(self.listings.values()))
+
     def _build_view(self):
+        """Rows: model (when there are two or more), sort, hosts, then the buttons."""
         self.clear_items()
-        for row, (_key, wording, value) in enumerate(self.parent._pinnable_slots()):
-            self._add_slot_select(wording, value, row)
+        models = self._models()
+        focus = self._focused()
+        choices = [m for m in models if self.listings.get(m)]
+        row = 0
+        if focus and self.listings.get(focus):
+            if len(choices) > 1:
+                self._add_model_select(choices, focus, row)
+                row += 1
+            self._add_sort_select(row)
+            self._add_host_select(focus, row + 1)
+            row += 2
+        else:
+            first = next(iter(self.parent._pinnable_slots()), None)
+            reason = (self._no_host(first[2] if first else None)[1] if not models
+                      else "OpenRouter listed no hosts" if all(self.listings.get(m) == () for m in models)
+                      else "hosts unavailable")
+            add_select(self, [discord.SelectOption(label="Auto", value=self._AUTO)],
+                       self._noop, row=row, disabled=True, placeholder=f"Hosts: {reason}"[:150])
+            row += 1
+
+        if focus and self.listings.get(focus):
+            for value, label, _desc in ENDPOINT_FILTERS:
+                async def toggle_cb(i: discord.Interaction, value=value):
+                    self._filters ^= {value}
+                    self._pages.clear()
+                    await self._redraw(i)
+                add_button(self, label, toggle_cb, row=row,
+                           style=discord.ButtonStyle.success if value in self._filters
+                           else discord.ButtonStyle.secondary)
+        self._add_scan_button(models, row)
 
         async def back_cb(i: discord.Interaction):
             self.parent._build_view()
             await i.response.edit_message(**self.parent._picker_render())
-        add_button(self, "\u2190 Back to Models", back_cb, row=4)
-
-        # Profile-wide, not per slot, which is only safe because a model whose pool
-        # holds no endpoint at the requested tier routes normally at standard rates
-        # rather than failing: a profile on Flex with a summariser nobody offers Flex for
-        # still gets its summariser. A provider *pin* would not be safe that way, which is
-        # why the dropdowns above are per model.
-        style, wording = self.parent.tier_wording(self.parent._current_service_tier())
-
-        async def tier_cb(i: discord.Interaction):
-            tier = self.parent._next_service_tier()
-            self.parent._set_service_tier(tier)
-            self._pin_for_tier(tier)
-            self._build_view()
-            await i.response.edit_message(**self._render())
-        add_button(self, f"Default Tier: {wording}", tier_cb, style=style, row=4)
+        add_button(self, "\u2190 Back to Models", back_cb, row=row)
 
         missing = [m for m, listing in self.listings.items() if listing is None]
         if missing:
@@ -4368,10 +4458,9 @@ class OpenRouterHostView(PanelView):
                 fetched = await asyncio.gather(
                     *(self.cog.api_service.openrouter_endpoints(m) for m in missing))
                 self.listings.update(zip(missing, fetched))
-                self._pin_unpinned()
                 self._build_view()
                 await i.edit_original_response(**self._render())
-            add_button(self, "Retry", retry_cb, row=4)
+            add_button(self, "Retry", retry_cb, row=row)
 
 
 class ThinkingPickerMixin:
@@ -4808,7 +4897,7 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
             'speech_model', 'speech_fallback_model',
             'grounding_rag_model', 'grounding_rag_fallback_model',
             'ltm_model', 'ltm_fallback_model',
-            'ollama_host_url', 'openrouter_service_tier', 'google_service_tier')}
+            'ollama_host_url', 'google_service_tier')}
         self.show_fallback_indicator = None
 
         # Seeded from whatever an earlier visit already staged, so reopening the picker
@@ -4851,10 +4940,9 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
         return {m: tag for m, tag in self.staged_pins.items() if m in held}
 
     def _add_openrouter_buttons(self, *, row: int):
-        """Hosts & Tier, onto BulkOpenRouterHostView, as the single-profile picker does."""
+        """Hosts, onto BulkOpenRouterHostView, as the single-profile picker does."""
         staged = self._staged_pins()
-        lit = self._current_service_tier() is not None or any(
-            m in staged for m in self._pinnable_openrouter_models())
+        lit = any(m in staged for m in self._pinnable_openrouter_models())
         self._add_hosts_button(row=row, view_cls=BulkOpenRouterHostView, lit=lit)
 
     def _tier_cycle(self) -> tuple:
@@ -4862,9 +4950,6 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
         taken back out of the changeset without abandoning the model choices -- the
         same escape the fallback indicator's tri-state button offers."""
         return (None, "", "flex", "priority")
-
-    def _current_service_tier(self):
-        return self.models_state.get("openrouter_service_tier")
 
     def _current_google_tier(self):
         return self.models_state.get("google_service_tier")
@@ -4891,9 +4976,9 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
         if isinstance(val, bool):
             return "On" if val else "Off"
         if val == "":
-            # The default service tier. Only this key stages an empty string, and it
-            # means "let OpenRouter route", not "no model".
-            return "Auto"
+            # Google's Standard tier. Only this key stages an empty string, and it
+            # means "no tier", not "no model".
+            return "Standard"
         return cls.display_model(val)
 
     def _pending(self) -> Dict[str, Any]:
@@ -4924,9 +5009,6 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
                         inline=True)
         staged_pins = self._staged_pins()
         if self.view_mode == 'openrouter' and self._tier_applies():
-            e.add_field(name="Service Tier",
-                        value=f"`{self._clean(self.models_state['openrouter_service_tier'])}`",
-                        inline=True)
             pins = [f"{wording}: `{staged_pins[self.strip_prefix(value)] or 'Auto'}`"
                     for _key, wording, value in self._pinnable_slots()
                     if str(value).startswith("OPENROUTER/")
@@ -5009,7 +5091,7 @@ class BulkOpenRouterHostView(OpenRouterHostView):
     """
 
     _TIMEOUT = _BULK_TIMEOUT
-    _TIER_REACH = "Every OpenRouter text model a selected profile leaves on Auto, on every tab."
+    _HOSTS_PER_PAGE = 19
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         # This screen occupies the wizard's message, as a sub-view does.
@@ -5031,12 +5113,8 @@ class BulkOpenRouterHostView(OpenRouterHostView):
         else:
             pins[model_id] = None if chosen == self._AUTO else chosen
 
-    def _tier_choice(self, tier, listing) -> str:
-        # The tier leaving the changeset takes the pins it staged with it.
-        return self._UNCHANGED if tier is None else super()._tier_choice(tier, listing)
-
-    def _head_options(self, chosen: str, tier, tier_wording: str) -> List[discord.SelectOption]:
-        auto = super()._head_options(chosen, tier, tier_wording)
+    def _head_options(self, chosen: str) -> List[discord.SelectOption]:
+        auto = super()._head_options(chosen)
         auto[0].description = f"Unpins it. {auto[0].description}"[:100]
         return [discord.SelectOption(label="Unchanged", value=self._UNCHANGED,
                                      default=chosen == self._UNCHANGED,

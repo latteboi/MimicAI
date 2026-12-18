@@ -12,6 +12,8 @@ from .utils.constants import (
     IMPORT_FILE_TOO_LARGE, IMPORT_LOW_MEMORY, CARD_TEXT_MAX_BYTES, LIMIT_FIXED_EXAMPLES, GEMINI_FREE_TIER_BLOCKED, NO_SERVER_KEY_GATE, UNASSIGNED_KEY_GATE, PROFILE_MESSAGE_MAX_LENGTH,
     PERSONA_TEXT_INPUT_MAX_LENGTH,
     BOT_PERMISSIONS, CHILD_BOT_PERMISSIONS, invite_url, KOFI_URL, OFFICIAL_BOT_ID, TOPGG_LINKS,
+    TOPGG_METRICS_API,
+    TOPGG_POST_MINUTES,
     TOPGG_VOTE_API,
 )
 from .services.profile_generation import (ProfileGenerationError, clean_display_name, compose_concept,
@@ -1651,7 +1653,7 @@ class MimicCog(EventListeners, commands.Cog):
                     None)
 
     # Top level rather than under /session: forcing a round is something a user does
-    # mid-conversation, alongside /forget and /cancel, not something they go into a
+    # mid-conversation, alongside /refresh and /cancel, not something they go into a
     # configuration group to find.
     @app_commands.command(name="continue", description="Manually triggers a new round of the session in this channel.")
     @cooldown_unless_refused(2, 10.0, lambda cog, i: _no_session_key(cog, i)
@@ -1725,14 +1727,14 @@ class MimicCog(EventListeners, commands.Cog):
 
         await interaction.followup.send(embed=text_embed("Round triggered."), ephemeral=True)
 
-    @app_commands.command(name="forget", description="Clears the bot's short-term memory for the current context (Admin Only).")
+    @app_commands.command(name="refresh", description="Clears the bot's short-term memory for the current context (Admin Only).")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
     @app_commands.guild_only()
     @is_admin_or_owner_check()
     async def refresh_slash(self, interaction: discord.Interaction):
         if not self.has_lock: return
         await self._confirm_teardown(
-            interaction, self._refresh_now, "Forgetting...", "Clear Conversation", text_embed(
+            interaction, self._refresh_now, "Refreshing...", "Clear Conversation", text_embed(
                 "The cast forgets everything said in this channel so far, including the synopsis "
                 "and whispers. The cast, session settings and long-term memories are kept, and "
                 "no messages in the channel are deleted.\n\nThis cannot be undone.",
@@ -1740,7 +1742,7 @@ class MimicCog(EventListeners, commands.Cog):
 
     async def _confirm_teardown(self, interaction: discord.Interaction, run, status: str, label: str,
                                 warning: discord.Embed):
-        """`run(interaction)` behind a confirmation, for /forget and /end: both delete the
+        """`run(interaction)` behind a confirmation, for /refresh and /end: both delete the
         session from disk. One ephemeral message throughout -- the prompt, then `status`
         ticking, then the result `run` settles it to. No prompt when there is nothing to
         lose: no session, or an unstarted draft with nobody seated, which `/end` ends."""
@@ -1762,7 +1764,7 @@ class MimicCog(EventListeners, commands.Cog):
                                                 ephemeral=True)
 
     async def _refresh_now(self, interaction: discord.Interaction):
-        """The body of /forget, under `send_status`: it answers by settling the status."""
+        """The body of /refresh, under `send_status`: it answers by settling the status."""
         ch_id = interaction.channel_id
         held = await self._session_to_memorise(interaction)
         session = self.multi_profile_channels.get(ch_id)
@@ -1783,7 +1785,7 @@ class MimicCog(EventListeners, commands.Cog):
         session.is_hydrated = True
         session.unified_log = []
         # Derived from the log, and popped into the next reply: left, a whisper from
-        # before /forget reaches the first turn after it.
+        # before /refresh reaches the first turn after it.
         session.pending_whispers = {}
         # The queue is emptied below without a round, so no reaction it held is waiting.
         self.session_manager.forget_queued_reactions(session)
@@ -1813,7 +1815,7 @@ class MimicCog(EventListeners, commands.Cog):
         """This channel's session, hydrated, for `_memorise_held` once a teardown has
         emptied it: the turns since a seat's last memory are held nowhere else.
 
-        None without a key -- `/end` and `/forget` must work on a server with none,
+        None without a key -- `/end` and `/refresh` must work on a server with none,
         on a stuck session and with the API down; they just save nothing.
         """
         ch_id = interaction.channel_id
@@ -1826,7 +1828,7 @@ class MimicCog(EventListeners, commands.Cog):
             except Exception as e:
                 print(f"Hydrating {ch_id} before tearing it down failed: {e}")
                 return None
-        # A copy: /forget empties the live session's log. The seats are shared, so
+        # A copy: /refresh empties the live session's log. The seats are shared, so
         # their memory bookmarks still land on the session that keeps them.
         return dataclasses.replace(session) if session else None
 
@@ -2757,6 +2759,30 @@ class MimicCog(EventListeners, commands.Cog):
             return "-# Your vote is open: one click on **Vote on Top.gg**."
         return f"-# You've voted. Thank you! You can vote again <t:{int(expires)}:R>."
 
+    async def _post_topgg_count(self) -> bool:
+        """Tells the Top.gg listing how many servers the bot is in. Official instance only.
+
+        Just the count, no names. A refusal or a timeout is printed and left: the next run
+        sends a fresh count, so nothing is retried.
+        """
+        if not defaultConfig.TOPGG_TOKEN or not self.bot.user or self.bot.user.id != OFFICIAL_BOT_ID:
+            return False
+        try:
+            response = await get_shared_client().patch(
+                TOPGG_METRICS_API, json={"server_count": len(self.bot.guilds)},
+                headers={"Authorization": f"Bearer {defaultConfig.TOPGG_TOKEN}"}, timeout=10.0)
+        except httpx.HTTPError as e:
+            print(f"Top.gg server count not sent: {type(e).__name__}")
+            return False
+        if response.status_code != 204:
+            print(f"Top.gg server count refused: HTTP {response.status_code}")
+        return response.status_code == 204
+
+    @tasks.loop(minutes=TOPGG_POST_MINUTES)
+    async def topgg_count_task(self):
+        if self.has_lock:
+            await self._post_topgg_count()
+
     @app_commands.command(name="help", description="The manual, MimicGuide, and support tickets to the people who run this bot.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)
     async def help_slash(self, interaction: discord.Interaction):
@@ -2868,7 +2894,7 @@ class MimicCog(EventListeners, commands.Cog):
         adv_params = {k: v for k, v in adv_params.items() if v is not None}
         gen_config = {"temperature": temp, "top_p": top_p, "top_k": top_k, "_advanced_params": adv_params}
         
-        # The tab's Thinking and Hosts & Tier, for the asker's side, as the generator reads its own.
+        # The tab's Thinking and Hosts, for the asker's side, as the generator reads its own.
         settings = system_settings(self, "guide", self.user_settings.effective_provider(user_id))
 
         custom_error = p_config.get("error_response", "An error has occurred.")

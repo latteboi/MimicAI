@@ -165,7 +165,7 @@ class MediaDescriptionMixin:
             parts.append(MEDIA_DESCRIBER_CONTEXT.format(context=context))
         contents = [{"role": "user", "parts": parts}]
         # The chain the profile owner's provider ships, as their profile's own models are,
-        # with that side's thinking and Hosts & Tier from /mod.
+        # with that side's thinking and Hosts from /mod.
         side = self.cog.user_settings.effective_provider(owner_id)
         settings = system_settings(self.cog, "describer", side)
 

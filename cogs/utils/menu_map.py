@@ -166,12 +166,12 @@ _STATIC_DASHBOARDS = [
                 "Read Reactions, Image Generation and Whispers: Disabled, Admins only or Everyone; Text-to-Speech: On/Off",
                 "Anti-Repetition Critic, on its own screen: Off, Lexical, Full; Scope; Strictness; Lookback & "
                 "Persistence; a dropdown of the cast to leave characters out; Critic Instructions and Critic Model "
-                "(with Thinking and Hosts & Tier), greyed outside Full",
+                "(with Thinking and Hosts), greyed outside Full",
             ]),
             ("Proactivity", [
                 "Proactivity: On/Off (the quiet-channel round), Chance and Cooldown",
                 "AI Director: On/Off, Director Instructions, Director Model (opens Models for the AI Director "
-                "on the same message, with Back: Primary and Fallback, the API button, Browse and Hosts & Tier "
+                "on the same message, with Back: Primary and Fallback, the API button, Browse and Hosts "
                 "on OpenRouter, Thinking, Reset to Default)",
                 "Follow-ups: On/Off (characters coming back to someone later; works without Proactivity)",
             ]),
@@ -234,9 +234,9 @@ _STATIC_DASHBOARDS = [
             ("Prompts", ["Override the global system prompts, including CONTENT_POLICY, HARD_LIMITS and HELP_MODE_INJECTION",
                          "System Models: the attachment describer, content classifier, profile "
                          "generator and Ask MimicGuide (per provider preference), embeddings, System profiles and Gemini "
-                         "key checks; each tab's Primary and Fallback, with its Thinking and Hosts & Tier",
+                         "key checks; each tab's Primary and Fallback, with its Thinking and Hosts",
                          "System Models -> Auto · Free, Budget and Recommended: each tier's "
-                         "OpenRouter Primary and Fallback, with Thinking and Hosts & Tier for every "
+                         "OpenRouter Primary and Fallback, with Thinking and Hosts for every "
                          "profile on it"]),
             ("Docs", ["Edit the documentation shards backing Help Mode; re-embeds on save",
                       "Retrieval: the match thresholds for Help Mode and MimicGuide, and documents per reply"]),

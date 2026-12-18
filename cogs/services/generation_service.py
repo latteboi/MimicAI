@@ -698,7 +698,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
         async def _attempt(model_name, is_fallback):
             # `{}` reads as "high" in every adapter. Unset, a Director's note thinks at
-            # its slot's default, low. `pro` carries Director Model's Hosts & Tier.
+            # its slot's default, low. `pro` carries Director Model's Hosts.
             model = self.cog.api_service._instantiate_model(
                 model_name, guild_id, owner_id, system_instruction=instructions,
                 profile_settings=pro,

@@ -633,15 +633,27 @@ Gemini 3.8 reads its text verbatim, so it gets the reply with its actions as voc
 (`<sigh>`) and the Desk as one `speechMetadata.style` line; earlier models get the Desk itself.
 
 A text model can be **pinned to one endpoint** — a host at a tier, e.g.
-`google-vertex/global/priority` — from Models → Hosts & Tier (`OpenRouterHostView`),
-which also holds the profile's tier as the default for unpinned models. Bulk Manage stages the
+`google-vertex/global/priority` — from Models → Hosts (`OpenRouterHostView`, one screen: a line a
+slot, then model, sort and host dropdowns, Zero-retention and Hide Flex filters, Find Best Hosts).
+There is no profile-wide OpenRouter tier: a pin names its own, and an old `openrouter_service_tier`
+left in a profile is read by nothing. Find Best Hosts pins each model to the first of `rank_endpoints`:
+price of a typical turn with cache, speed and uptime, scored against the model's own listing, Flex
+included, among endpoints a server's `data_collection: deny` accepts: zero-retention ones
+(`catalogue.zdr_endpoints`, the only per-endpoint policy fact in the documented API) or hosts
+that have answered that model under `deny` (`note_served` in `openrouter_served.py`, written by
+`OpenRouterModel` on a successful reply and saved with the usage counts; OpenRouter only routes such a
+request to a host its policy accepts, so the reply is the proof, at no cost). None, no pin, and the
+reply says which models were left and which host was chosen and why (`why_best`). The listing is
+fetched with the bot owner's key, the only way OpenRouter sends latency and tokens per second. A
+model's hosts are sorted and filtered (`sort_endpoints`, `filter_endpoints`) into one dropdown, twenty
+to a page, with the pinned host's provider from `/providers` (`catalogue.provider`). Bulk Manage stages the
 same through `BulkOpenRouterHostView`, for slots with a model staged on them only, and apply
 merges those pins into each profile's rather than replacing them (`_BulkSession.pins`).
 Neither is offered on the Image or TTS tabs: only the chat adapter sends them. The endpoints come from `/models/{id}/endpoints`, asked on demand and kept ten
 minutes (`APIService.openrouter_endpoints`), never in the daily sync. A pin is stored sparse in
 `openrouter_endpoints`, keyed by model id because the factory never knows the slot, and pruned
-when its model leaves the profile. On the wire it is `provider.order` with fallbacks allowed,
-replacing `service_tier` for that model; the served host is recorded as `meta["served_by"]`.
+when its model leaves the profile. On the wire it is `provider.order` with fallbacks allowed, so a
+Flex host with no capacity routes on at standard rates; the served host is recorded as `meta["served_by"]`.
 
 `/audit` prices a turn from OpenRouter's invoice (`meta["cost"]`) where there is one,
 else from the rate table on `billable_output_tokens` — the reply plus Google's separately

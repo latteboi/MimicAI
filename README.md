@@ -44,7 +44,7 @@ then they argue.
 
 <!-- SCREENSHOT 2: 02-cast.png -->
 
-**Memory past a reset.** `/forget` clears the channel's conversation; what the character
+**Memory past a reset.** `/refresh` clears the channel's conversation; what the character
 remembers long-term survives it.
 
 <!-- SCREENSHOT 3: 03-memory.png -->

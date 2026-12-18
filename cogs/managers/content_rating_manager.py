@@ -13,8 +13,7 @@ from typing import Dict, List, Any, Optional, Tuple
 from ..utils.constants import (
     USERS_DIR, CLASSIFIER_KEYS, defaultConfig, DEFAULT_SAFETY_SETTINGS, CONTENT_RATING_LABELS, CONTENT_RATING_REASON_LABELS, DEFAULT_CONTENT_CLASSIFIER_PROMPT, REFUSAL_CONFIRMERS, UNREVIEWED_REFUSALS, CONTENT_RATING_UNRATED, CONTENT_RATING_PENDING, CONTENT_RATING_GENERAL, CONTENT_RATING_ADULT, CONTENT_RATING_REFUSED, PLACEMENT_REFUSALS, REFUSED_INDEX_FILE, CONTENT_RATING_CAPABILITIES, CONTENT_CAPABILITY_DENIALS, RATING_OUT_OF_DATE, UNKEPT_AVATAR)
 from ..utils.helpers import (
-    resolve_thinking_params, subscription_curated, system_model, system_settings, resolve_openrouter_endpoint,
-    resolve_openrouter_service_tier)
+    resolve_thinking_params, subscription_curated, system_model, system_settings, resolve_openrouter_endpoint)
 from ..utils import fixed_examples, lorebook
 from ..utils.discord_cdn import is_discord_attachment, signed_attachment_url
 from ..utils.http_client import get_capped, get_shared_client
@@ -578,7 +577,7 @@ class ContentRatingManager:
         Never a server's -- a profile is not owned by one -- and never the bot owner's: a
         user with no key gets no verdict, and the profile stays Pending. Built here rather
         than by the model factory, so only the two providers this loop knows are routed;
-        `/mod` offers no other, and the tab's thinking and Hosts & Tier are applied here
+        `/mod` offers no other, and the tab's thinking and Hosts are applied here
         too. A repeat is tried once, as `run_with_fallback` does.
         """
         attempts = []
@@ -623,7 +622,6 @@ class ContentRatingManager:
                 kwargs["safety_settings"] = DEFAULT_SAFETY_SETTINGS
             else:
                 kwargs["endpoint"] = resolve_openrouter_endpoint(settings, model_name)
-                kwargs["service_tier"] = resolve_openrouter_service_tier(settings)
             model = model_cls(**kwargs)
             # No sampling parameters: each model judges at its own defaults. Claude
             # takes none, and thinking refuses the greedy ones where a model does.

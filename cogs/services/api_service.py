@@ -27,7 +27,7 @@ from ..managers.storage_manager import IOManager
 from ..utils.blob_stream import InlineBlobExtractor, is_blob_sentinel, sentinel_path
 from ..utils.constants import SAFETY_SETTINGS, SERVICE_TIER_RATE_SHARE
 from ..utils.helpers import (_format_api_error, billable_output_tokens, is_real_model, subscription_allowed, system_settings,
-                            resolve_openrouter_endpoint, resolve_openrouter_service_tier,
+                            resolve_openrouter_endpoint,
                             resolve_google_service_tier,
                             google_thinking_caps, resolve_image_output_params,
                             resolve_image_tools, resolve_media_resolution,
@@ -325,7 +325,7 @@ class APIService:
         image_detail = resolve_openrouter_image_detail(p_settings)
         openrouter_media_res = resolve_openrouter_media_resolution(p_settings)
         # A MimicAI Auto model goes where the bot owner routed its tier, not the profile.
-        endpoint, service_tier = openrouter_routing(self.cog, p_settings, raw_model_name)
+        endpoint = openrouter_routing(self.cog, p_settings, raw_model_name)
 
         if policy_guild_id is not None and not conversation:
             raise TypeError("policy_guild_id is only read for a conversation")
@@ -344,11 +344,10 @@ class APIService:
             if on_subscription and f"OPENROUTER/{actual_name}" not in subscription_allowed(self.cog):
                 raise MissingKeyError(SUBSCRIPTION_MODEL_REFUSED)
             if on_subscription:
-                # The bot owner's Hosts & Tier for the subscription, never the profile's own:
+                # The bot owner's Hosts for the subscription, never the profile's own:
                 # what it sends is billed to the owner's account.
                 owned = system_settings(self.cog, SUBSCRIPTION_SETTINGS_KEY)
                 endpoint = resolve_openrouter_endpoint(owned, actual_name)
-                service_tier = resolve_openrouter_service_tier(owned)
             _refuse_if_resting(self.cog, api_key, actual_name)
             data_collection = (openrouter_data_collection(
                 self.cog.server_manager._get_server_index(str(policy_guild)) if policy_guild else None)
@@ -372,7 +371,7 @@ class APIService:
                 return _with_key_cooldown_tracking(self.cog, model, api_key, actual_name)
             server = ({**OPENROUTER_SERVER_TOOLS, "google_search": resolve_research_search(p_settings)}
                       if research else OPENROUTER_SERVER_TOOLS)
-            model = OpenRouterModel(actual_name, api_key=api_key, system_instruction=system_instruction, thinking_params=t_params, image_detail=image_detail, media_resolution=openrouter_media_res, service_tier=service_tier, data_collection=data_collection,
+            model = OpenRouterModel(actual_name, api_key=api_key, system_instruction=system_instruction, thinking_params=t_params, image_detail=image_detail, media_resolution=openrouter_media_res, data_collection=data_collection,
                                     endpoint=endpoint,
                                     tools=declarations(functions),
                                     server_tools=[server[k] for t in tools or () for k in t if k in server])
@@ -575,8 +574,14 @@ class APIService:
             return cached
         if not self._LISTABLE_MODEL_ID.fullmatch(key):
             return None
+        # The owner's key, when there is one: OpenRouter sends an endpoint's latency and tokens
+        # per second only to a request that carries a key. The listing itself is public, and
+        # the key goes to OpenRouter alone.
+        owner_key = self._owner_openrouter_key()
         try:
-            resp = await get_shared_client().get(ENDPOINTS_URL.format(key), timeout=10.0)
+            resp = await get_shared_client().get(
+                ENDPOINTS_URL.format(key), timeout=10.0,
+                headers={"Authorization": f"Bearer {owner_key}"} if owner_key else None)
         except httpx.HTTPError:
             return None
         endpoints = parse_endpoints(resp.content) if resp.status_code == 200 else None
@@ -862,6 +867,16 @@ class APIService:
                 rates.update({k: v for k, v in (previous or {}).items() if k.startswith("OPENROUTER/")})
                 print(f"Warning: Failed to fetch the OpenRouter catalogue: {e}")
 
+            # The hosts' own details, for the Hosts screen. Nothing else reads them, so a
+            # failure leaves yesterday's.
+            try:
+                providers_resp = await get_shared_client().get(
+                    "https://openrouter.ai/api/v1/providers", timeout=20.0)
+                if providers_resp.status_code == 200:
+                    await asyncio.to_thread(self.catalogue.apply_providers, providers_resp.content)
+            except Exception as e:
+                print(f"Warning: Failed to fetch the OpenRouter providers: {e}")
+
             # After the text listing, because its training check is what lets the image
             # listing mean anything -- see api/openrouter_image_catalogue. A failure here
             # leaves yesterday's image models in place and touches no text price.
@@ -940,6 +955,14 @@ class APIService:
             self.speech_catalogue.apply_listing, models_resp.content, endpoint_bodies,
             account_body, self.catalogue.training_current)
 
+    def _owner_openrouter_key(self) -> Optional[str]:
+        """The bot owner's OpenRouter key, or None where there is none."""
+        try:
+            return self.cog.storage_manager._get_api_key_for_user(
+                int(defaultConfig.DISCORD_OWNER_ID), "openrouter") or None
+        except (TypeError, ValueError):
+            return None
+
     async def _owner_model_listing(self, client, query: str = "limit=1000") -> Tuple[Optional[bytes], Optional[str]]:
         """`/models/user` as the bot owner's OpenRouter account sees it, or why there is none.
 
@@ -949,11 +972,7 @@ class APIService:
         No key is not a problem to log: that operator offers everyone else zero-retention
         models only, and their data policy screen says why.
         """
-        try:
-            key = self.cog.storage_manager._get_api_key_for_user(
-                int(defaultConfig.DISCORD_OWNER_ID), "openrouter")
-        except (TypeError, ValueError):
-            return None, None
+        key = self._owner_openrouter_key()
         if not key:
             return None, None
         try:

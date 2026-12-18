@@ -3935,7 +3935,7 @@ class SessionAuditView(PanelView):
                         # The projection is the rate table, which only knows standard
                         # rates for a listed model id. Say so when the profile has asked
                         # for a tier, rather than quoting a number the turn will not cost.
-                        pinned, tier = openrouter_routing(self.cog, p_cfg, prim_mod)
+                        pinned = openrouter_routing(self.cog, p_cfg, prim_mod)
                         # `_instantiate_model`'s test, not `model_provider`'s: a bare
                         # `google/...` id goes to OpenRouter.
                         name = str(prim_mod or "")
@@ -3949,9 +3949,6 @@ class SessionAuditView(PanelView):
                         elif pinned:
                             tier_note = (f"\n*(Priced at standard rates; this model is pinned to "
                                          f"`{pinned}`, so the billed figure may differ.)*")
-                        elif tier:
-                            tier_note = (f"\n*(Priced at standard rates; this model is sent at the "
-                                         f"`{tier}` tier, so the billed figure will differ.)*")
                         else:
                             tier_note = ""
                         embed.add_field(name="Financial Projection", value=f"Projected cost for next generation: `~${est_cost:.6f} USD`\n*({out_note})*{tier_note}", inline=False)

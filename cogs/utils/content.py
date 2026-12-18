@@ -249,7 +249,7 @@ HELP_CATEGORIES = {
             "**Short-Term Memory** is the running conversation. One shared transcript per session; each profile's view is derived from it at "
             "generation time, so private turns stay private. Depth is the profile's STM Length (0 - 200, 50 for a new profile), at "
             "`/profile manage` -> **Memory** -> **STM Parameters**. Higher is more coherent and more expensive; very high values can "
-            "dilute the model's adherence to its instructions. `/forget` clears it for the channel without touching anything persistent.\n\n"
+            "dilute the model's adherence to its instructions. `/refresh` clears it for the channel without touching anything persistent.\n\n"
             "**Always Read Synopsis**, on the same form and on by default, has the profile read a session's rolling synopsis however far "
             "back it was written. Off, it reads the synopsis only while it is still inside its STM, like any other turn -- which changes "
             "nothing unless its STM is shorter than the session's Compaction trigger (50 turns unless changed).\n\n"
@@ -385,7 +385,7 @@ HELP_CATEGORIES = {
             "**Seats.** Every seat is screened, one seated later included. Untick a character to leave it out -- for a deliberate "
             "catchphrase, say -- and its lines stop counting against the others too.\n\n"
             "**Full mode** has its own instructions (left at the default, they follow the bot-wide prompt) and its own models, "
-            "Thinking and Hosts & Tier under **Critic Model…**, both greyed in the other modes. Until v0.7.9 the critic was set per profile; those "
+            "Thinking and Hosts under **Critic Model…**, both greyed in the other modes. Until v0.7.9 the critic was set per profile; those "
             "settings are no longer read."
         ),
         "Response Modes and Delivery": (
@@ -699,7 +699,7 @@ HELP_CATEGORIES = {
             "contradict your Persona. On a reasoning model, try cutting instructions down rather than adding more.\n\n"
             "**Breaking character to be helpful.** Add an explicit negative constraint in Instructions. Assistant-tuned models need to be told.\n\n"
             "**Recalling irrelevant things.** Raise the LTM Relevance Threshold, or prune the archive at `/profile manage` -> Memory.\n\n"
-            "**Confused about who said what.** `/forget` clears the short-term buffer. In a large cast, raise STM Length so a full round fits "
+            "**Confused about who said what.** `/refresh` clears the short-term buffer. In a large cast, raise STM Length so a full round fits "
             "in context.\n\n"
             "**Talking about being an AI or leaking tags.** Usually a model that is not suited to roleplay. Try a different one."
         ),
@@ -707,12 +707,12 @@ HELP_CATEGORIES = {
             "**Profiles:** `/profile create`, `/profile generate`, `/profile manage`, `/profile list`, `/profile bulk manage`, `/profile hub`, "
             "`/chat`\n\n"
             "**Sessions:** `/session`, `/swap`, `/cast`, `/audit`, `/continue`\n\n"
-            "**In-channel:** `/whisper`, `/speak`, `/forget`, `/cancel`, `/end`, `/purge`, `/compact`\n\n"
+            "**In-channel:** `/whisper`, `/speak`, `/refresh`, `/cancel`, `/end`, `/purge`, `/compact`\n\n"
             "**Setup and data:** `/settings`, `/export`, `/import`, `/data`, `/terms`, `/privacy`, `/billing`, `/invite`, `/whoami`, `/viewavatar`\n\n"
             "**Documentation and support:** `/start` (guided setup), `/help` (this manual, MimicGuide and support tickets), `/news` (what changed in each release)\n\n"
             "**Support the project:** `/thanks` (Ko-fi, or vote and review on Top.gg)\n\n"
             "**Operator:** `/mod`, `/shutdown`\n\n"
-            "`/forget`, `/cancel`, `/end`, `/purge` (bar in a DM), `/memorise`, `/compact`, `/play stop`, `/session` and `/swap` require "
+            "`/refresh`, `/cancel`, `/end`, `/purge` (bar in a DM), `/memorise`, `/compact`, `/play stop`, `/session` and `/swap` require "
             "administrator permission — though an admin can set a channel to **Open casting**, which opens `/session` "
             "(Cast only) to everyone. `/mod` and `/shutdown` are bot-owner only, as is changing a server's data policy in `/data`."
         ),
@@ -913,7 +913,7 @@ WIZARD_TOUR = {
         "way the message says who authored it."
     ),
     "Memory": (
-        "**Short-term** is the recent transcript, a fixed number of turns. `/forget` clears it when a character "
+        "**Short-term** is the recent transcript, a fixed number of turns. `/refresh` clears it when a character "
         "gets stuck in a loop.\n\n"
         "**Long-term** is summarised memories retrieved by relevance. `/memorise` forces summarisation right now "
         "rather than waiting for the interval.\n\n"
@@ -1103,7 +1103,7 @@ DEFAULT_HELP_DOCS = {
     ),
     "apis/openrouter.txt": (
         "Requirements: An OpenRouter API key, pasted or made by 'Sign in with OpenRouter' (where the bot offers it), in `/start` or `/settings` -> API Keys.\n"
-        "MimicAI Auto: In Models -> Response, the OpenRouter tab's Browse dropdown lists up to three tiers first -- Auto · Free, Auto · Budget and Auto · Recommended -- each a Primary and a Fallback the bot owner picks in `/mod` and can change at any time. A profile on a tier runs whatever it names from its next reply, sent with the host and service tier the owner set for it rather than the profile's own Hosts & Tier. New profiles on OpenRouter start on Auto · Free, and a tier the owner has left empty is not offered. Choosing a tier sets the Primary and the Fallback; the Fallback can then be changed on its own. `/settings` -> Override Defaults, having no Browse dropdown, lists the tiers in the model dropdowns.\n"
+        "MimicAI Auto: In Models -> Response, the OpenRouter tab's Browse dropdown lists up to three tiers first -- Auto · Free, Auto · Budget and Auto · Recommended -- each a Primary and a Fallback the bot owner picks in `/mod` and can change at any time. A profile on a tier runs whatever it names from its next reply, sent with the host the owner set for it rather than the profile's own Hosts. New profiles on OpenRouter start on Auto · Free, and a tier the owner has left empty is not offered. Choosing a tier sets the Primary and the Fallback; the Fallback can then be changed on its own. `/settings` -> Override Defaults, having no Browse dropdown, lists the tiers in the model dropdowns.\n"
         "Capabilities: Allows users to access non-Google models like Anthropic's Claude, Meta's Llama, DeepSeek and xAI's Grok. OpenRouter models are also the only ones that honour the advanced sampling parameters (Min P, Top A, and the frequency, presence and repetition penalties).\n"
         "Cost and free models: One key covers every model, billed per token from an OpenRouter credit balance. Some models cost nothing to run -- DeepSeek V4 0731, and OpenRouter's own Free Models Router, which routes to a free model for you -- and they are supported like any other, including as a fallback model. Free or paid, you are only offered models some host is known to serve without training on what it is sent, so a free model here is not paying for itself with your conversations. This is why OpenRouter is the provider to connect first; add Google Gemini for Gemini's speech and image models.\n"
         "Web search and links: Native Grounding and URL Context on OpenRouter use OpenRouter's own web search and fetch tools. The model searches or opens a link when it decides to, through its provider's own search where it has one and Exa otherwise, and each search is billed to the OpenRouter balance. Web Search searches on the Grounding Summariser's model, which ships as Claude Haiku for anyone who prefers OpenRouter, through the profile's Search Engine: Exa, or Parallel at about a quarter of the cost.\n"
@@ -1281,9 +1281,9 @@ DEFAULT_HELP_DOCS = {
         "- Symptom: 'Other people in the channel can see my global chat.' Fix: They can, and that is by design -- the card is a normal message. The lock only stops them pressing the buttons. Run the command in a DM with the bot for a conversation nobody else can read; the history is the same one either way."
     ),
     "sessions/maintenance_commands.txt": (
-        "Commands: `/forget`, `/cancel`, `/end`, `/purge`, `/memorise`, `/compact`, `/continue`, `/cast`, `/audit`\n"
-        "Renamed in v0.8.10: `/session config` is now `/session`, `/session swap` is `/swap`, `/session view` is `/cast`, `/session audit` is `/audit`, `/trigger` is `/continue`, `/refresh` is `/forget`, `/suspend` is `/end` and `/profile global_chat` is `/chat`.\n"
-        "- `/forget`: Clears the short-term conversation buffer for this channel. Long-term memories and training examples are untouched. Use when a profile has become confused about recent events.\n"
+        "Commands: `/refresh`, `/cancel`, `/end`, `/purge`, `/memorise`, `/compact`, `/continue`, `/cast`, `/audit`\n"
+        "Renamed in v0.8.10: `/session config` is now `/session`, `/session swap` is `/swap`, `/session view` is `/cast`, `/session audit` is `/audit`, `/trigger` is `/continue`, `/suspend` is `/end` and `/profile global_chat` is `/chat`.\n"
+        "- `/refresh`: Clears the short-term conversation buffer for this channel. Long-term memories and training examples are untouched. Use when a profile has become confused about recent events.\n"
         "- `/cancel`: Administrators. Stops whatever generation or typing indicator is currently running in this channel. It aborts the round the whole channel is waiting on, which is why it is not open to everyone.\n"
         "- `/end`: Administrators. Ends the session in this channel and stops the bot responding until it is configured again.\n"
         ""
@@ -1308,7 +1308,7 @@ DEFAULT_HELP_DOCS = {
         "Limits: STM Length defines how many previous conversational turns are appended to the context window (0-200; a new profile starts at 50). Set it at `/profile manage` -> Memory -> STM Parameters.\n"
         "Synopsis: 'Always Read Synopsis', on the same form and on by default, has the profile read a session's rolling synopsis however far back it is. Off, the synopsis is read only while it is inside the profile's STM, like any other turn. That changes nothing unless the STM is shorter than the session's Compaction trigger (50 turns by default).\n"
         "Tradeoff: A longer buffer is more coherent and more expensive, and a very long one can dilute the model's adherence to its persona and instructions.\n"
-        "Command: `/forget` clears the buffer for the channel without deleting anything persistent.\n"
+        "Command: `/refresh` clears the buffer for the channel without deleting anything persistent.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'The profile has stopped following its instructions in a long conversation.' Fix: Lower the STM Length. A very long context crowds out system instructions.\n"
         "- Symptom: 'In a big cast, profiles do not see what other characters said.' Fix: Raise STM Length so at least one full round fits in the context window.\n"
@@ -1447,7 +1447,7 @@ DEFAULT_HELP_DOCS = {
         "Seats: every seat is screened, one seated later included. A character unticked is left out, and its lines stop counting against the others: the answer to a deliberate catchphrase.\n"
         "Variety hint: in lexical and full, a character whose last few replies all ended on a question, or all opened with an *action*, gets one line on its next turn suggesting it vary that, if it suits the character. No model call; about 35 tokens on that turn alone. `/audit` shows it.\n"
         "Tuning: strictness (lenient/normal/strict) sets how short a repeated phrase has to be to count; lookback is how many replies are read; persistence is how many further rounds a constraint stays in force.\n"
-        "Full mode: its instructions (blank follows the bot-wide ANTI_REPETITION prompt), models, Thinking and Hosts & Tier are on the same screen, greyed in the other modes.\n"
+        "Full mode: its instructions (blank follows the bot-wide ANTI_REPETITION prompt), models, Thinking and Hosts are on the same screen, greyed in the other modes.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'Replies became noticeably slower.' Fix: 'full' mode is an extra model call per message. Switch to 'lexical' to keep repetition screening at no latency cost."
     ),

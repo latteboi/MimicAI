@@ -2252,21 +2252,21 @@ _AUTO_TABS = tuple(
 _AUTO_CATEGORIES = {tab: tier for tab, _w, _d, tier, _slot in _AUTO_TABS}
 _AUTO_KEYS = frozenset(key for keys in AUTO_TIER_KEYS.values() for key in keys)
 _AUTO_NOTE = ("OpenRouter models only. Every profile on this tier runs your choice from its next "
-              "reply, sent with this tier's Hosts & Tier rather than its own, and any Thinking set "
+              "reply, sent with this tier's Hosts rather than its own, and any Thinking set "
               "here in place of its own.")
 _AUTO_UNSET_NOTE = (" A Primary of None stops offering the tier, and refuses the profiles already "
                     "on it until one is set.")
 _AUTO_SLOT_NOTES = {"grounding_rag_model": " Pick a model that calls the web search: one that "
                                            "answers without searching does so silently."}
 
-#: Why a tab greys its Thinking or Hosts & Tier: what its models are sent carries neither.
+#: Why a tab greys its Thinking or Hosts: what its models are sent carries neither.
 #: An embedding has no reasoning, and its OpenRouter hosts are chosen per task type
 #: (`embeddings._OPENROUTER_TASKS`), which a pin would override. A key check is a one-token
 #: ping on Google's API with the pasted key.
 _NO_THINKING = {"embedding": "Thinking: embeddings take none",
                 "key_check": "Thinking: a key check sends none"}
-_NO_HOSTS = {"embedding": "Hosts & Tier: fixed per task for embeddings",
-             "key_check": "Hosts & Tier: Google only"}
+_NO_HOSTS = {"embedding": "Hosts: fixed per task for embeddings",
+             "key_check": "Hosts: Google only"}
 
 
 async def _noop(interaction: discord.Interaction):
@@ -2295,7 +2295,7 @@ _SYSTEM_MODEL_NOTES = {
                   "check must be one an unbilled key is refused: an image model."),
     "subscription": ("Every text slot a MimicAI subscription pays for picks among these: the first "
                      "is the default Primary, the second the default Fallback. Thinking set here "
-                     "replaces a profile's own for its replies, and Hosts & Tier its own for every "
+                     "replaces a profile's own for its replies, and Hosts its own for every "
                      "call. Images are read, and profiles rated, by their own fixed models."),
     **{tab: _AUTO_NOTE + _AUTO_SLOT_NOTES.get(slot, "")
             + (" New profiles on OpenRouter start on this tier." if tier == "free" else _AUTO_UNSET_NOTE)
@@ -2438,10 +2438,10 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         elif self.category in _BY_PROVIDER_CATEGORIES:
             self._prune_pins()
 
-    # --- A tab's own Thinking and Hosts & Tier ---------------------------------
+    # --- A tab's own Thinking and Hosts ---------------------------------
 
     def _settings(self) -> Dict:
-        """This tab's thinking and Hosts & Tier, under a profile's key names: the System
+        """This tab's thinking and Hosts, under a profile's key names: the System
         profile's own config, else the file's entry for the tab -- under its audience's name
         where the tab ships a chain per preference. Read only; `_put_settings` writes."""
         if self.category == "system":
@@ -2540,7 +2540,7 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         add_button(self, "Thinking\u2026", think_cb, row=row,
                    style=discord.ButtonStyle.blurple if lit else discord.ButtonStyle.secondary)
 
-    # --- MimicAI Auto's Hosts & Tier -------------------------------------------
+    # --- MimicAI Auto's Hosts -------------------------------------------
 
     def _auto_tier(self) -> Optional[str]:
         return _AUTO_CATEGORIES.get(self.category)
@@ -2574,32 +2574,15 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
                     for n, m in enumerate(subscription_curated(self.cog, "primary_model"), start=1)]
         return [(key, wording, self._value(key)) for key, wording, _d in self._CATEGORY_KEYS[self.category]]
 
-    def _current_service_tier(self):
-        if not self._auto_tier():
-            return self._settings().get("openrouter_service_tier") or ""
-        return (self.cog.system_models.get(AUTO_SERVICE_TIERS_KEY) or {}).get(self._auto_tier()) or ""
-
-    def _set_service_tier(self, value):
-        if not self._auto_tier():
-            self._put_settings({"openrouter_service_tier": value})
-            return
-        tiers = dict(self.cog.system_models.get(AUTO_SERVICE_TIERS_KEY) or {})
-        if value:
-            tiers[self._auto_tier()] = value
-        else:
-            tiers.pop(self._auto_tier(), None)
-        self._put(AUTO_SERVICE_TIERS_KEY, tiers)
-
     def _add_openrouter_buttons(self, *, row: int):
-        """Hosts & Tier, on every tab -- greyed where the tab's models take none. Auto's are
+        """Hosts, on every tab -- greyed where the tab's models take none. Auto's are
         the owner's per tier; every other tab's are its own (ModHostView)."""
         if self.category in _NO_HOSTS:
             add_button(self, _NO_HOSTS[self.category], _noop, row=row, disabled=True)
             return
         auto = self._auto_tier() is not None
         pins = {"openrouter_endpoints": self._auto_pins()} if auto else self._settings()
-        lit = bool(self._current_service_tier()) or any(
-            resolve_openrouter_endpoint(pins, m) for m in self._pinnable_openrouter_models())
+        lit = any(resolve_openrouter_endpoint(pins, m) for m in self._pinnable_openrouter_models())
         self._add_hosts_button(row=row, view_cls=ModAutoHostView if auto else ModHostView, lit=lit)
 
     def _is_changed(self, key: str) -> bool:
@@ -2627,7 +2610,7 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         return target_config_key in self._NO_RETRY_KEYS
 
     def _tier_applies(self) -> bool:
-        """Never on the API row: every tab carries Hosts & Tier beside its Thinking, whatever
+        """Never on the API row: every tab carries Hosts beside its Thinking, whatever
         API it is browsing, so `_build_view` adds it."""
         return False
 
@@ -2782,8 +2765,8 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
             row += 1
 
         # Every tab but System Profiles has two rows left: the API row, then the tab's own
-        # Thinking and Hosts & Tier with Reset and Back. System Profiles has one for all of
-        # them, so its Ollama tab leaves off Hosts & Tier, which pins OpenRouter models, and
+        # Thinking and Hosts with Reset and Back. System Profiles has one for all of
+        # them, so its Ollama tab leaves off Hosts, which pins OpenRouter models, and
         # the Ollama Guide, which the profile's own Models offers, to fit Discord's five.
         last_row = row if self.category == "system" else row + 1
         crowded = self.category == "system" and self.view_mode == "ollama"
@@ -2926,18 +2909,10 @@ class ModThinkingView(ThinkingPickerMixin, PanelView):
 
 
 class ModHostView(OpenRouterHostView):
-    """Hosts & Tier for a System Models tab other than MimicAI Auto's: its own pins and Default
-    Tier, kept as a profile keeps them -- on the System profile itself, or in the file under
-    the tab (`helpers.system_settings`), where the describer, classifier and generator read
+    """Hosts for a System Models tab other than MimicAI Auto's: its own pins, kept as a profile
+    keeps them -- on the System profile itself, or in the file under the tab
+    (`helpers.system_settings`), where the describer, classifier and generator read
     them at the call."""
-
-    @property
-    def _TIER_REACH(self) -> str:
-        if self.parent.category == "system":
-            return OpenRouterHostView._TIER_REACH
-        if self.parent.category == "subscription":
-            return "Every subscription model, in place of a profile's own, wherever a subscription pays."
-        return "Every OpenRouter model on this tab, for every user it runs for."
 
     def _chosen(self, model_id: str) -> str:
         return resolve_openrouter_endpoint(self.parent._settings(), model_id) or self._AUTO
@@ -2955,11 +2930,10 @@ class ModHostView(OpenRouterHostView):
 
 
 class ModAutoHostView(OpenRouterHostView):
-    """Hosts & Tier for one MimicAI Auto tier, bot-wide: what every profile on it is sent
+    """Hosts for one MimicAI Auto tier, bot-wide: what every profile on it is sent
     with. Pins are the owner's, keyed by model id across the tiers as a profile's are
     across its slots, and read at the call by `helpers.openrouter_routing`."""
 
-    _TIER_REACH = "Both of this tier's models, for every profile on it, wherever a model is left on Auto."
 
     def _chosen(self, model_id: str) -> str:
         return (resolve_openrouter_endpoint({"openrouter_endpoints": self.parent._auto_pins()}, model_id)

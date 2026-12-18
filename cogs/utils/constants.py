@@ -383,23 +383,8 @@ UTILITY_FALLBACK_KEYS = {
     'training_analysis_model': 'training_analysis_fallback_model',
 }
 
-#: (stored value, wording, description). "" is the default tier and what every profile
-#: had before this existed, so absent and "" must read the same everywhere.
-#:
-#: Per profile rather than per slot because it is safe to: a model whose pool holds no
-#: endpoint at the tier routes normally at standard rates. Only
-#: `provider.allow_fallbacks: false` would make that an error, and nothing sends it.
-OPENROUTER_SERVICE_TIERS = (
-    ("", "Auto", "Let OpenRouter route. Standard rates."),
-    ("flex", "Flex", "Cheaper endpoints, slower, may report no capacity."),
-    ("priority", "Priority", "Faster endpoints, at a premium."),
-)
 
-#: The tiers that are actually sent. "" is absence, not a value.
-OPENROUTER_SERVICE_TIER_VALUES = frozenset(v for v, _l, _d in OPENROUTER_SERVICE_TIERS if v)
-
-#: Google's native `service_tier` (generateContent), the same shape. Its own key rather
-#: than OpenRouter's, because the two fail differently: Google's Flex answers 429/503 at
+#: Google's native `service_tier` (generateContent). Google's Flex answers 429/503 at
 #: capacity instead of routing at Standard (`GoogleRESTModel` retries it at Standard),
 #: and a key below Tier 2 is served Priority as Standard, silently (probed 2026-11-28).
 GOOGLE_SERVICE_TIERS = (
@@ -1278,10 +1263,9 @@ SYSTEM_MODEL_DEFAULTS.update((AUTO_TIER_KEYS['free', slot][0], OPENROUTER_FREE_R
                              for slot in AUTO_SLOT_PAIRS)
 SYSTEM_MODEL_DEFAULTS.update(zip(AUTO_TIER_KEYS['free', 'grounding_rag_model'],
                                  OPENROUTER_SHIPPED_MODELS['grounding_rag_model']))
-#: The owner's Hosts & Tier for Auto, in the System Models file: pins keyed by model id, as
-#: a profile's are, and a Default Tier per Auto tier. A profile's own never reach an Auto model.
+#: The owner's Hosts for Auto, in the System Models file: pins keyed by model id, as
+#: a profile's are. A profile's own never reach an Auto model.
 AUTO_ENDPOINTS_KEY = 'auto_endpoints'
-AUTO_SERVICE_TIERS_KEY = 'auto_service_tiers'
 
 #: The MimicAI subscription (cogs/managers/subscriptions): a capped OpenRouter key per
 #: subscriber on the operator's account, on the official instance only.
@@ -1310,7 +1294,7 @@ SUBSCRIPTION_DEEPSEEK_MODEL = 'OPENROUTER/deepseek/deepseek-v4.1-flash-1017'
 #: from `/mod` -> System Models -> Subscription Models replaces it: read through
 #: `helpers.subscription_curated`, never this.
 SUBSCRIPTION_TEXT_MODELS = (SUBSCRIPTION_DEEPSEEK_MODEL, CLAUDE_HAIKU_MODEL)
-#: That tab's entry in the System Models file: its `models`, Thinking and Hosts & Tier, under a
+#: That tab's entry in the System Models file: its `models`, Thinking and Hosts, under a
 #: profile's key names (`helpers.system_settings`).
 SUBSCRIPTION_SETTINGS_KEY = 'subscription'
 #: The only models a subscription runs, per category (Primary key), in order: the first two
@@ -3980,6 +3964,10 @@ TOPGG_LINKS = (("Vote on Top.gg", f"{TOPGG_URL}/vote"), ("Review on Top.gg", f"{
 #: Top.gg API v1, one user's latest vote: 404 when they have none active, else `expires_at`.
 #: Needs `defaultConfig.TOPGG_TOKEN`, the listing's project token (docs.top.gg/api/v1/votes).
 TOPGG_VOTE_API = "https://top.gg/api/v1/projects/@me/votes/{user_id}"
+#: Top.gg API v1, the listing's server count (PATCH, 204). The same project token, which needs
+#: the metrics-write permission as well as votes (docs.top.gg/api/v1/projects).
+TOPGG_METRICS_API = "https://top.gg/api/v1/projects/@me/metrics"
+TOPGG_POST_MINUTES = 30
 #: Under a profile just listed in the Public Library, beside `TOPGG_LINKS`.
 PUBLISHED_REVIEW_LINE = "-# Proud of it? A review on Top.gg helps others find MimicAI."
 

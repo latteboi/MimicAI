@@ -98,7 +98,7 @@ class _SlotPairView(ModelPickerMixin, PanelView):
         return target_config_key == self._KEYS[1][0]
 
     def _tier_applies(self) -> bool:
-        """No Hosts & Tier unless the pair's caller sends its settings as the model's config:
+        """No Hosts unless the pair's caller sends its settings as the model's config:
         a session pair's does (`_SessionPairView`)."""
         return False
 
@@ -214,19 +214,13 @@ class _SessionPairView(_SlotPairView):
     def _tab_footer(self) -> str:
         return "This session \u00b7 changes save as you make them"
 
-    # --- Hosts & Tier: each pair's caller hands `_settings()` to the model as its config ---
+    # --- Hosts: each pair's caller hands `_settings()` to the model as its config ---
 
     def _tier_applies(self) -> bool:
         return True
 
     def _pinnable_slots(self) -> List[tuple]:
         return [(key, wording, self._value(key)) for key, wording in self._KEYS]
-
-    def _current_service_tier(self):
-        return self._settings().get("openrouter_service_tier") or ""
-
-    def _set_service_tier(self, value):
-        self._put_settings({"openrouter_service_tier": value or None})
 
     def _current_google_tier(self):
         return self._settings().get("google_service_tier") or ""
@@ -235,8 +229,7 @@ class _SessionPairView(_SlotPairView):
         self._put_settings({"google_service_tier": value or None})
 
     def _add_openrouter_buttons(self, *, row: int):
-        lit = bool(self._current_service_tier()) or any(
-            resolve_openrouter_endpoint(self._settings(), m) for m in self._pinnable_openrouter_models())
+        lit = any(resolve_openrouter_endpoint(self._settings(), m) for m in self._pinnable_openrouter_models())
         self._add_hosts_button(row=row, view_cls=_SessionHostView, lit=lit)
 
     def _add_buttons(self, row: int):
@@ -271,10 +264,7 @@ class _SessionThinkingView(ModThinkingView):
 
 
 class _SessionHostView(ModHostView):
-    """/mod's Hosts & Tier screen, on a session pair: pins and a Default Tier kept beside its
-    models, which `openrouter_routing` reads when the pair's caller hands it that dict."""
-
-    _TIER_REACH = "Both of this pair's OpenRouter models, wherever one is left on Auto."
+    """/mod's Hosts screen, on a session pair: pins kept beside its models, which `openrouter_routing` reads when the pair's caller hands it that dict."""
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         """Keeps the pair's timer, and its opener's, alive while this occupies their message."""

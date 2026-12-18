@@ -479,7 +479,7 @@ class SessionCompactionMixin:
                 model_name, guild_id, session.config.owner_id,
                 system_instruction=system_instruction,
                 config_owner_id=session.config.owner_id,
-                # Summariser Model's Hosts & Tier.
+                # Summariser Model's Hosts.
                 profile_settings=session.config.compaction,
                 thinking_params=thinking)
             config = dict(GREEDY_SAMPLING)

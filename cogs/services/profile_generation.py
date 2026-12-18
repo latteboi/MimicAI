@@ -219,7 +219,7 @@ async def generate_draft(cog, user_id: int, concept: str,
     Raises ProfileGenerationError, and nothing else, for anything the user should be told.
     """
     primary, fallbacks = generator_models(cog, user_id)
-    # The generator tab's thinking and Hosts & Tier, from /mod, for the user's side --
+    # The generator tab's thinking and Hosts, from /mod, for the user's side --
     # whichever models their own defaults put in front of it.
     settings = system_settings(cog, "generator", cog.user_settings.effective_provider(user_id))
     default, temperature = TEMPLATES[template_key]

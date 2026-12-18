@@ -2,6 +2,7 @@
 
 Built from OpenRouter's documented API only: `/api/v1/models` (text output is its default
 filter), `/api/v1/endpoints/zdr`, and `/api/v1/models/user` read with the bot owner's key.
+`/api/v1/providers` is kept beside it, for the Hosts screen's notes on a host.
 
 That default filter matches text *among* a model's outputs, so image and audio models that
 also write arrive with the rest. Their records are kept -- the pricing table and a profile
@@ -42,6 +43,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 import orjson
 
 from ...managers.storage_manager import IOManager
+from .openrouter_served import load_served, served_pairs, served_version
 
 #: Snapshots older than this are dropped; Trending compares against the oldest one kept.
 TRENDING_WINDOW_DAYS = 7
@@ -89,6 +91,47 @@ class ModelInfo(NamedTuple):
     text_only: bool
     #: Unix time OpenRouter listed it; 0 in a record saved before this was kept.
     created: int = 0
+
+
+class Provider(NamedTuple):
+    """One host as `/api/v1/providers` describes it. Its slug is the first part of an endpoint's tag."""
+    slug: str
+    name: str
+    headquarters: str
+    datacenters: Tuple[str, ...]
+    #: https links only; anything else OpenRouter sent is dropped, as it is shown as a link.
+    privacy_url: Optional[str]
+    terms_url: Optional[str]
+    status_url: Optional[str]
+
+
+def _https_url(value) -> Optional[str]:
+    """`value` if it is a plain https URL a masked link can hold, else None."""
+    ok = isinstance(value, str) and value.startswith("https://") and len(value) <= 300
+    return value if ok and not any(c.isspace() or c in "<>()[]" for c in value) else None
+
+
+def parse_providers(body: Optional[bytes]) -> Optional[Dict[str, Provider]]:
+    """Every provider in one `/providers` body, by slug; None if it is unreadable."""
+    try:
+        data = orjson.loads(body or b"").get("data")
+    except (orjson.JSONDecodeError, AttributeError):
+        return None
+    if not isinstance(data, list):
+        return None
+    out = {}
+    for item in data:
+        if not isinstance(item, dict) or not isinstance(item.get("slug"), str):
+            continue
+        centres = item.get("datacenters")
+        out[item["slug"]] = Provider(
+            slug=item["slug"], name=str(item.get("name") or item["slug"])[:60],
+            headquarters=str(item.get("headquarters") or "")[:20],
+            datacenters=tuple(str(c)[:20] for c in centres[:8]) if isinstance(centres, list) else (),
+            privacy_url=_https_url(item.get("privacy_policy_url")),
+            terms_url=_https_url(item.get("terms_of_service_url")),
+            status_url=_https_url(item.get("status_page_url")))
+    return out or None
 
 
 class AuthorInfo(NamedTuple):
@@ -212,6 +255,13 @@ class OpenRouterCatalogue:
         self.history_path = os.path.join(data_dir, "openrouter_rank_history.json")
         #: The usage counter keeps the file name it has always had.
         self.usage_path = os.path.join(data_dir, "openrouter_models.json")
+        self.providers_path = os.path.join(data_dir, "openrouter_providers.json")
+        #: Hosts that have answered a model under `deny`, kept across restarts -- see
+        #: openrouter_endpoints.note_served. `_served_saved` is the version last written.
+        self.served_path = os.path.join(data_dir, "openrouter_served.json")
+        self._served_saved = 0
+        #: Hosts by slug, from the last `/providers` read that parsed.
+        self.providers: Dict[str, Provider] = {}
 
         self.models: Dict[str, ModelInfo] = {}
         self.updated_at: Optional[str] = None
@@ -228,6 +278,10 @@ class OpenRouterCatalogue:
         #: training, and whether the latest sync was one.
         self.training_checked_at: Optional[int] = None
         self.training_current = False
+        #: model id -> the tags of its zero-retention endpoints, from the last sync that read
+        #: OpenRouter's list; None until one has. The only per-endpoint evidence a host keeps
+        #: prompts out of training: the rest of its policy is not in the documented API.
+        self.zdr_tags: Optional[Dict[str, frozenset]] = None
 
         self.usage: Counter = Counter()
         self._usage_loaded = False
@@ -239,6 +293,14 @@ class OpenRouterCatalogue:
     def load(self) -> None:
         """Reads the saved catalogue, rank history and usage count."""
         self._load_usage()
+        load_served((IOManager.read_json(self.served_path) or {}).get("served"))
+        self._served_saved = served_version()
+        for record in (IOManager.read_json(self.providers_path) or {}).get("providers") or []:
+            try:
+                slug, name, hq, centres, *links = record
+                self.providers[slug] = Provider(slug, name, hq, tuple(centres), *links)
+            except (TypeError, ValueError):
+                continue
         data = IOManager.read_json(self.path) or {}
         if data.get("format") != CATALOGUE_FORMAT:
             return
@@ -251,6 +313,9 @@ class OpenRouterCatalogue:
                 continue
             models[info.id] = info
         self.training_checked_at = data.get("training_checked_at")
+        saved_zdr = data.get("zdr")
+        if isinstance(saved_zdr, dict):
+            self.zdr_tags = {m: frozenset(t) for m, t in saved_zdr.items() if isinstance(t, list)}
         if models:
             self._install(models, data.get("popular") or [], data.get("updated_at"),
                           IOManager.read_json(self.history_path) or {})
@@ -267,13 +332,17 @@ class OpenRouterCatalogue:
         """
         listing = orjson.loads(models_body).get("data") or []
         zdr_counts: Counter = Counter()
+        zdr_tags: Dict[str, set] = {}
         if zdr_body:
             try:
                 for endpoint in orjson.loads(zdr_body).get("data") or []:
                     if endpoint.get("model_id"):
                         zdr_counts[endpoint["model_id"]] += 1
+                        if isinstance(endpoint.get("tag"), str):
+                            zdr_tags.setdefault(endpoint["model_id"], set()).add(endpoint["tag"])
             except orjson.JSONDecodeError:
-                pass
+                zdr_counts.clear()
+                zdr_tags.clear()
 
         # Aliases are left out of the comparison: whether the account listing repeats them
         # says nothing about its privacy settings.
@@ -327,6 +396,8 @@ class OpenRouterCatalogue:
             return rates
         if without_training is not None:
             self.training_checked_at = int(time.time())
+        if zdr_tags:  # an unreadable or empty list leaves the last one standing
+            self.zdr_tags = {m: frozenset(t) for m, t in zdr_tags.items()}
 
         today = today or datetime.datetime.now(datetime.timezone.utc).date()
         history = IOManager.read_json(self.history_path) or {}
@@ -342,6 +413,7 @@ class OpenRouterCatalogue:
         updated_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
         IOManager.write_json({"format": CATALOGUE_FORMAT, "updated_at": updated_at, "popular": popular,
                               "training_checked_at": self.training_checked_at,
+                              "zdr": {m: sorted(t) for m, t in (self.zdr_tags or {}).items()},
                               "models": [list(info) for info in models.values()]}, self.path)
         IOManager.write_json(history, self.history_path)
         self._install(models, popular, updated_at, history)
@@ -409,6 +481,22 @@ class OpenRouterCatalogue:
         if used:
             return used, None
         return offered(self._popular), "Nothing listed here has been used on this bot yet, so this is OpenRouter's own ranking."
+
+    def apply_providers(self, body: Optional[bytes]) -> None:
+        """Takes a fresh `/providers` body and saves it; an unreadable one leaves the last."""
+        parsed = parse_providers(body)
+        if parsed:
+            self.providers = parsed
+            IOManager.write_json({"providers": [list(p) for p in parsed.values()]}, self.providers_path)
+
+    def provider(self, tag: str) -> Optional[Provider]:
+        """The host an endpoint tag belongs to (`deepinfra/fp4` is `deepinfra`), if listed."""
+        return self.providers.get(tag.split("/", 1)[0])
+
+    def zdr_endpoints(self, model_id: str) -> frozenset:
+        """The tags of `model_id`'s zero-retention endpoints; empty when it has none or none
+        has been read yet. A pin to one is never refused by a server's data policy."""
+        return (self.zdr_tags or {}).get(model_id, frozenset())
 
     def open_to_all(self, model_id: str) -> bool:
         """Whether anyone may be offered this model. An id the listing lacks is not judged."""
@@ -517,6 +605,9 @@ class OpenRouterCatalogue:
         return time.monotonic() - self._usage_flushed_at >= USAGE_FLUSH_INTERVAL_SECONDS
 
     def flush_usage(self) -> None:
+        if self._served_saved != served_version():
+            self._served_saved = served_version()
+            IOManager.write_json({"served": served_pairs()}, self.served_path)
         if not self._usage_dirty:
             return
         self._usage_dirty = False

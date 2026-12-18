@@ -20,11 +20,11 @@ from ...utils.constants import (
 )
 from ...utils.helpers import (
     refuse_unreadable_modality, resolve_openrouter_image_detail,
-    resolve_openrouter_service_tier,
 )
 from ...utils.http_client import get_openrouter_client, get_shared_client
 from .function_calls import (as_openai_tools, calls_forbidden, from_openrouter_message,
                              has_function_parts, openai_messages)
+from .openrouter_endpoints import note_served
 from .output_cap import output_cap, refused_output_cap
 from .rest_view import _BlobRef, _RestView
 from .streaming import (
@@ -197,7 +197,7 @@ class OpenRouterThoughtResponse:
 
 class OpenRouterModel:
     def __init__(self, model_name, api_key, system_instruction=None, thinking_params=None,
-                 image_detail=None, media_resolution=None, service_tier=None, data_collection=None, endpoint=None,
+                 image_detail=None, media_resolution=None, data_collection=None, endpoint=None,
                  tools=None, server_tools=None, **kwargs):
         self.model_name = model_name.replace("OPENROUTER/", "").replace("GOOGLE/", "")
         self.api_key = api_key
@@ -208,9 +208,6 @@ class OpenRouterModel:
         #: decide. A Gemini model is sent `media_resolution` instead (below), in Google's enum.
         self.image_detail = image_detail
         self.media_resolution = media_resolution
-        #: "flex", "priority" or None. Resolved once in `_instantiate_model` from the
-        #: profile, so every OpenRouter slot the profile uses asks for the same tier.
-        self.service_tier = service_tier
         #: An endpoint tag this model is pinned to (`google-vertex/global/priority`), or
         #: None. Resolved per model by `_instantiate_model` -- see
         #: resolve_openrouter_endpoint.
@@ -451,18 +448,11 @@ class OpenRouterModel:
         else:
             payload["reasoning"] = {"exclude": not include_thoughts, "effort": level}
 
-        # Set before the advanced splice, so an operator who puts `service_tier` in
-        # the advanced params still wins over the picker rather than being overwritten
-        # by it -- the same precedence every other key in that dict already has.
-        #
-        # A pin's tag names its tier, so the profile-wide tier gives way to it rather
-        # than asking for a second one alongside. Fallbacks stay allowed: a pinned flex
-        # endpoint that reports no capacity routes on at standard rates, as an unpinned
-        # flex request would, instead of failing the turn.
+        # A pin's tag names its tier. Fallbacks stay allowed: a pinned flex endpoint that
+        # reports no capacity routes on at standard rates instead of failing the turn.
+        # Set before the advanced splice, so an operator's own `provider` still wins.
         if self.endpoint:
             payload["provider"] = {"order": [self.endpoint], "allow_fallbacks": True}
-        elif self.service_tier:
-            payload["service_tier"] = self.service_tier
 
         if advanced:
             payload.update(advanced)
@@ -558,7 +548,7 @@ class OpenRouterModel:
             msg_obj = choice['message']
             usage_obj = data.get('usage', {})
 
-            return OpenRouterThoughtResponse(
+            response = OpenRouterThoughtResponse(
                 # A reply with no text (all reasoning, or a refusal) is `"content": null`,
                 # which a .get default does not catch -- and every caller strips `.text`.
                 msg_obj.get('content') or '',
@@ -574,6 +564,9 @@ class OpenRouterModel:
                 native_finish_reason=choice.get('native_finish_reason'),
                 annotations=msg_obj.get('annotations'),
             )
+            if self.data_collection == "deny":
+                note_served(self.model_name, response.served_by)
+            return response
         except httpx.RequestError as e:
             # httpx's ReadError and its kin carry no message: name the class instead.
             raise Exception(f"OpenRouter Network Error: {str(e) or type(e).__name__} "

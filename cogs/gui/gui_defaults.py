@@ -254,16 +254,9 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
                 if key not in self._NON_CHAT_MODEL_KEYS]
 
     def _add_openrouter_buttons(self, *, row: int):
-        """Hosts & Tier, onto DefaultsOpenRouterHostView.
-
-        The tier used to sit on this row as a cycling button of its own, because there
-        was no host list to put it beside: a preference held no model to ask OpenRouter
-        about. It does now -- a default model is a model -- and the two answer the same
-        question, so this screen asks it the same way both pickers do.
-        """
-        lit = self._current_service_tier() is not None or any(
-            resolve_openrouter_endpoint(self.defaults, m)
-            for m in self._pinnable_openrouter_models())
+        """Hosts, onto DefaultsOpenRouterHostView: a default model is a model, so it has hosts."""
+        lit = any(resolve_openrouter_endpoint(self.defaults, m)
+                  for m in self._pinnable_openrouter_models())
         self._add_hosts_button(row=row, view_cls=DefaultsOpenRouterHostView, lit=lit)
 
     #: This screen's fourth state is an absent default, not a pending one.
@@ -272,25 +265,15 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
     def _tier_cycle(self) -> tuple:
         return (None, "", "flex", "priority")
 
-    def _current_service_tier(self):
-        return self.defaults.get("openrouter_service_tier")
+    def _current_google_tier(self):
+        return self.defaults.get("google_service_tier")
 
-    def _set_service_tier(self, value):
+    def _set_google_tier(self, value):
         """`None` clears rather than stores, the same rule every other row here follows.
 
         A stored None would count towards "n of m settings customised" and would be
         written onto new profiles as a null, which is not what "I never chose" means.
         """
-        if value is None:
-            self._clear("openrouter_service_tier")
-        else:
-            self._save_changes("openrouter_service_tier", value)
-
-    def _current_google_tier(self):
-        return self.defaults.get("google_service_tier")
-
-    def _set_google_tier(self, value):
-        """Cleared on None, as `_set_service_tier` is."""
         if value is None:
             self._clear("google_service_tier")
         else:
@@ -398,11 +381,6 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
         if self.view_mode == "ollama":
             e.add_field(name="Ollama Host",
                         value=self._show(self.defaults.get("ollama_host_url")), inline=True)
-        if self.view_mode == "openrouter" and self._tier_applies():
-            tier = self.defaults.get("openrouter_service_tier")
-            e.add_field(name="Service Tier",
-                        value=("`Platform default`" if tier is None
-                               else f"`{self.tier_wording(tier)[1]}`"), inline=True)
         self._add_openrouter_details(
             e, [(labels.get(key, w), self.defaults.get(key)) for key, w, _d in slots])
         return e
@@ -651,7 +629,7 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
 
 
 class DefaultsOpenRouterHostView(OpenRouterHostView):
-    """The Hosts & Tier screen for My Defaults: a pin and a tier as standing preferences.
+    """The Hosts screen for My Defaults: a pin and a tier as standing preferences.
 
     A pin is an ordinary defaultable key (`openrouter_endpoints`), so it is stored and
     cleared here exactly as a model choice is -- which is why this screen needs none of
@@ -662,31 +640,14 @@ class DefaultsOpenRouterHostView(OpenRouterHostView):
     pin removed takes the key with it.
     """
 
-    _TIER_REACH = ("Every OpenRouter text model a profile you make from now on leaves on "
-                   "Auto, on every tab.")
-
     def _choose(self, model_id: str, chosen: str):
         super()._choose(model_id, chosen)
         if not self.parent.defaults.get("openrouter_endpoints"):
             self.parent._clear("openrouter_endpoints")
 
-    def _tier(self):
-        value, wording, desc = super()._tier()
-        if value is None:
-            # The base's None is the bulk screen's "not part of the changeset". Here it
-            # is the absence every other row on this screen means by it.
-            desc = "New profiles follow the bot's own tier, including if it changes."
-        return value, wording, desc
-
-    def _head_options(self, chosen: str, tier, tier_wording: str):
-        options = super()._head_options(chosen, tier, tier_wording)
-        if tier is None:
-            options[0].description = "Any host, at the bot's own tier."
-        return options
-
     def _no_host(self, value) -> tuple:
         if value is None:
-            return ("`Platform default` — set a model on this slot to choose the host it "
+            return ("`Platform default`. Set a model on this slot to choose the host it "
                     "is sent to.", "no default model on this slot")
         return super()._no_host(value)
 

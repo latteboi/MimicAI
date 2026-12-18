@@ -92,6 +92,9 @@ class EventListeners:
             if not self.api_service.pricing_sync_task.is_running():
                 self.api_service.pricing_sync_task.start()
 
+            if not self.topgg_count_task.is_running():
+                self.topgg_count_task.start()
+
             if self.subscriptions.enabled and not self.subscriptions.hourly_reconcile_task.is_running():
                 self.subscriptions.hourly_reconcile_task.start()
             
@@ -876,7 +879,7 @@ class EventListeners:
                     # Only a trigger still waiting can be withdrawn -- see cancel_queued_reaction.
                     withdrew = self.session_manager.cancel_queued_reaction(session, (payload.message_id, emoji_str))
                 # Withdrawing nothing still takes the bot's copy off. A press dropped without
-                # running (/cancel, /forget, a 🔁 that timed out) left it there, and
+                # running (/cancel, /refresh, a 🔁 that timed out) left it there, and
                 # nothing else will ever clear it.
                 try:
                     channel = self.bot.get_channel(payload.channel_id)
@@ -1377,6 +1380,7 @@ class EventListeners:
         self.bot.tree.remove_command(self.delete_ctx_menu.name, type=self.delete_ctx_menu.type)
         
         self.refresh_lock_task.cancel()
+        self.topgg_count_task.cancel()
         self.session_manager.evict_inactive_sessions_task.cancel()
         self.profile_manager.hourly_self_repair_task.cancel()
         self.subscriptions.hourly_reconcile_task.cancel()
