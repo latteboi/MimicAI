@@ -3120,20 +3120,23 @@ TYPING_CURSOR_NOTES = {
 #: words as the pace allows each edit. A stored `line`, retired, reads as `sentence`.
 TYPING_MODES = ('sentence', 'word')
 
-#: The least time between two typing edits of one reply, with one edit in flight at a time,
-#: and between two Live Preview edits (`HeartbeatMixin._preview_due`): a seat does one or the other.
-#: 60 a minute: under the commonly reported per-webhook figure (5 per 2 s), past the
-#: per-channel one (30 a minute) if edits count against it, which nobody has confirmed: on
-#: trial, and back to 2.0 if dev logs `is rate limited`. Discord publishes only the global
-#: 50 a second; discord.py waits out a drained bucket, which only makes the typing chunkier
-#: for a moment. DOCS/STREAMING_TYPING_PLAN.md.
+#: The least time between two typing edits of one reply, counted from when the last one
+#: finished (one in flight at a time), and between two Live Preview edits
+#: (`HeartbeatMixin._preview_due`): a seat does one or the other. A child bot's: its edits
+#: have a bucket of their own, 5 refilling about one a second (prod_tests/typing_rate_probe.py,
+#: 2026-12-19: 0.5 s drew 429s within ten edits, 1 s held at 3 left).
 TYPING_EDIT_SECONDS = 1.0
+#: A webhook's typing edits. Its bucket was 5 a second, shared by posts and edits -- every
+#: profile in the channel speaks through it -- and held at 3 left or more at ~2.2 edits a
+#: second (same probe). Lower would delay the next seat's placeholder, not speed the typing.
+WEBHOOK_TYPING_EDIT_SECONDS = 0.5
 
 #: Realistic Typing's speed, in characters a second, and the longest one sentence may take.
 #: Neither sets how often Discord is called (`TYPING_EDIT_SECONDS` does): the floor keeps
 #: the text moving on every edit, the ceiling is where typing becomes posting, and the
 #: delay cap holds a full message to ~100 s, since seats speak one after another. A max
-#: delay under the edit interval could not be seen, so the interval is its floor. The modal
+#: delay under the edit interval could not be seen, so the interval is its floor -- a child
+#: bot's, the slower, so one setting reads the same on both transports. The modal
 #: refuses values outside them; the pacer clamps on read, for values stored before.
 LIMIT_TYPING_CPS = (10.0, 200.0)
 LIMIT_TYPING_MAX_DELAY = (TYPING_EDIT_SECONDS, 5.0)

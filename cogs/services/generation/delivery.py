@@ -4,7 +4,8 @@ import asyncio
 import discord
 from typing import Optional, List, Tuple
 
-from ...utils.constants import PLACEHOLDER_EMOJI, PROFILE_MESSAGE_MAX_LENGTH, STATUS_THINKING
+from ...utils.constants import (PLACEHOLDER_EMOJI, PROFILE_MESSAGE_MAX_LENGTH, STATUS_THINKING, TYPING_EDIT_SECONDS,
+                               WEBHOOK_TYPING_EDIT_SECONDS)
 from ...utils.helpers import (_yield_message_chunks, default_profile_avatar_url, expand_server_emojis,
                               tighten_line_spacing, upload_too_large)
 from ._shared import _strip_neuro_update_and_scrub
@@ -63,14 +64,16 @@ class DeliveryMixin:
         reply shows as it streams (`_attempt_reply`'s `typing_source`). Its task is the
         container's `typing_task`; the caller hands it the final text (`TypingSource.finish`).
 
-        The turn's placeholder becomes the reply's first message (`take`), and comes back
-        when a round that called a function takes its text back (`give_back`) -- with the
-        status line, until the next round writes. A child bot's placeholder comes down
-        instead and the reply is posted: an edit would leave its "typing..." showing.
+        The turn's placeholder comes down as the reply's first message is posted (`take`):
+        edited into the reply, it sat above whatever was said while the round settled and
+        generated, the messages it answers. The first message becomes the placeholder when
+        a round that called a function takes its text back (`give_back`) -- with the status
+        line, until the next round writes.
 
         `preview`, the Live Preview with typing off: the reply streams into the
         placeholder's status writes (`state_container['preview']`, signed as the seat), and
-        is written whole once final (`at_once`).
+        is written whole into it once final (`at_once`) -- posted afresh, the text would
+        vanish and come back. A child bot's still comes down: an edit leaves "typing...".
         """
         bot_id = participant.get('bot_id') if participant.get('method') == 'child_bot' else None
         signer = (owner_id, profile_name)
@@ -99,10 +102,15 @@ class DeliveryMixin:
                 state_container['typing_owns'] = True
             await self._await_turn_feedback(state_container)
             msg_id, state_container['msg_a_id'] = state_container.get('msg_a_id'), None
-            if msg_id and bot_id:
-                await self._safe_delete_placeholder(channel, msg_id, bot_id=bot_id)
-                return None
-            return msg_id
+            if msg_id and preview and not bot_id:
+                return msg_id
+            if msg_id:
+                # Alongside the first post, not ahead of it: where the reply lands does
+                # not depend on when the placeholder goes.
+                task = asyncio.ensure_future(self._safe_delete_placeholder(channel, msg_id, bot_id=bot_id))
+                self.cog.background_tasks.add(task)
+                task.add_done_callback(self.cog.background_tasks.discard)
+            return None
 
         async def give_back(message):
             async with lock:
@@ -114,7 +122,8 @@ class DeliveryMixin:
                     self._status_line(STATUS_THINKING, time.monotonic() - started))
 
         pacer = TypingPacer(TypingSource(scrub, lead, dress), pace, post, edit, delete,
-                            take=take, give_back=give_back, files=files, at_once=preview)
+                            take=take, give_back=give_back, files=files, at_once=preview,
+                            edit_seconds=TYPING_EDIT_SECONDS if bot_id else WEBHOOK_TYPING_EDIT_SECONDS)
         if preview:
             state_container['preview'] = (pacer.source, signer)
         # For the speech status under the reply once it is typed (`_edit_placeholder_status`).
@@ -278,7 +287,8 @@ class DeliveryMixin:
             post, edit, delete = self._webhook_transport(
                 channel, custom_display_name_to_use, custom_avatar_url_to_use, signer, embeds=embeds)
             pacer = TypingPacer(TypingSource.whole(content), typing_pace(profile_data_to_use, PLACEHOLDER_EMOJI),
-                                post, edit, delete, files=(lambda: [file]) if file else None)
+                                post, edit, delete, files=(lambda: [file]) if file else None,
+                                edit_seconds=WEBHOOK_TYPING_EDIT_SECONDS)
             try:
                 sent_messages_list = await pacer.run()
             except asyncio.CancelledError:
@@ -303,6 +313,9 @@ class DeliveryMixin:
         # Short of 2000 on purpose: any message a profile sends can be edited, and the
         # edit adds a line (PROFILE_MESSAGE_MAX_LENGTH).
         for chunk in _yield_message_chunks(content, PROFILE_MESSAGE_MAX_LENGTH):
+            if not is_first_chunk:
+                # Between chunks only: after the last, it held up everything the turn does next.
+                await asyncio.sleep(0.5)
             current_target_to_edit = target_message_to_edit if is_first_chunk else None
             current_reply_to = reply_to if is_first_chunk else None
             current_store_prompt = store_prompt_for_id if is_first_chunk else None
@@ -368,7 +381,6 @@ class DeliveryMixin:
                     self.cog.message_id_to_original_prompt[sent_message_part.id] = store_prompt_for_id
 
             is_first_chunk = False
-            await asyncio.sleep(0.5)
 
         return sent_messages_list
 

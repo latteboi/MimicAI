@@ -526,7 +526,9 @@ class HeartbeatMixin:
 
         async def heartbeat_loop():
             try:
-                # Immediate initial update
+                # A second first: every profile in a channel shares one webhook, and an
+                # edit sent now takes a turn from the rate limit the reply's post needs.
+                await asyncio.sleep(1.0)
                 elapsed = time.monotonic() - start_time_mono
                 label = state_container.get('phase_label') or "Sending"
                 sending_text = self._status_line(label, elapsed)

@@ -16,8 +16,8 @@ and its max delay, and starts once it has arrived and the one before it has fini
     begins[k]   = max(arrived[k], finishes[k-1])
     finishes[k] = begins[k] + takes[k]
 
-How often Discord is called is not the pace's: writes are `TYPING_EDIT_SECONDS` apart at
-least, one at a time.
+How often Discord is called is not the pace's: writes are the transport's interval apart
+at least (`edit_seconds`), one at a time.
 """
 import asyncio
 import bisect
@@ -37,8 +37,10 @@ sleep = asyncio.sleep
 
 #: The least time a unit takes, however short.
 _UNIT_FLOOR = 0.5
-#: How long an idle pacer gathers new text before reading it: a scrub a second at most.
-_IDLE_GATHER = 1.0
+#: How long an idle pacer gathers new text before reading it: two scrubs a second at most.
+#: It is also the wait before the first text shows. A read cost ~0.07 ms on dev for a
+#: 12,000-character reply in paragraphs, ~2.7 ms as one paragraph (prod_tests/typing_read_bench.py).
+_IDLE_GATHER = 0.5
 #: The longest the pacer sleeps without looking whether its text was taken back.
 _TAKE_BACK_CHECK = 0.5
 #: Discord's Unknown Message: someone deleted a message the reply is being typed into.
@@ -134,11 +136,17 @@ def _shut_ends(text: str, ends: List[int]) -> List[int]:
             lower = lower or text.lower()
             close = lower.find('</' + m.group(1).lower(), m.end())
             blocks.append((m.start(), len(text) if close == -1 else close))
+    # Found once and looked up: an `rfind` back from each end was quadratic in a reply with
+    # no `<`, and one with no line break is read whole every time (prod_tests/typing_read_bench.py).
+    opens = [m.start() for m in re.finditer('<', text)]
+    closes = [m.start() for m in re.finditer('>', text)]
     shut = []
     for end in ends:
-        last = text.rfind('<', 0, end)
+        k = bisect.bisect_left(opens, end)
+        last = opens[k - 1] if k else -1
+        g = bisect.bisect_left(closes, last)
         if (text[end - 1] != '>' and not (last != -1 and _TAG_STARTED.match(text, last)
-                                          and '>' not in text[last:end])
+                                          and not (g < len(closes) and closes[g] < end))
                 and not any(start < end <= close for start, close in blocks)):
             shut.append(end)
     return shut
@@ -393,6 +401,7 @@ class TypingPacer:
 
     `at_once`: nothing until the reply is final, then all of it in one write. A Live
     Preview's reply, which streams into the placeholder's preview meanwhile (`preview`).
+    `edit_seconds`: the least time between writes, the transport's rate limit allowing.
     """
 
     def __init__(self, source: TypingSource, pace: Pace,
@@ -401,8 +410,9 @@ class TypingPacer:
                  delete: Callable[[Any], Awaitable[Any]], *,
                  take: Optional[Callable[[], Awaitable[Any]]] = None,
                  give_back: Optional[Callable[[Any], Awaitable[Any]]] = None,
-                 files: Optional[Callable[[], list]] = None, at_once: bool = False):
-        self.at_once = at_once
+                 files: Optional[Callable[[], list]] = None, at_once: bool = False,
+                 edit_seconds: float = TYPING_EDIT_SECONDS):
+        self.at_once, self.edit_seconds = at_once, edit_seconds
         self.source, self.pace = source, pace
         self.post, self.edit, self.delete = post, edit, delete
         self.take, self.give_back, self.files = take, give_back, files
@@ -453,7 +463,7 @@ class TypingPacer:
             n = len(target) if self.at_once else _revealed(units, target, now, pace.word)
             done = whole and n >= len(target)
             wanted = target[:n] != self.shown or (done and not self.bare)
-            if wanted and (last_write is None or now >= last_write + TYPING_EDIT_SECONDS):
+            if wanted and (last_write is None or now >= last_write + self.edit_seconds):
                 await self._render(target[:n], done)
                 last_write = clock()
                 wanted = False
@@ -462,7 +472,7 @@ class TypingPacer:
             # Written or not, the next write waits out the interval.
             due = None if wanted else _next_change(units, target, n, now, pace.word)
             if last_write is not None and (wanted or due is not None):
-                due = max(due or 0.0, last_write + TYPING_EDIT_SECONDS)
+                due = max(due or 0.0, last_write + self.edit_seconds)
             await self._pause(due, epoch)
 
     async def _pause(self, due: Optional[float], epoch: int) -> None:
