@@ -12,7 +12,7 @@ from ..utils.constants import (
     defaultConfig, PATTERN_SPEAKER_CLOSE, REACTION_NAMES_SHOWN, REPLY_IN_VIEW,
     REPLY_QUOTE_CHARS, REPLY_UNAVAILABLE, ROUND_EXEMPT_USER_CHARS, ROUND_EXEMPT_USER_TURNS,
 )
-from ..utils.helpers import (TURN_TIME_FORMAT, _resolve_zoneinfo, always_reads_synopsis,
+from ..utils.helpers import (CUSTOM_EMOJI_PATTERN, TURN_TIME_FORMAT, _resolve_zoneinfo, always_reads_synopsis,
                              resolve_grounding_mode, resolve_url_mode, restamp_turn,
                              split_turn, turn_posted_at)
 from .session_state import Session
@@ -168,7 +168,8 @@ def render_reply(reply: Dict[str, Any], clock, tags: Dict[str, int], find) -> st
                     f"{chr(10).join(files) or REPLY_IN_VIEW}\n</reply_context>")
         speaker = f"{match.group(1)} [ID: {match.group(2)}]" if match else "Unknown"
         moment = turn_posted_at(target)
-        quote = reply_quote(PATTERN_SPEAKER_CLOSE.sub("", content.partition("\n")[2]))
+        quote = reply_quote(CUSTOM_EMOJI_PATTERN.sub(
+            r":\1:", PATTERN_SPEAKER_CLOSE.sub("", content.partition("\n")[2])))
     else:
         speaker = reply.get("speaker") or "Unknown"
         try:
@@ -418,7 +419,10 @@ def build_history_for_participant(full_log: List[Dict], bot_pid: str, p_settings
         inline_synopsis = next((t for t in reversed(log_slice) if t.get("type") == "synopsis"), None)
     for turn in log_slice:
         if turn.get("is_hidden") or (hide_folded and turn.get("compacted")): continue
-        content = restamp_turn(turn.get("content") or "", turn_posted_at(turn), clock)
+        # A reply is logged as posted (`<a:name:id>`), but read as Server Context writes it,
+        # `:name:`, as people's turns already are: shown the markup, a model copies its ID.
+        content = CUSTOM_EMOJI_PATTERN.sub(r":\1:", restamp_turn(turn.get("content") or "",
+                                                                 turn_posted_at(turn), clock))
 
         turn_type = turn.get("type")
         # Not conversation. By default a synopsis is standing context injected into

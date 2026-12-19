@@ -1,5 +1,5 @@
 """The optional native media library, `native/mimic_media` (Rust): an animated GIF or WebP
-as one PNG sheet of its frames, for a model to read; and a PNG too large to post as a JPEG.
+as one PNG sheet of its frames, for a model to read; and a PNG too large to post as a JPEG; and the colour an avatar reads as.
 
 Loaded once, at import, with stdlib ctypes -- `CDLL`, never `PyDLL`: only `CDLL` releases
 the GIL for the call. Not built, failing to load, or built for another ABI version, it is
@@ -16,13 +16,13 @@ import struct
 import tempfile
 import threading
 import zlib
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Tuple
 
 from .constants import LIMIT_GIF_FRAME_PIXELS
 
 #: The library's own `ABI_VERSION`. ctypes checks no signatures: a library built from older
-#: source and called with these argument lists is memory corruption, not an error. 2: WebP. 3: png_to_jpeg.
-ABI_VERSION = 3
+#: source and called with these argument lists is memory corruption, not an error. 2: WebP. 3: png_to_jpeg. 4: dominant_colour.
+ABI_VERSION = 4
 LIBRARY = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "native", "mimic_media", "target", "release",
@@ -59,7 +59,9 @@ def _load():
         lib.gif_sheet_distinct.argtypes = [vp, sz, _U32, _U32, u64, vp, sz, _U32P, _U32P, _U32P, _U32P, _U32P]
         lib.gif_frame.argtypes = [vp, sz, _U32, vp, sz]
         lib.png_to_jpeg.argtypes = [vp, sz, ctypes.c_char_p, sz, _U32]
-        for f in (lib.gif_info, lib.gif_sheet, lib.gif_sheet_distinct, lib.gif_frame, lib.png_to_jpeg):
+        lib.dominant_colour.argtypes = [ctypes.c_char_p, sz, _U32P, _U32P]
+        for f in (lib.gif_info, lib.gif_sheet, lib.gif_sheet_distinct, lib.gif_frame, lib.png_to_jpeg,
+                  lib.dominant_colour):
             f.restype = ctypes.c_int32
         return lib
     except (OSError, AttributeError) as e:  # AttributeError: a library from before the handshake
@@ -131,6 +133,17 @@ def png_to_jpeg(path: str) -> Optional[str]:
         print(f"JPEG: none for an oversized picture (code {rc}).")
         return None
     return jpeg_path
+
+
+def dominant_colour(data: bytes) -> Optional[Tuple[int, bool]]:
+    """(0xRRGGBB, has a hue) for the PNG, GIF or WebP in `data`, or None: no library, or a
+    picture it cannot read (a JPEG among them). Blocking: run it in a thread."""
+    if LIB is None:
+        return None
+    rgb, chromatic = _U32(), _U32()
+    with _ONE_AT_A_TIME:
+        rc = LIB.dominant_colour(data, len(data), ctypes.byref(rgb), ctypes.byref(chromatic))
+    return (rgb.value, bool(chromatic.value)) if rc == 0 else None
 
 
 def _sheet(lib, data: int, size: int, first_only: bool) -> Optional[Sheet]:

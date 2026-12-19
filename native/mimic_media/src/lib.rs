@@ -11,14 +11,15 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+mod colour;
 mod jpeg;
 mod webp;
 
 /// Bumped on any change to an export's arguments or meaning. ctypes checks no signatures:
 /// an old library called with a new argument list is memory corruption, not an error, so
 /// the loader refuses a library whose number is not its own. 2: WebP as well as GIF.
-/// 3: `png_to_jpeg`.
-const ABI_VERSION: u32 = 3;
+/// 3: `png_to_jpeg`. 4: `dominant_colour`.
+const ABI_VERSION: u32 = 4;
 
 #[no_mangle]
 pub extern "C" fn mimic_abi_version() -> u32 {
@@ -547,6 +548,33 @@ pub extern "C" fn png_to_jpeg(data: *const u8, len: usize, out: *const u8, out_l
     guarded(|| {
         let path = std::str::from_utf8(path).map_err(|_| E_ARGS)?;
         jpeg::convert(d, path, quality as u8)
+    })
+}
+
+/// The colour a PNG, GIF or WebP reads as (`colour::pick`), a GIF or WebP by its first frame:
+/// 0xRRGGBB in `out_rgb`, and in `out_chromatic` 1 if it has a hue, 0 if it is grey.
+#[no_mangle]
+pub extern "C" fn dominant_colour(data: *const u8, len: usize, out_rgb: *mut u32, out_chromatic: *mut u32) -> i32 {
+    if data.is_null() || out_rgb.is_null() || out_chromatic.is_null() {
+        return E_ARGS;
+    }
+    let d = unsafe { std::slice::from_raw_parts(data, len) };
+    guarded(|| {
+        let picked = if d.starts_with(b"\x89PNG") {
+            colour::pick(colour::png_pixels(d)?.into_iter())?
+        } else {
+            let a = Anim::parse(d)?;
+            let mut picked = Err(E_FORMAT);
+            a.render(&[0], MAX_DECODED_PIXELS as usize, |_, canvas| {
+                picked = colour::pick(canvas.iter().map(|px| px.to_le_bytes()));
+            })?;
+            picked?
+        };
+        unsafe {
+            *out_rgb = picked.0;
+            *out_chromatic = picked.1 as u32;
+        }
+        Ok(())
     })
 }
 

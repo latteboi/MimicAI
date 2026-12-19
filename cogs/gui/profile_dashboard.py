@@ -14,7 +14,7 @@ from ..utils.helpers import (
     resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash, is_guide, is_shipped_ltm_prompt)
 from ..utils.bonds import describe as describe_bond
 from ..utils.birthdays import MONTH_NAMES, valid_birthday
-from ..utils import fixed_examples, lorebook
+from ..utils import accent, fixed_examples, lorebook
 
 
 def choice(value: Any) -> str:
@@ -225,7 +225,8 @@ class ProfileDashboard:
          held, appearance_data, enforced, (verdict, verdict_reason), awaiting_rating,
          (is_public, borrowers), (pid_a, pid_b), preferred, paid, prompts, custom_summary) = await asyncio.to_thread(_read)
 
-        embed = discord.Embed(title=f"Profile Dashboard: '{profile_name}'", color=discord.Color.blue())
+        embed = discord.Embed(title=f"Profile Dashboard: '{profile_name}'",
+                              color=appearance_data.get("accent") or accent.name_accent(effective_profile_name))
 
         def add(tab: Optional[str], name: str, value: str, inline: bool, card: bool = True):
             """A field on the card, under `tab` on the dashboard. `card=False`: dashboard only."""

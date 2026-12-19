@@ -321,7 +321,7 @@ class SessionCompactionMixin:
     async def manual_compaction(self, channel_id: int, *, undo: bool = False,
                                 keep: int = COMPACT_KEEP_DEFAULT,
                                 progress: Progress = _no_progress) -> str:
-        """`/compact` and the session editor's Memory buttons: fold now, or unfold everything.
+        """`/compact` and the session editor's Compaction buttons: fold now, or unfold everything.
 
         Returns what to tell whoever asked. Claims the channel for the whole run, as
         /memorise does: a round captures `batch_start_index` when it starts, and a
@@ -428,7 +428,7 @@ class SessionCompactionMixin:
             message += (f" The rolling synopsis is still on, so it folds {settings['chunk']} again at a "
                         f"round's end whenever {settings['threshold']} or more turns are live, or once "
                         f"{settings['idle_threshold']} are and the channel goes quiet. Turn it off "
-                        "under Memory in `/session` to keep them.")
+                        "under Compaction in `/session` to keep them.")
         return message
 
     async def _generate_synopsis(self, channel_id: int, session: Session, transcript: str,

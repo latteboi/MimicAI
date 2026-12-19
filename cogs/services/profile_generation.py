@@ -326,7 +326,8 @@ def save_draft(cog, user_id: int, profile_name: str, draft: Dict[str, Any]) -> O
 
     extras = {"custom_display_name": draft.get("display_name"),
               "custom_avatar_url": draft.get("avatar_url"),
-              "library_intro": draft.get("library_intro")}
+              "library_intro": draft.get("library_intro"),
+              "avatar_accent": draft.get("accent") and [draft.get("avatar_url"), draft["accent"]]}
     extras = {key: value for key, value in extras.items() if value}
     if extras:
         config = pm._get_profile_config(user_id, profile_name, False) or {}

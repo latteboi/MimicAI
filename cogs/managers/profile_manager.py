@@ -12,7 +12,7 @@ from ..utils.user_defaults import (
 from ..utils.constants import (
     USERS_DIR, PROFILE_NAME_SIDECAR, PID_CLASS_PREFIXES, PROFILE_MESSAGE_MAX_LENGTH, defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, DEFAULT_LTM_SUMMARIZATION_INSTRUCTIONS, DEFAULT_ANTI_REPETITION_PROMPT, NO_FALLBACK, IMAGE_MODEL_KEYS, AUDIO_MODEL_KEYS, CONTENT_RATING_UNRATED, CONTENT_RATING_ADULT, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_MODEL, DEFAULT_SPEECH_VOICE, NEW_PROFILE_SPEECH_TEMPERATURE, UNREADABLE_MEDIA_DEFAULT, SYSTEM_PROFILE_MODEL, SYSTEM_PROFILE_FALLBACK_MODEL, MODEL_PROVIDERS)
 from ..utils.helpers import is_shipped_ltm_prompt, ping_people, pick_mood_avatar
-from ..utils import signatures
+from ..utils import accent, signatures
 from ..utils.discord_cdn import is_web_url, unsigned_attachment_url
 from .storage_manager import IOManager
 try:
@@ -1100,7 +1100,8 @@ class ProfileManager:
         return {"custom_display_name": config.get("custom_display_name"),
                 "custom_avatar_url": config.get("custom_avatar_url"),
                 "mood_avatars": config.get("mood_avatars") or {},
-                "mood_avatar_threshold": config.get("mood_avatar_threshold")}
+                "mood_avatar_threshold": config.get("mood_avatar_threshold"),
+                "accent": accent.stored(config)}
 
     def _get_user_appearance(self, owner_id: int, profile_name: str) -> Dict[str, Optional[str]]:
         """The name and avatar a profile shows, with the avatar ready for Discord to draw.

@@ -175,7 +175,7 @@ _STATIC_DASHBOARDS = [
                 "on OpenRouter, Thinking, Reset to Default)",
                 "Follow-ups: On/Off (characters coming back to someone later; works without Proactivity)",
             ]),
-            ("Memory", [
+            ("Compaction", [
                 "Rolling Synopsis: On/Off; when it folds, how much and how long; Summariser Model",
                 "Compact Now, Uncompact, Read Synopsis",
             ]),

@@ -337,7 +337,7 @@ class CriticModelView(_SessionPairView):
 
 
 class CompactionModelView(_SessionPairView):
-    """`/session` -> Memory -> Summariser Model. Written to `session['compaction']`
+    """`/session` -> Compaction -> Summariser Model. Written to `session['compaction']`
     as chosen; until then the synopsis runs its own shipped chain (`compaction_model_config`)."""
 
     _KEYS = (("compaction_model", "Primary"), ("compaction_fallback_model", "Fallback"))

@@ -22,7 +22,7 @@ from ..utils.helpers import (
     _format_api_error, speaks_verbatim, stored_google_voice, _get_user_hash, neuro_levels,
     subscription_curated, default_profile_avatar_url, is_guide,
 )
-from ..utils import fixed_examples, lorebook
+from ..utils import accent, fixed_examples, lorebook
 from ..utils.token_advice import FOOTER as TOKEN_ADVICE_FOOTER, LARGE, profile_advice, standing_text
 from ..utils.bonds import describe as describe_bond
 from ..utils.user_defaults import auto_wording, model_provider, setting_label, subscription_chain
@@ -1596,7 +1596,7 @@ class ProfileManageView(BlockedGuard, ui.LayoutView):
 
         head, *texts = fit_texts([self._header(), *(self._section_text(t, visible) for t in shown)])
         tabs = dict(zip(shown, texts))
-        panel = ui.Container(accent_colour=discord.Colour.blue())
+        panel = ui.Container(accent_colour=self._embed.colour if self._embed else discord.Colour.blue())
         home = tabs.pop("home", None)
         if home is None:   # no Home on it: the avatar stays with the name
             panel.add_item(ui.Section(ui.TextDisplay(head), accessory=ui.Thumbnail(self._avatar())))
@@ -6166,6 +6166,9 @@ class AppearanceModal(ui.Modal):
             
             if new_avatar_url: config["custom_avatar_url"] = new_avatar_url
             else: config.pop("custom_avatar_url", None)
+            if new_avatar_url and accent.stored(config) is None:
+                colour = await accent.avatar_accent(self.cog.bot.http, new_avatar_url)
+                if colour: config["avatar_accent"] = [new_avatar_url, colour]
             
             self.cog.profile_manager._save_profile_config(owner_id, self.profile_name, config, False)
             # Display name and avatar are part of the classified surface, and they

@@ -17,6 +17,7 @@ from discord import ui
 
 from ..services.profile_generation import (ProfileGenerationError, generate_draft,
                                            save_draft)
+from ..utils import accent
 from ..utils.helpers import _estimate_text_tokens, suppress_link_previews
 from .base_components import (PanelView, add_button, add_select, add_topgg_links, closed_panel,
                               panel)
@@ -242,8 +243,10 @@ class GeneratedProfileView(PanelView):
         self._build_view()
         await interaction.response.edit_message(view=self)
 
+        colour = await accent.avatar_accent(self.cog.bot.http, self.draft.get("avatar_url"))
         failure = await asyncio.to_thread(
-            save_draft, self.cog, self.user_id, self.profile_name, {**self.draft, "ticks": self.ticks})
+            save_draft, self.cog, self.user_id, self.profile_name,
+            {**self.draft, "ticks": self.ticks, "accent": colour})
         self.busy = False
         self.saved = failure is None
         if self.saved:

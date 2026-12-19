@@ -2168,7 +2168,7 @@ class SessionConfigView(PanelView):
         "replies": ("Replies", "Response order, response limit and Settle Window."),
         "scene": ("Scene", "Master prompt, what the cast sees, pictures, speech and whispers."),
         "proactivity": ("Proactivity", "Speaking unprompted, the AI Director and follow-ups."),
-        "memory": ("Memory", "The rolling synopsis of a long scene."),
+        "memory": ("Compaction", "The rolling synopsis of a long scene."),
         "reactions": ("Reaction Triggers", "Who may use the controls worked by reacting to a message."),
     }
 
@@ -2302,6 +2302,12 @@ class SessionConfigView(PanelView):
             self.current_page = 0
         if self.config_screen and self.SCREEN_TABS[self.config_screen] != self.current_tab:
             self.config_screen = None
+        # Compaction counts the log, and an evicted session holds none until it is loaded.
+        if self.current_tab == "memory" and not self.session.is_hydrated:
+            hydrated = await self.cog.session_manager._ensure_session_hydrated(
+                self.original_interaction.channel_id, self.session.config.type)
+            if hydrated:
+                self.session = hydrated
 
         self.clear_items()
         embed = discord.Embed(title=f"Chat Session: #{self.original_interaction.channel.name}", color=discord.Color.gold())
@@ -2747,7 +2753,7 @@ class SessionConfigView(PanelView):
     ADVICE_TARGETS = {
         "reactivity": ("reactivity", None, "Reactivity"),
         "proactivity": ("proactivity", None, "Proactivity"),
-        "compaction": ("memory", None, "Memory"),
+        "compaction": ("memory", None, "Compaction"),
         "config:critic": ("scene", "critic", "Scene → Anti-Repetition Critic"),
         "config:features": ("scene", None, "Scene → Text-to-Speech"),
         "config:prompt": ("scene", None, "Scene → Master Prompt"),
