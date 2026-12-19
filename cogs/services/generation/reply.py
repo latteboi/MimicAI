@@ -474,6 +474,10 @@ class ReplyMixin:
                 raise
             except Exception as e:
                 run.error = e
+                # The channel only gets _format_api_error's short form ("Provider Error"),
+                # which drops the host's own reason; the journal keeps the whole of it.
+                print(f"{'Fallback' if run.is_fallback else 'Primary'} model "
+                      f"'{getattr(run.model, 'model_name', None)}' failed: {type(e).__name__}: {str(e)[:1500]}")
                 if typing_source is not None:
                     typing_source.release(run)
                 return False

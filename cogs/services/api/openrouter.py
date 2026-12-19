@@ -33,6 +33,21 @@ from .streaming import (
 )
 
 
+#: Models that answered a `top_p` with a 400 ("top_p is controlled by reasoning_effort for
+#: this model", Mistral 5 Nano): not sent one again. Bounded as `output_cap._REFUSED` is.
+_NO_TOP_P: set = set()
+
+
+def _refused_top_p(model: str, status: int, detail: str) -> bool:
+    """Whether a 400 is `model` refusing `top_p`; records it when so. The caller redoes the
+    call once, and a recorded model is sent none -- so a retry cannot refuse it again."""
+    if status != 400 or "top_p" not in (detail or ""):
+        return False
+    if model not in _NO_TOP_P and len(_NO_TOP_P) < 64:
+        _NO_TOP_P.add(model)
+    return model in _NO_TOP_P
+
+
 def _grounding_metadata(annotations):
     """A server tool's `url_citation` annotations in the shape of Google's
     groundingMetadata, so the Sources footer, `response_sources` and `grounding_sources`
@@ -418,7 +433,7 @@ class OpenRouterModel:
             payload["session_id"] = _session_id(self.system_instruction)
         if temp is not None:
             payload["temperature"] = temp
-        if top_p is not None:
+        if top_p is not None and self.model_name not in _NO_TOP_P:
             payload["top_p"] = top_p
         # See output_cap. Without one, OpenRouter checks the request's affordability
         # against the model's whole output ceiling rather than anything it will produce.
@@ -456,6 +471,9 @@ class OpenRouterModel:
 
         if advanced:
             payload.update(advanced)
+        if self.model_name in _NO_TOP_P:
+            payload.pop("top_p", None)
+        sent_top_p = "top_p" in payload
 
         # After the advanced splice, and merged into whatever `provider` object that
         # carried, so no profile setting can reopen hosts the server's policy closed.
@@ -516,6 +534,9 @@ class OpenRouterModel:
             if response.status_code != 200:
                 if cap and refused_output_cap(self.model_name, response.status_code, response.text):
                     # Rebuilt from `contents`: the streamed-body planner consumed the payload.
+                    return await self.generate_content_async(
+                        contents, generation_config, safety_settings, stream_state)
+                if sent_top_p and _refused_top_p(self.model_name, response.status_code, response.text):
                     return await self.generate_content_async(
                         contents, generation_config, safety_settings, stream_state)
                 err = Exception(f"OpenRouter API Error {response.status_code}: {response.text}")

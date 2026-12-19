@@ -915,6 +915,29 @@ def _cut_outside_links(text: str, limit: int) -> str:
     return text[:cut].rstrip() + "..."
 
 
+def _host_refusal(metadata: dict) -> str:
+    """OpenRouter's "Provider returned error", worded from what the host itself said.
+
+    The host's sentence is in `metadata.raw`, as text or as its own JSON error. Without
+    one, the bare "Provider Error" is all there is to say.
+    """
+    raw = metadata.get("raw")
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            raw = parsed if isinstance(parsed, dict) else raw
+        except ValueError:
+            pass
+    if isinstance(raw, dict):
+        inner = raw.get("error")
+        raw = raw.get("message") or (inner.get("message") if isinstance(inner, dict) else inner)
+    reason = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if not reason:
+        return "Provider Error"
+    host = metadata.get("provider_name") or "The model's host"
+    return _cut_outside_links(f"Provider Error: {host} refused the request. \"{reason}\"", 300)
+
+
 def _format_api_error(error: Exception) -> str:
     """Analyses API exceptions to provide specific, user-friendly diagnostic strings.
 
@@ -958,8 +981,9 @@ def _describe_api_error(error: Exception) -> str:
             # document inside `message`, which is a wall in the journal and a wall in
             # the channel. Cut wide, since the rest is a host's own sentence.
             msg = " ".join(msg.split())
-            return ("Provider Error" if msg == "Provider returned error"
-                    else _cut_outside_links(f"OpenRouter: {msg}", 300))
+            if msg == "Provider returned error":
+                return _host_refusal(err.get("metadata") or {})
+            return _cut_outside_links(f"OpenRouter: {msg}", 300)
         except Exception: pass
 
     error_str_clean = re.sub(r'https?://[^\s]+', '', error_str).lower()
