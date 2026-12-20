@@ -1226,6 +1226,13 @@ SESSION_SLOT_PAIRS = {'compaction_model': 'compaction_fallback_model',
                       'director_model': 'director_fallback_model'}
 GOOGLE_SESSION_MODELS = {key: (UTILITY_MODEL, UTILITY_FALLBACK_MODEL) for key in SESSION_SLOT_PAIRS}
 
+#: The bot owner's `/mod` -> System Models tabs for those three read the same way, per provider
+#: preference, under a session's own choice: `ApiService.model_chain` fills what a session left
+#: unset from `helpers.system_model`, so an unedited tab is the shipped chain above.
+for _provider, _shipped in (('gemini', GOOGLE_SESSION_MODELS), ('openrouter', OPENROUTER_SHIPPED_MODELS)):
+    for _primary, _fallback in SESSION_SLOT_PAIRS.items():
+        SYSTEM_MODEL_DEFAULTS_BY_PROVIDER[_provider].update(zip((_primary, _fallback), _shipped[_primary]))
+
 #: MimicAI Auto: a text model the bot owner points at models in /mod -> System Models,
 #: per tier and slot, so a profile follows the owner's pick instead of holding the day's id -- a
 #: stealth or `:free` model is withdrawn, and a profile pinned to one outlives it. Stored in

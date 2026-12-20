@@ -1995,6 +1995,22 @@ def system_settings(cog, category: str, provider: Optional[str] = None) -> Dict[
     return value if isinstance(value, dict) else {}
 
 
+def session_slot_settings(cog, slot: str, own: Optional[Dict[str, Any]], owner_id) -> Dict[str, Any]:
+    """A session slot's (`compaction`, `critic`, `director`) Thinking and Hosts: what the bot owner
+    set on its System Models tab for the session owner's provider preference, under the session's
+    own, key by key -- a Hosts pin per model, so a pin the session sets for one model leaves the
+    others'. Unset in both is {}-sparse as ever. `own` is returned as it is where the tab sets nothing."""
+    base = system_settings(cog, slot, cog.user_settings.provider_preference(owner_id))
+    if not base:
+        return own or {}
+    own = own or {}
+    merged = {**base, **own}
+    pins = {**(base.get("openrouter_endpoints") or {}), **(own.get("openrouter_endpoints") or {})}
+    if pins:
+        merged["openrouter_endpoints"] = pins
+    return merged
+
+
 def is_guide(owner_id, profile_name: Optional[str]) -> bool:
     """Whether a profile is MimicGuide: the bot owner's System profile, which always reads the
     documentation -- it is told to answer from it -- so its Help Mode switch is not read."""

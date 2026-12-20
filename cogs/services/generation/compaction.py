@@ -21,7 +21,8 @@ Progress = Callable[[str], Awaitable[None]]
 
 async def _no_progress(_text: str) -> None:
     pass
-from ...utils.helpers import _format_api_error, restamp_turn, resolve_thinking_params, turn_posted_at
+from ...utils.helpers import (_format_api_error, restamp_turn, resolve_thinking_params, session_slot_settings,
+                              turn_posted_at)
 from ...managers.session_manager import intern_turn
 from ...managers.session_history import compaction_enabled, reader_clock, reply_tags, turn_lookup, with_reply
 from ..api_service import key_state_failure
@@ -458,6 +459,9 @@ class SessionCompactionMixin:
         # Wall time, for each model and for the chain: see COMPACTION_CHAIN_SECONDS. A
         # timeout is transient to `run_with_fallback`, so the next model still gets a go.
         ends = time.monotonic() + COMPACTION_CHAIN_SECONDS
+        # The session's own Thinking and Hosts over the bot owner's System Models tab.
+        slot_settings = session_slot_settings(self.cog, "compaction", session.config.compaction,
+                                              session.config.owner_id)
         #: Every model asked and why it failed, for the failure line. `run_with_fallback`
         #: is silent on a Primary that timed out or met its key's state, so the raised
         #: error alone named only the Fallback's failure, as if it were the chain's.
@@ -474,13 +478,13 @@ class SessionCompactionMixin:
             # `{}` here was the same defect the LTM summariser had: not "no thinking"
             # but "whatever the adapter defaults to", which is high.
             thinking = resolve_thinking_params(
-                session.config.compaction, "compaction", "fallback" if is_fallback else "primary")
+                slot_settings, "compaction", "fallback" if is_fallback else "primary")
             model = self.cog.api_service._instantiate_model(
                 model_name, guild_id, session.config.owner_id,
                 system_instruction=system_instruction,
                 config_owner_id=session.config.owner_id,
                 # Summariser Model's Hosts.
-                profile_settings=session.config.compaction,
+                profile_settings=slot_settings,
                 thinking_params=thinking)
             config = dict(GREEDY_SAMPLING)
             if cap := _synopsis_cap(thinking):

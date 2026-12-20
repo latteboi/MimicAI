@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from ..managers.session_manager import director_enabled, director_model_config
 from ..services.generation.compaction import compaction_model_config
 from ..utils.constants import NO_FALLBACK, THINKING_SLOT_KEYS
-from ..utils.helpers import resolve_openrouter_endpoint
+from ..utils.helpers import resolve_openrouter_endpoint, system_settings
 from ..managers.session_state import Session
 from .base_components import PanelView, add_button
 from .gui_mod import ModHostView, ModThinkingView
@@ -207,6 +207,11 @@ class _SessionPairView(_SlotPairView):
 
     def _auto_tier(self) -> None:
         return None
+
+    def _bot_settings(self) -> dict:
+        """What /mod's tab for this pair sets under the session's own Thinking and Hosts
+        (`helpers.session_slot_settings`), which ModThinkingView shows as inherited."""
+        return system_settings(self.cog, self._THINKING_SLOT, self.cog.user_settings.provider_preference(self.user_id))
 
     def _tab_wording(self) -> str:
         return self._WORDING

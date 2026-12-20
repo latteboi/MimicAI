@@ -36,7 +36,7 @@ from ..utils.helpers import (
     resolve_critic_settings, own_replies, variety_hint, ltm_flag_enabled,
     image_command_prompt, image_rag_enabled, is_gateway_shutdown, kickstart_note, whisper_recap,
     resolve_grounding_mode,
-    resolve_thinking_params, resolve_url_mode,
+    resolve_thinking_params, resolve_url_mode, session_slot_settings,
     links_to_read,
 )
 from ..utils import follow_ups, mem_probe
@@ -696,14 +696,16 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         request = self.cog.global_prompts.get("DIRECTOR_USER_PROMPT", DEFAULT_DIRECTOR_USER_PROMPT).format(
             history=self._director_history(session))
 
+        slot_settings = session_slot_settings(self.cog, "director", pro, owner_id)
+
         async def _attempt(model_name, is_fallback):
             # `{}` reads as "high" in every adapter. Unset, a Director's note thinks at
             # its slot's default, low. `pro` carries Director Model's Hosts.
             model = self.cog.api_service._instantiate_model(
                 model_name, guild_id, owner_id, system_instruction=instructions,
-                profile_settings=pro,
+                profile_settings=slot_settings,
                 config_owner_id=owner_id, thinking_params=resolve_thinking_params(
-                    pro, "director", "fallback" if is_fallback else "primary"))
+                    slot_settings, "director", "fallback" if is_fallback else "primary"))
             return await model.generate_content_async([request])
 
         try:

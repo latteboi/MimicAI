@@ -2233,8 +2233,12 @@ def _slots(*pairs) -> tuple:
 #: A System profile's slots are that profile's own config; every other key is the file's.
 _PROFILE_KEYS = ("primary_model", "fallback_model", "ollama_host_url")
 
+#: The tabs whose models are sent images, so a model that cannot read one breaks them.
+_IMAGE_READERS = ("describer", "classifier")
+
 #: The categories shipping a chain per provider preference, which the audience button switches.
-_BY_PROVIDER_CATEGORIES = ("describer", "classifier", "generator", "guide")
+_BY_PROVIDER_CATEGORIES = ("describer", "classifier", "generator", "guide",
+                           "compaction", "critic", "director")
 
 #: MimicAI Auto, one category per tier and slot: each is a Primary and a Fallback. Response's
 #: tab is the tier's own `auto_<tier>`; the others follow it, as AUTO_TIER_TABS names them.
@@ -2287,6 +2291,13 @@ _SYSTEM_MODEL_NOTES = {
     "guide": ("Answers `/help` → Ask MimicGuide on the asker's own key, with the models for the "
               "provider they chose. Persona, instructions and sampling come from the MimicGuide "
               "profile. MimicGuide seated in a channel uses the System Profiles tab's models."),
+    **{category: ("What a session runs when its own `/session` choice, Thinking and Hosts leave a "
+                  f"setting unset, for owners who prefer this provider, on the session owner's key. {what}")
+       for category, what in (
+           ("compaction", "A session's synopsis is replaced each fold, so pick a model that keeps the "
+                          "Standing facts list."),
+           ("critic", "Only Full mode calls it."),
+           ("director", "Only a session with its Director on calls it."))},
     "embedding": ("⚠️ Changing this degrades recall of **every existing memory and "
                   "training example**. A Google model also runs through OpenRouter's `google/` "
                   "copy; any other OpenRouter model runs on OpenRouter keys only."),
@@ -2316,6 +2327,9 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         ("classifier", "Content Classifier", "Rates every profile Allowed or Not Allowed."),
         ("generator", "Profile Generator", "Drafts profiles, and sorts imported character cards."),
         ("guide", "Ask MimicGuide", "Answers /help questions from the docs, on the asker's key."),
+        ("compaction", "Compaction", "Folds a session's old turns into its rolling synopsis."),
+        ("critic", "Anti-Repetition Critic", "Reads Full-mode replies for repeated ideas and tone."),
+        ("director", "AI Director", "Writes the note for each proactive round."),
         ("embedding", "Embeddings", "The vectors behind memory, training-example and /help recall."),
         ("system", "System Profiles", "The models behind each System profile's replies."),
         ("key_check", "Key Checks", "Tests a pasted Gemini key, then whether it has billing."),
@@ -2327,6 +2341,9 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         "classifier": _slots(("classifier_model", "Primary"), ("classifier_fallback_model", "Fallback")),
         "generator": _slots(("generator_model", "Primary"), ("generator_fallback_model", "Fallback")),
         "guide": _slots(*zip(GUIDE_KEYS, ("Primary", "Fallback"))),
+        "compaction": _slots(*zip(("compaction_model", "compaction_fallback_model"), ("Primary", "Fallback"))),
+        "critic": _slots(*zip(("critic_model", "critic_fallback_model"), ("Primary", "Fallback"))),
+        "director": _slots(*zip(("director_model", "director_fallback_model"), ("Primary", "Fallback"))),
         "embedding": _slots(("embedding_model", "Embedding Model")),
         "system": _slots(("primary_model", "Primary"), ("fallback_model", "Fallback")),
         "key_check": _slots(("key_check_model", "Validity Check"),
@@ -2339,9 +2356,10 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
     }
     #: Everything but the System profiles runs for every user, and Ollama answers the bot
     #: owner's own profiles only -- which the System profiles are.
-    _NO_OLLAMA_CATEGORIES = ("describer", "classifier", "generator", "guide", "embedding", "key_check")
+    _NO_OLLAMA_CATEGORIES = ("describer", "classifier", "generator", "guide", "compaction", "critic",
+                             "director", "embedding", "key_check")
     _NO_RETRY_KEYS = ("describer_fallback_model", "classifier_fallback_model", "generator_fallback_model",
-                      GUIDE_KEYS[1],
+                      GUIDE_KEYS[1], *SESSION_SLOT_PAIRS.values(),
                       *(key for (tier, _slot), keys in AUTO_TIER_KEYS.items()
                         for key in keys if tier != "free" or key != keys[0]))
     #: No tab has a row to spare for a browse list: two slots and two button rows fill
@@ -2437,6 +2455,55 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
             self._store_auto_pins(self.cog.system_models.get(AUTO_ENDPOINTS_KEY) or {})
         elif self.category in _BY_PROVIDER_CATEGORIES:
             self._prune_pins()
+
+    # --- Copy to... ----------------------------------------------------
+
+    def _bot_settings(self) -> Dict:
+        """What ModThinkingView asks of any parent: a bot-wide tab has nothing beneath it."""
+        return {}
+
+    def _copy_targets(self) -> Tuple[List[str], Dict[str, str]]:
+        """The tabs this one's models can be copied onto, and why each other is left out:
+        the by-provider tabs, which share one audience and refuse Ollama alike, bar an image
+        reader that would be handed a model the catalogue says cannot read one."""
+        models = [self._value(key) for key, _wording, _default in self._CATEGORY_KEYS[self.category]]
+        blind = self._blind(models)
+        targets, refused = [], {}
+        for category in _BY_PROVIDER_CATEGORIES:
+            if category == self.category:
+                continue
+            if blind and category in _IMAGE_READERS:
+                refused[category] = f"`{blind[0]}` cannot read images"
+            else:
+                targets.append(category)
+        return targets, refused
+
+    def copy_to(self, targets: List[str]):
+        """Writes this tab's models, Thinking and Hosts onto each of `targets`, as if chosen
+        there: sparse against what each ships, a Thinking key this tab leaves unset cleared on
+        the target, and a pin kept only for a model the target now runs. Every other tab setting
+        stays. Swaps `self.category` for each write, which `_store` and `_put_settings` read, and
+        puts it back: nothing awaits in between."""
+        source = self.category
+        models = [self._value(key) for key, _wording, _default in self._CATEGORY_KEYS[source]]
+        settings = self._settings()
+        thinking = {key: settings.get(key) for pair in THINKING_SLOT_KEYS["response"].values() for key in pair}
+        pins = settings.get("openrouter_endpoints") or {}
+        try:
+            for target in targets:
+                self.category = target
+                for (key, _wording, _default), value in zip(self._CATEGORY_KEYS[target], models):
+                    self._save_changes(key, value)
+                held = {self.strip_prefix(m) for m in models}
+                self._put_settings({**thinking, "openrouter_endpoints": {m: t for m, t in pins.items() if m in held}})
+        finally:
+            self.category = source
+
+    def _add_copy_button(self, row: int):
+        async def copy_cb(i: discord.Interaction):
+            await i.response.edit_message(**ModCopyView(self)._render())
+
+        add_button(self, "Copy to…", copy_cb, row=row)
 
     # --- A tab's own Thinking and Hosts ---------------------------------
 
@@ -2648,19 +2715,22 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
 
     # --- Rendering -----------------------------------------------------------
 
-    def _blind_models(self) -> List[str]:
-        """This tab's OpenRouter models the catalogue says cannot read an image."""
-        if self.category not in ("describer", "classifier"):
-            return []
+    def _blind(self, models) -> List[str]:
+        """The OpenRouter models among `models` the catalogue says cannot read an image."""
         blind = []
-        for key, _wording, _default in self._CATEGORY_KEYS[self.category]:
-            value = self._value(key)
+        for value in models:
             if not str(value).startswith("OPENROUTER/"):
                 continue
             info = self.cog.api_service.catalogue.models.get(self.strip_prefix(value))
             if info is not None and not info.image_input:
                 blind.append(self.strip_prefix(value))
         return blind
+
+    def _blind_models(self) -> List[str]:
+        """This tab's OpenRouter models the catalogue says cannot read an image."""
+        if self.category not in _IMAGE_READERS:
+            return []
+        return self._blind(self._value(key) for key, _wording, _default in self._CATEGORY_KEYS[self.category])
 
     def embed(self) -> discord.Embed:
         if self.pending_embedding is not None:
@@ -2791,6 +2861,8 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         self._add_thinking_button(last_row)
         if not crowded:
             self._add_openrouter_buttons(row=last_row)
+        if self.category in _BY_PROVIDER_CATEGORIES:
+            self._add_copy_button(last_row)
 
         async def reset_cb(i: discord.Interaction):
             if subscription:
@@ -2875,11 +2947,14 @@ class ModThinkingView(ThinkingPickerMixin, PanelView):
                 effort = f"`{level.title()}`" if level else own
                 spend = own if budget is None else f"`{_budget_wording(budget)}`"
             else:
-                r = resolve_thinking_params(settings, self.slot, role, cog=self.cog)
+                bot = parent._bot_settings()
+                r = resolve_thinking_params({**bot, **settings}, self.slot, role, cog=self.cog)
                 unset = " *(shipped)*" if role == "primary" else " *(inherited)*"
-                effort = f"`{r['thinking_level'].title()}`" + ("" if settings.get(level_key) else unset)
-                spend = (f"`{_budget_wording(r['thinking_budget'])}`"
-                         + ("" if settings.get(budget_key) is not None else unset))
+                effort = f"`{r['thinking_level'].title()}`" + (
+                    "" if settings.get(level_key) else " *(bot default)*" if bot.get(level_key) else unset)
+                spend = (f"`{_budget_wording(r['thinking_budget'])}`" + (
+                    "" if settings.get(budget_key) is not None
+                    else " *(bot default)*" if bot.get(budget_key) is not None else unset))
             model = self._slot_model(self.slot, role)
             note = f"This model {self._caps_note(role)}." if is_real_model(model) else "No model set."
             e.add_field(name=f"{label} \u2014 {parent.display_model(model)}"[:256], inline=False,
@@ -2906,6 +2981,75 @@ class ModThinkingView(ThinkingPickerMixin, PanelView):
             await i.response.edit_message(**self.parent._picker_render())
 
         add_button(self, "\u2190 Back to Models", back_cb, row=2)
+
+
+class ModCopyView(PanelView):
+    """Copy to...: one System Models tab's Primary, Fallback, Thinking and Hosts written onto
+    others, for the tabs that run the same model. Opened onto the same message with a Back, as
+    Thinking is. The targets are `ModSystemModelsView._copy_targets`; the write is `copy_to`."""
+
+    def __init__(self, parent: ModSystemModelsView):
+        super().__init__(timeout=600)
+        self.parent = parent
+        self.cog = parent.cog
+        self.user_id = parent.user_id
+        self.targets, self.refused = parent._copy_targets()
+        self.picked: List[str] = []
+        self.done: Optional[str] = None
+        self._build_view()
+
+    def _label(self, category: str) -> str:
+        return next(label for value, label, _desc in self.parent._CATEGORY_LABELS if value == category)
+
+    def _render(self) -> Dict:
+        return {"view": self.framed(self.embed())}
+
+    def embed(self) -> discord.Embed:
+        parent = self.parent
+        e = discord.Embed(title="Copy to…", colour=discord.Colour.purple(), description=(
+            f"**{parent._tab_wording()}** — writes this tab's models, Thinking and Hosts onto the "
+            "tabs you pick, replacing theirs. Anything else on those tabs stays."))
+        for key, slot, _default in parent._CATEGORY_KEYS[parent.category]:
+            e.add_field(name=slot, value=f"`{parent.display_model(parent._value(key))}`", inline=True)
+        e.add_field(name="Thinking", value=parent._thinking_line(), inline=False)
+        pins = parent._settings().get("openrouter_endpoints") or {}
+        if pins:
+            e.add_field(name="Hosts", inline=False, value="\n".join(f"`{m}` → `{t}`" for m, t in pins.items())[:1024])
+        if self.refused:
+            e.add_field(name="Not offered", inline=False, value="\n".join(
+                f"{self._label(c)}: {why}" for c, why in self.refused.items()))
+        if self.done:
+            e.add_field(name="Copied", value=self.done, inline=False)
+        e.set_footer(text=parent._tab_footer())
+        return e
+
+    def _build_view(self):
+        self.clear_items()
+        select = ui.Select(placeholder="Copy onto…", min_values=1, max_values=len(self.targets), row=0, options=[
+            discord.SelectOption(label=self._label(c), value=c, default=c in self.picked) for c in self.targets])
+
+        async def pick_cb(i: discord.Interaction):
+            self.picked = list(select.values)
+            self._build_view()
+            await i.response.edit_message(**self._render())
+
+        select.callback = pick_cb
+        self.add_item(select)
+
+        async def copy_cb(i: discord.Interaction):
+            self.parent.copy_to(self.picked)
+            self.done = "Onto " + ", ".join(self._label(c) for c in self.picked) + "."
+            self.picked = []
+            self._build_view()
+            await i.response.edit_message(**self._render())
+
+        add_button(self, "Copy", copy_cb, row=1, style=discord.ButtonStyle.primary, disabled=not self.picked)
+
+        async def back_cb(i: discord.Interaction):
+            self.parent._build_view()
+            await i.response.edit_message(**self.parent._picker_render())
+
+        add_button(self, "\u2190 Back to Models", back_cb, row=1)
 
 
 class ModHostView(OpenRouterHostView):

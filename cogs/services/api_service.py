@@ -25,7 +25,7 @@ from ..utils.constants import (
 from ..utils.data_policy import openrouter_data_collection
 from ..managers.storage_manager import IOManager
 from ..utils.blob_stream import InlineBlobExtractor, is_blob_sentinel, sentinel_path
-from ..utils.constants import SAFETY_SETTINGS, SERVICE_TIER_RATE_SHARE
+from ..utils.constants import SAFETY_SETTINGS, SERVICE_TIER_RATE_SHARE, SESSION_SLOT_PAIRS
 from ..utils.helpers import (_format_api_error, billable_output_tokens, is_real_model, subscription_allowed, system_settings,
                             resolve_openrouter_endpoint,
                             resolve_google_service_tier,
@@ -498,8 +498,12 @@ class APIService:
             chain = subscription_chain(self.cog, config, primary_key)
             if chain:
                 return chain
-        return model_chain(resolve_auto_models(self.cog, config), primary_key,
-                           self.cog.user_settings.provider_preference(owner_id))
+        preferred = self.cog.user_settings.provider_preference(owner_id)
+        if primary_key in SESSION_SLOT_PAIRS:
+            # A session's own pick first, then the bot owner's System Models tab, then shipped.
+            config = {**(config or {}), **{key: (config or {}).get(key) or system_model(self.cog, key, preferred)
+                                           for key in (primary_key, SESSION_SLOT_PAIRS[primary_key])}}
+        return model_chain(resolve_auto_models(self.cog, config), primary_key, preferred)
 
     def get_top_models(self, provider: str, target_config_key: str,
                        ollama_host: Optional[str] = None) -> List[str]:

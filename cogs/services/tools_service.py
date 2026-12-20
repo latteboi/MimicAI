@@ -17,7 +17,7 @@ from ..utils.constants import (
     DEFAULT_GROUNDING_RAG_PAYLOAD,
 )
 from ..utils.helpers import (_format_api_error, _truncate_text_by_char,
-                            resolve_thinking_params, links_to_read)
+                            resolve_thinking_params, session_slot_settings, links_to_read)
 from ..utils.net_guard import MAX_REDIRECTS, UnsafeURL, assert_public_url, safe_stream
 from .api_service import MissingKeyError
 from ..managers.session_state import Session
@@ -403,6 +403,9 @@ class ToolsService:
         critic_model_raw, critic_fallbacks = self.cog.api_service.model_chain(
             store, "critic_model", owner_id, guild_id=guild_id, user_id=owner_id)
 
+        # The session's own Thinking and Hosts over the bot owner's System Models tab.
+        slot_settings = session_slot_settings(self.cog, "critic", store, owner_id)
+
         try:
             critic_cfg = dict(GREEDY_SAMPLING)
 
@@ -410,10 +413,10 @@ class ToolsService:
                 # Resolved inside the attempt so the retry gets the fallback slot's own
                 # effort rather than the primary's.
                 t_params = resolve_thinking_params(
-                    store, "critic", "fallback" if is_fallback else "primary")
+                    slot_settings, "critic", "fallback" if is_fallback else "primary")
                 model = self.cog.api_service._instantiate_model(
                     model_name, guild_id, owner_id, system_instruction, None, t_params,
-                    profile_settings=store, config_owner_id=owner_id)
+                    profile_settings=slot_settings, config_owner_id=owner_id)
                 return await model.generate_content_async(
                     [f"Transcript:\n{transcript}"], generation_config=critic_cfg)
 
