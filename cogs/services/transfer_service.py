@@ -643,6 +643,7 @@ class TransferService:
             # Their memory files, which the who-said-what index points at.
             step("your memory records", lambda: self.cog.memory_manager.drop_owner_from_people(user_id))
             step("your review list entries", lambda: self.cog.content_rating.drop_owner_refusals(user_id))
+            step("your seats in saved setups", lambda: self.cog.session_manager.drop_owner_from_setups(user_id))
             step("profiles you offered to others", withdraw_shares)
             return ended
         ended = await asyncio.to_thread(_scrub)

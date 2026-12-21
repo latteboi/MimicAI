@@ -971,6 +971,8 @@ class StorageManager:
                     # And their memory files, which the who-said-what index points at.
                     self.cog.memory_manager.drop_owner_from_people(int(user_id_str))
                     self.cog.content_rating.drop_owner_refusals(int(user_id_str))
+                    # And their seats in a server's saved setup.
+                    self.cog.session_manager.drop_owner_from_setups(int(user_id_str))
                     cleaned_users_count += 1
         
 

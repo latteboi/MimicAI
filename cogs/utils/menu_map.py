@@ -139,7 +139,8 @@ _STATIC_DASHBOARDS = [
                       "Choosing a profile seats and saves it; it does not start the session",
                       "A profile can be seated only once",
                       "Cast Access (administrators): whether any member may seat characters here",
-                      "Clear Cast empties every source at once"]),
+                      "Clear Cast empties every source at once",
+                      "Use Saved Setup (an empty, unstarted session): the cast and settings `/end` kept with End and Keep Setup"]),
             ("(in every category)", [
                 "What would you like to do?: Cast, Reactivity, Replies, Scene, Proactivity, Memory, Reaction Triggers; "
                 "one is shown at a time, each setting with its own button",
@@ -229,8 +230,9 @@ _STATIC_DASHBOARDS = [
             ("Profiles", ["Inspect any user's profiles; clear classifier verdicts",
                           "Reset All Content Ratings (instance-wide, one-off baseline reset)",
                           "Trace Message: who ran the character behind a message link, from its signature "
-                          "(the bot owner's View Generation Trace shows it too); Delete Message "
-                          "under the answer removes it, turn and all"]),
+                          "(the bot owner's View Generation Trace shows it too), when and where it was posted, "
+                          "and the user messages logged ahead of it; under the answer, Delete Message "
+                          "removes it, turn and all, and Open Runner's Profiles points this tab at them"]),
             ("Prompts", ["Override the global system prompts, including CONTENT_POLICY, HARD_LIMITS and HELP_MODE_INJECTION",
                          "System Models: the attachment describer, content classifier, profile "
                          "generator and Ask MimicGuide (per provider preference), embeddings, System profiles and Gemini "

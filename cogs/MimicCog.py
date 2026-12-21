@@ -1741,11 +1741,12 @@ class MimicCog(EventListeners, commands.Cog):
                 title="Clear this channel's conversation?"))
 
     async def _confirm_teardown(self, interaction: discord.Interaction, run, status: str, label: str,
-                                warning: discord.Embed):
+                                warning: discord.Embed, also: Optional[Tuple[str, Any]] = None):
         """`run(interaction)` behind a confirmation, for /refresh and /end: both delete the
         session from disk. One ephemeral message throughout -- the prompt, then `status`
         ticking, then the result `run` settles it to. No prompt when there is nothing to
-        lose: no session, or an unstarted draft with nobody seated, which `/end` ends."""
+        lose: no session, or an unstarted draft with nobody seated, which `/end` ends.
+        `also` is a second button, `(label, run)`, for `/end`'s Keep Setup."""
         session = self.multi_profile_channels.get(interaction.channel_id)
         if not session:
             await interaction.response.send_message(embed=text_embed("There is no session in this channel."),
@@ -1756,12 +1757,17 @@ class MimicCog(EventListeners, commands.Cog):
             await send_status(i, status)
             await run(i)
 
+        async def confirm_also(i: discord.Interaction):
+            await send_status(i, status)
+            await also[1](i)
+
         if not (self.session_manager.is_started(session) or session.profiles):
             await send_status(interaction, status)
             await run(interaction)
             return
-        await interaction.response.send_message(view=build_confirm_view(label, confirm, interaction).framed(warning),
-                                                ephemeral=True)
+        button = also and (also[0], confirm_also)
+        await interaction.response.send_message(
+            view=build_confirm_view(label, confirm, interaction, also=button).framed(warning), ephemeral=True)
 
     async def _refresh_now(self, interaction: discord.Interaction):
         """The body of /refresh, under `send_status`: it answers by settling the status."""
@@ -1991,24 +1997,33 @@ class MimicCog(EventListeners, commands.Cog):
             interaction, self._suspend_now, "Ending...", "End Session", text_embed(
                 "The conversation, its synopsis, the cast and every session setting in this channel "
                 "are deleted, and characters stop replying here. Long-term memories are kept.\n\n"
-                "This cannot be undone.", title="End this channel's session?"))
+                "**End and Keep Setup** also saves the cast and settings, without the conversation, "
+                "for this server to start a session from later. It replaces any setup saved before.\n\n"
+                "This cannot be undone.", title="End this channel's session?"),
+            also=("End and Keep Setup", lambda i: self._suspend_now(i, keep_setup=True)))
 
-    async def _suspend_now(self, interaction: discord.Interaction):
+    async def _suspend_now(self, interaction: discord.Interaction, keep_setup: bool = False):
         """The body of /end, under `send_status`: it answers by settling the status."""
         ch_id = interaction.channel_id
 
         held = await self._session_to_memorise(interaction)
+        # Before the teardown, with no await between: it pops the session.
+        session = self.multi_profile_channels.get(ch_id)
+        if keep_setup and session:
+            self.session_manager.keep_setup(interaction.guild_id, session)
         if not await self.session_manager.suspend_channel_session(ch_id):
             await settle_status(interaction, "There is no session in this channel.")
             return
 
         self.session_manager._save_multi_profile_sessions()
         note = await self._memorise_held(interaction, held, "Ended")
+        kept = (f"\n\nThe cast and settings are saved for this server: open {self.command_mention('session')} "
+                "and choose **Use Saved Setup**." if keep_setup and session else "")
         await settle_status(interaction, embed=text_embed(
             f"The conversation, synopsis, cast and session settings in {interaction.channel.mention} "
             f"are deleted. Characters won't reply here until a session is set up again with "
             f"{self.command_mention('swap')} or {self.command_mention('session')}. "
-            "Long-term memories are kept." + note, title="Session ended"))
+            "Long-term memories are kept." + kept + note, title="Session ended"))
 
     @app_commands.command(name="purge", description="Deletes a session's latest turns from channel and memory (Admin Only), or my latest DMs.")
     @app_commands.checks.cooldown(10, 60.0, key=lambda i: i.user.id)

@@ -2121,10 +2121,13 @@ class SessionConfigView(PanelView):
         self._seated_cache = None
 
     def _selected_names(self) -> List[str]:
-        """The source in view's seated names, for the page modal's names field. Fresh: the
-        cast moves under an open editor."""
+        """The source in view's seated names, for the page modal's names field, in the cast's
+        own order (`session.profiles`), not the list's: the field is read as the seating
+        order. Fresh: the cast moves under an open editor."""
         self._seated_cache = None
-        return [item for item in self.lists[self.view_source] if self._is_selected(item)]
+        seat = {self._participant_key(p): n for n, p in enumerate(self.session.profiles)}
+        chosen = [item for item in self.lists[self.view_source] if self._is_selected(item)]
+        return sorted(chosen, key=lambda item: seat[self._participant_key(self._build_participant(item))])
 
     async def _seat_typed_names(self, text: str, replace: bool) -> str:
         """The page modal's names field: the source in view, seated as typed, through the
@@ -2599,12 +2602,39 @@ class SessionConfigView(PanelView):
         self._row(f"Cast Access: {choice(CAST_POLICY_LABELS.get(policy, policy))}\n-# {about}",
                   flip_policy, label="Change")
 
+        # A draft with nobody seated is what `/end` leaves: the one place a saved setup fits.
+        if (not profiles and not self.cog.session_manager.is_started(self.session) and self._viewer_is_admin()
+                and self.cog.session_manager.saved_setup(self.original_interaction.guild_id)):
+            add_button(self, "Use Saved Setup", self._use_saved_setup, row=2)
+
         cast_list = "\n".join(_cast_line(n, profiles[n]) for n in shown) or "*No participants*"
         embed.add_field(name="Current Cast", value=cast_list, inline=False)
         # Beside the cast rather than on its lines: that field is near its 1,024 characters.
         if why:
             value = _fit_list([f"`{profiles[n]['profile_name']}`: {w}" for n, w in why.items()], "\n", 1000)
             embed.add_field(name="⛔ Won't speak here", value=value, inline=False)
+
+    async def _use_saved_setup(self, i: discord.Interaction):
+        """The server's saved setup (`/end`'s Keep Setup) over this draft. Not started: the
+        cast is looked over, and Start Session is still the press that makes it live."""
+        manager = self.cog.session_manager
+        setup = manager.saved_setup(i.guild_id)
+        # The button was drawn a render ago: the role, the cast or the setup may have moved since.
+        if (not setup or self.session.profiles or manager.is_started(self.session)
+                or not self._viewer_is_admin()):
+            await i.response.defer()
+            await self.update_display()
+            return
+        left_out = manager.use_setup(setup, self.session, self.original_interaction.user.id,
+                                     i.guild, self._live_channel())
+        manager._save_multi_profile_sessions()
+        await i.response.defer()
+        await self.update_display()
+        text = (f"The saved setup is in place with {len(self.session.profiles)} seated. "
+                "Look it over, then press **Start Session**.")
+        if left_out:
+            text += "\n\nLeft out:\n" + "\n".join(f"• `{name}` {why}" for name, why in left_out)
+        await i.followup.send(embed=text_embed(text[:4000]), ephemeral=True)
 
     def _render_replies(self, embed: discord.Embed):
         """Who answers in a round, and when it starts."""

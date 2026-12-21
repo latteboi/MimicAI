@@ -6,7 +6,7 @@ import traceback
 
 import discord
 from discord import ui
-from typing import Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..utils.constants import (CAST_POLICY_OPEN, CAST_REFUSAL, MEMBERS_INFORMED_PROMPT,
                                NOT_REGISTERED, PLACEHOLDER_EMOJI, TOPGG_LINKS,
@@ -104,16 +104,22 @@ def closed_embed(title: Optional[str], description: str = "") -> discord.Embed:
 
 def build_confirm_view(button_label: str, on_confirm,
                        interaction: Optional[discord.Interaction] = None,
-                       style: discord.ButtonStyle = discord.ButtonStyle.danger) -> 'PanelView':
+                       style: discord.ButtonStyle = discord.ButtonStyle.danger,
+                       also: Optional[Tuple[str, Any]] = None) -> 'PanelView':
     """A danger-styled confirm button and a Cancel, timeout=60, sent as
     `view=build_confirm_view(...).framed(prompt)`. Given the `interaction` that sent the
     prompt, an unanswered one closes to say nothing changed rather than leaving a button that
-    silently does nothing. `on_confirm` answers on the prompt's message, which is V2."""
+    silently does nothing. `on_confirm` answers on the prompt's message, which is V2.
+    `also` is a second way to go ahead, `(label, callback)`."""
     view = PanelView(timeout=60)
 
     async def confirm(i: discord.Interaction):
         view.stop()
         await on_confirm(i)
+
+    async def go_also(i: discord.Interaction):
+        view.stop()
+        await also[1](i)
 
     async def cancel(i: discord.Interaction):
         view.stop()
@@ -130,6 +136,8 @@ def build_confirm_view(button_label: str, on_confirm,
 
     view.on_timeout = expire
     add_button(view, button_label, confirm, style=style)
+    if also:
+        add_button(view, also[0], go_also, style=discord.ButtonStyle.primary)
     add_button(view, "Cancel", cancel)
     return view
 

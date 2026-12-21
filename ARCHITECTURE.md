@@ -201,6 +201,11 @@ outage looks like. Boot restores it while the bot is still in the guild, a save 
 where it already is (`_blueprint_homes`), and only a channel Discord answers with a 404 is
 suspended (`_drop_deleted_channel_sessions`).
 
+`/end`'s End and Keep Setup files one more blueprint per server, `saved_setup` in the same index
+(`SessionManager.keep_setup`): the settings and cast by PID, without the log, its bookmarks, `started`
+or the starter. It is applied by a button in `/session`, over an empty unstarted session, through
+`use_setup`, which seats only what the applier may seat in the cast editor.
+
 ### The shard cache is opt-in, and the question is frequency
 
 `read_json_gzip_cached` keeps *decrypted plaintext* per path, stamped with

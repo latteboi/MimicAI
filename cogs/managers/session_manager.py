@@ -1181,6 +1181,74 @@ class SessionManager:
                 seat.pop("ltm_read_through_id", None)
         return blueprint, log
 
+    def saved_setup(self, guild_id: int) -> Optional[Dict[str, Any]]:
+        """The one setup `/end` kept for this server (`keep_setup`), or None."""
+        return self.cog.server_manager._get_server_index(str(guild_id)).get("saved_setup") or None
+
+    def keep_setup(self, guild_id: int, session: Session) -> None:
+        """Files `session`'s settings and cast as the server's saved setup, replacing any other.
+
+        A blueprint without what belongs to the conversation it came from: the log-position
+        bookmarks and ❌ skips point at turns and messages that `/end` is deleting, and the
+        starter and the `started` flag are the applier's to set. A seat still names its profile
+        by PID. Taken before the session is torn down, with no await between.
+        """
+        setup = self._blueprint(session)
+        setup.pop("owner_id", None)
+        setup.pop("started", None)
+        for seat in setup["profiles"]:
+            for key in ("ltm_read_through", "ltm_read_through_id", "is_skipped", "skip_reaction"):
+                seat.pop(key, None)
+        index = self.cog.server_manager._get_server_index(str(guild_id))
+        index["saved_setup"] = setup
+        self.cog.server_manager._save_server_index(str(guild_id), index)
+
+    def use_setup(self, setup: Dict[str, Any], session: Session, user_id: int, guild: discord.Guild,
+                  channel) -> List[Tuple[str, str]]:
+        """Puts a saved setup over `session`, a draft with nobody seated, which stays a draft.
+
+        Returns (name, why) for each seat left out. Seating follows the cast editor's own
+        reach: the applier's profiles and System ones, never another member's, and not one that
+        is gone (by PID, so a rename follows), held for its rating or barred here. A child bot
+        no longer in this server seats as a webhook, which any profile may.
+        """
+        system_owner = int(defaultConfig.DISCORD_OWNER_ID)
+        profiles = self.cog.profile_manager
+        seats, left_out = [], []
+        for saved in setup.get("profiles", []):
+            owner, name = int(saved["owner_id"]), saved["profile_name"]
+            if owner not in (user_id, system_owner):
+                left_out.append((name, "belongs to another member, who can seat it again."))
+                continue
+            current = (profiles._get_name_from_pid(owner, saved["pid"], include_borrowed=True)
+                       if saved.get("pid") else None)
+            if current is None:
+                left_out.append((name, "no longer exists."))
+                continue
+            refusal = self.cog.content_rating.seat_refusal(owner, current, channel)
+            if refusal:
+                left_out.append((current, refusal))
+                continue
+            seat = {**saved, "profile_name": current}
+            bot = self.cog.child_bot_manager.clients.get(saved.get("bot_id"))
+            if saved.get("method") == "child_bot" and not (bot and bot.get_guild(guild.id)):
+                seat["method"], seat["bot_id"] = "webhook", None
+            seats.append(seat)
+        session.config = SessionConfig.from_blueprint({**setup, "owner_id": user_id, "started": False})
+        session.profiles = seats
+        return left_out
+
+    def drop_owner_from_setups(self, owner_id: int) -> None:
+        """Takes a deleted account's seats out of every server's saved setup: each names its
+        owner and profile, in a file the account's own tree does not hold."""
+        for server_id in os.listdir(SERVERS_DIR):
+            index = self.cog.server_manager._get_server_index(server_id)
+            setup = index.get("saved_setup") or {}
+            kept = [p for p in setup.get("profiles", []) if int(p["owner_id"]) != int(owner_id)]
+            if len(kept) != len(setup.get("profiles", [])):
+                setup["profiles"] = kept
+                self.cog.server_manager._save_server_index(server_id, index)
+
     async def open_branch(self, channel_id: int, blueprint: Dict[str, Any], log: List[Dict]) -> None:
         """Starts `branch_of`'s session in `channel_id`, a channel the bot has cached --
         with no blueprint filed yet, `_save_session_to_disk` cannot place one it hasn't.

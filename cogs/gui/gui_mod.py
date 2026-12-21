@@ -15,7 +15,7 @@ from ..managers.server_manager import record_lifted
 from ..managers.subscriptions import ACTIVE, period_usage, row_summary, tier_name, used_share
 from ..utils.helpers import (_sanitise_filename, birth_time, is_real_model, prune_openrouter_endpoints,
                              resolve_openrouter_endpoint, resolve_thinking_params, subscription_curated,
-                             system_model, system_settings)
+                             split_turn, system_model, system_settings)
 from ..utils.loop_probe import rss_bytes, snapshot as loop_probe_snapshot
 from ..utils import signatures
 from ..utils.user_defaults import auto_wording, model_slot_defaults, other_provider
@@ -1512,38 +1512,100 @@ def message_texts(message) -> List[str]:
     return texts
 
 
-async def trace_message(cog, link: str) -> Tuple[str, Optional[discord.Message]]:
-    """`trace_signature` for a pasted message link, and the message when it is ours to remove,
-    quoted under the answer so what Delete Message would take is seen first."""
+#: Most user messages `_before_it` lists, and how much of each.
+_TRACE_BEFORE, _TRACE_BEFORE_CHARS = 5, 160
+
+
+def _posted(cog, message: discord.Message) -> str:
+    """Where, when and by what a message was posted: all of it on the message itself."""
+    if message.webhook_id:
+        by = "a webhook"
+    elif str(message.author.id) in cog.child_bots:
+        by = "a child bot"
+    else:
+        by = "the bot itself"
+    guild, channel = message.guild, message.channel
+    where = (f"{discord.utils.escape_markdown(guild.name)} · " if guild else "") + getattr(channel, "mention", "")
+    when = f"<t:{int(message.created_at.timestamp())}:F>"
+    if message.edited_at:
+        when += f", edited <t:{int(message.edited_at.timestamp())}:R>"
+    return f"**Posted:** {when} in {where} by {by} · [Jump]({message.jump_url})"
+
+
+async def _before_it(cog, message: discord.Message) -> str:
+    """The user messages logged just ahead of this reply, while the session still holds it.
+
+    Not who it answered: the log does not say (`last_user_message_id`). A whisper is a
+    typed turn and stays out, as it does from the audit's trace."""
+    log = await cog._log_for_channel(message.channel.id)
+    at = next((n for n, t in enumerate(log) if message.id in (t.get("message_ids") or ())),
+              None) if isinstance(log, list) else None
+    if at is None or log[at].get("is_user"):
+        return ("**Before it:** the session no longer holds this message, so who it followed is "
+                "not known. The log is purged after 30 idle days and by `/purge`.")
+    before = []
+    for turn in reversed(log[:at]):
+        if turn.get("is_user"):
+            if not turn.get("type") and turn.get("message_ids"):
+                before.append(turn)
+                if len(before) == _TRACE_BEFORE:
+                    break
+        elif before:
+            break
+    if not before:
+        return "**Before it:** no user message is logged ahead of it."
+    lines = []
+    for turn in reversed(before):
+        body = (split_turn(turn.get("content", "")) or (None, turn.get("content", ""), None))[1]
+        said = " ".join(signatures.unsign(body).split())
+        said = said if len(said) <= _TRACE_BEFORE_CHARS else said[:_TRACE_BEFORE_CHARS] + "…"
+        url = message.channel.get_partial_message(int(turn["message_ids"][-1])).jump_url
+        lines.append(f"• <@{turn.get('speaker_pid')}> ([↗]({url})): {said}")
+    return ("**Before it:** the latest user messages ahead of the reply, oldest first. The log "
+            "does not record which one it answered.\n" + "\n".join(lines))
+
+
+async def trace_message(cog, link: str) -> Tuple[str, Optional[discord.Message], Optional[int]]:
+    """`trace_signature` for a pasted message link; the message when it is ours to remove,
+    quoted under the answer so what Delete Message would take is seen first; and who ran
+    the character, when the signature named a real account."""
     m = _MESSAGE_LINK.search(link or "")
     if not m:
-        return "That is not a message link. In Discord, open the message's menu and choose Copy Message Link.", None
+        return ("That is not a message link. In Discord, open the message's menu and choose "
+                "Copy Message Link."), None, None
     try:
         channel = cog.bot.get_channel(int(m[1])) or await cog.bot.fetch_channel(int(m[1]))
         message = await channel.fetch_message(int(m[2]))
     except (discord.HTTPException, AttributeError) as e:
-        return f"Could not fetch that message: {e}", None
+        return f"Could not fetch that message: {e}", None, None
     if not await _posted_by_us(cog, message):
-        return _NOT_OURS, None
-    text = await trace_signature(cog, message, posted_by_us=True)
+        return _NOT_OURS, None, None
+    text, runner = await _trace_runner(cog, message, posted_by_us=True)
+    text += "\n" + _posted(cog, message) + "\n" + await _before_it(cog, message)
     quote = signatures.unsign("\n".join(message_texts(message))).strip()
     if quote:
         text += "\n>>> " + (quote if len(quote) <= _TRACE_QUOTE else quote[:_TRACE_QUOTE] + "…")
-    return text, message
+    return text, message, runner
 
 
 async def trace_signature(cog, message: discord.Message, *, posted_by_us: bool = False) -> str:
     """Who ran the character behind `message`, and which profile, from its signature.
     The bot owner's alone: `/mod` -> Trace Message, or the owner's View Generation Trace."""
+    return (await _trace_runner(cog, message, posted_by_us=posted_by_us))[0]
+
+
+async def _trace_runner(cog, message: discord.Message, *, posted_by_us: bool = False
+                        ) -> Tuple[str, Optional[int]]:
+    """`trace_signature`'s answer, and the account it named: None when it named nobody."""
     if not posted_by_us and not await _posted_by_us(cog, message):
-        return _NOT_OURS
+        return _NOT_OURS, None
     root = getattr(cog.fernet, "signing", None)
     texts = message_texts(message)
     found = root and texts and signatures.read(root, message.guild.id if message.guild else 0, texts[-1])
     unreadable = ("That message carries no signature this instance can read: it was sent before "
                   "signatures, is a placeholder, or was signed with another key.")
     if not found:
-        return unreadable
+        return unreadable, None
     user_id, pid = found
     # The token carries no check of its own: one made with another key still reads as a
     # well-formed answer about 2% of the time. Discord settles it. A misread's user ID is
@@ -1552,7 +1614,7 @@ async def trace_signature(cog, message: discord.Message, *, posted_by_us: bool =
     try:
         cog.bot.get_user(user_id) or await cog.bot.fetch_user(user_id)
     except discord.NotFound:
-        return unreadable
+        return unreadable, None
     except discord.HTTPException:
         # No `-# `: this also lands in an embed field, which shows the marker as typed.
         note = ("\n⚠️ Discord could not confirm that account just now, so this is unverified: "
@@ -1562,22 +1624,22 @@ async def trace_signature(cog, message: discord.Message, *, posted_by_us: bool =
     credit = TRAILING_CREDIT.search(signatures.unsign(texts[-1]).removesuffix("\n\u200b"))
     if credit:
         note = f"\n**Credit on the message:** {credit[1]}{note}"
-    return f"**Ran by:** <@{user_id}> ({user_id})\n**Profile:** `{pid}` -- {what}{note}"
+    return f"**Ran by:** <@{user_id}> ({user_id})\n**Profile:** `{pid}` -- {what}{note}", user_id
 
 
 class ModTraceModal(ui.Modal, title="Trace a Message"):
     link_input = ui.TextInput(label="Message link", placeholder="https://discord.com/channels/...",
                               max_length=200)
 
-    def __init__(self, cog):
+    def __init__(self, cog, profiles_view):
         super().__init__()
-        self.cog = cog
+        self.cog, self.profiles_view = cog, profiles_view
 
     async def on_submit(self, i: discord.Interaction):
         await i.response.defer(ephemeral=True, thinking=True)
-        text, message = await trace_message(self.cog, self.link_input.value)
-        reply = ({"view": TraceTakedownView(self.cog, message).framed(text_embed(text))} if message
-                 else {"embed": text_embed(text)})
+        text, message, runner = await trace_message(self.cog, self.link_input.value)
+        reply = ({"view": TraceTakedownView(self.cog, message, runner, self.profiles_view)
+                  .framed(text_embed(text))} if message else {"embed": text_embed(text)})
         await i.followup.send(**reply, ephemeral=True)
 
 
@@ -1586,11 +1648,28 @@ class TraceTakedownView(PanelView):
     the session log too (`on_turn_messages_deleted`). The report's 7 days (Terms, Section 3)
     from one screen. Pressed twice: the quote above it is what goes."""
 
-    def __init__(self, cog, message: discord.Message):
+    def __init__(self, cog, message: discord.Message, runner: Optional[int] = None, profiles_view=None):
         super().__init__(timeout=600)
         self.cog, self.message, self.armed = cog, message, False
+        self.runner, self.profiles_view = runner, profiles_view
         self.button = add_button(self, "Delete Message", self._delete, emoji="🗑️",
                                  style=discord.ButtonStyle.danger)
+        if runner and profiles_view:
+            add_button(self, "Open Runner's Profiles", self._open_runner, emoji="👤")
+
+    async def _open_runner(self, i: discord.Interaction):
+        """The Profiles tab the trace began on, pointed at whoever ran the character."""
+        await i.response.defer()
+        view = self.profiles_view
+        view.target_user_id, view.current_page = self.runner, 0
+        view._build_view()
+        try:
+            await view.original_interaction.edit_original_response(view=view.framed(view._get_embed()))
+        except discord.HTTPException:
+            await i.followup.send(embed=text_embed(
+                f"The Profiles tab has closed. Open /mod and enter `{self.runner}`."), ephemeral=True)
+            return
+        await i.followup.send(embed=text_embed(f"The Profiles tab now shows <@{self.runner}>."), ephemeral=True)
 
     async def _delete(self, i: discord.Interaction):
         if not self.armed:
@@ -1612,8 +1691,8 @@ class TraceTakedownView(PanelView):
             gone = True
         except discord.HTTPException:
             gone = False
-        self.stop()
-        self.clear_items()
+        # Only the delete goes: the runner's profiles stay a button away.
+        self.remove_item(self.button)
         await i.edit_original_response(view=self)
         await i.followup.send(embed=text_embed(
             "Deleted. Its turn leaves the session log too." if gone else
@@ -1713,7 +1792,7 @@ class ModProfilesView(ModBaseView):
 
         # Who ran the character behind a message, from its signature (MESSAGE_SIGNATURES.md).
         async def trace_cb(i: discord.Interaction):
-            await i.response.send_modal(ModTraceModal(self.cog))
+            await i.response.send_modal(ModTraceModal(self.cog, self))
         add_button(self, "Trace Message", trace_cb, row=0, emoji="🔍")
 
         if self.refused_rows:

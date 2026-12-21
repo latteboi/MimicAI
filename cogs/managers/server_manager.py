@@ -81,6 +81,10 @@ class ServerManager:
 
     def _save_system_models(self):
         IOManager.write_json(self.cog.system_models, SYSTEM_MODELS_FILE_PATH)
+        # A cached model was built with the Hosts, tier models and Thinking this file held:
+        # MimicAI Auto's resolve at build, so without this an owner's change waits for the LRU.
+        self.cog.channel_models.clear()
+        self.cog.channel_model_last_profile_key.clear()
 
     def _get_server_index(self, server_id_str: str) -> Dict[str, Any]:
         if server_id_str == "dm":
