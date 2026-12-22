@@ -1,0 +1,14 @@
+v0.8.7 Beta — 2026-12-01 (UTC)
+Characters now see GIFs, including ones from Discord's GIF picker, and see them move: up to four of a GIF's frames in one picture.
+## **Added**
+- **Characters see GIFs from Discord's GIF picker.** A Tenor, Klipy or Giphy GIF reaches the cast as a picture, labelled with its site, whether or not the profile has URL Context on. Before, they got the link alone, or with URL Context on, the page's text.
+- **Characters see a GIF move.** A GIF or animated WebP reaches the cast as one picture of up to 4 of its frames that differ, in order: a blink shows as two frames, a GIF that barely moves as one. It still costs one picture. `/session config` → Config → Animated Images sets *Up to 4 frames* (the default) or *First frame only*. A GIF used with `!image` is always its first frame.
+- **Self-hosting: Rust is optional, and makes the frames.** With Rust installed, `setup.py` builds `native/mimic_media`, and the service it writes rebuilds it at each start. A service set up before this release doesn't, so run `cargo build --release` in `native/mimic_media` after updating. Without Rust, a GIF goes to the cast as it was sent, and models read its first frame.
+## **Changed**
+- **Enhanced Roleplay Formatting writes one or two beats a turn.** It capped how long each line of dialogue ran but not how many there were, and talkative characters wrote five or more beats a reply.
+- **An image request's reference pictures are numbered for the image model**, each saying whether it came from the message replied to or was attached, so a prompt can point at one ("the one I replied to").
+## **Fixed**
+- **A GIF from the GIF picker posted "URL Fetching Failed (HTTP 403 Forbidden)".** Klipy refuses anything but a browser. The bot no longer opens a GIF link as a page.
+- **A Google reply could fail on an image already sent with another server's API key.** A file uploaded to Google belongs to the key that uploaded it, and each key now uploads its own.
+- **A Google reply could fail on a file Google hadn't finished processing.** The reply now goes ahead without that file.
+- **Two replies starting at once on a model that refuses an output limit could fail one of them.** Both now retry without the limit.

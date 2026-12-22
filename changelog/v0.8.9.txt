@@ -1,0 +1,35 @@
+v0.8.9 Beta — 2026-12-07 (UTC)
+Realistic Typing now types a reply while it is written, and messages sent just before a `/cancel` stay in the session's history.
+## **Added**
+- **Live Preview.** With Realistic Typing off, the placeholder shows a reply's last 10 lines while it is written. Off by default: `/profile manage` → Params → Thinking Parameters.
+- **New Google models:** Gemini 4 Neon, Gemini 4 Hydrogen and, for images, Nano Banana 3.
+- **A cursor after the last word**, a new choice for Realistic Typing's Cursor.
+- **A reply stuck in a loop is stopped.** What came before is posted with **Reply Cut Short**; if nothing did, the fallback model answers.
+- **Help Mode retrieval settings** for the bot's owner, under `/mod` → Docs → Retrieval. Ask MimicGuide has its own System Models tab.
+## **Changed**
+- **More OpenRouter image and speech models,** including Google's Gemini ones, which more than one company hosts. A server's data policy now goes out with those requests too.
+- **Realistic Typing types as the model writes,** and speech is added once it's made. On a Google model with Native Grounding or Native URL Context, it still waits for the whole reply.
+- **New typing defaults** for settings you haven't changed: Sentence, After the last word, 10 characters per second, 1 second max delay.
+- **Chunking is Sentence or Word.** Line is gone; profiles that used it now use Sentence.
+- **Typing speed has limits:** 10 to 200 characters per second, and a max delay of 1 to 5 seconds.
+- **Text written before a search is removed** until the final reply.
+- **A reply cut short keeps what was typed,** on screen and in history.
+- **Menus.** `/data`, `/start`, `/help` and `/settings` each have one **What would you like to do?** dropdown. Other screens with buttons use the `/profile hub` layout.
+- **Erase Memories of Me is now Erase Long-Term Memories of Me.** Session logs stay as they are.
+- **`/profile manage` is easier to read,** with larger section headings and picked values in bold capitals.
+- **Ask MimicGuide runs on your own API key,** with your provider's models.
+- **Older speech models are gone from the list:** 2.5 Flash, 2.5 Pro and 3.1 Flash TTS. Google shuts them down on 18 December.
+- **Gemini 4 Carbon and Argon cost estimates** now use $4 in, $20 out per million tokens.
+## **Fixed**
+- **Gemini 3.8 Flash on Google was sent Minimal thinking,** which Google rejects. It now gets Low.
+- **MimicGuide added with MimicGuide here** didn't read the documentation.
+- **Help Mode could stop until a restart** when the documentation was re-read.
+- **Ask MimicGuide** now follows the content policy and hard limits.
+- **Edit in `/mod` → Docs** did nothing on documents over 4,000 characters.
+- **Child Bots** could answer `!image` with only "typing…", or keep typing after a regeneration.
+- **Realistic Typing lost a reply's paragraphs.**
+- **A message sent just before `/cancel` was lost.** It now stays in history.
+- **Threads:** the "Thinking" timer stayed at 0:00, and regenerate, edit and delete failed.
+- **"Image not found"** on `/settings`, About Me and Profile Hub Stats.
+- **A reply could end in "()"** from Neuro Engine levels in brackets.
+- **Deleting a reply while it was typed** didn't delete all of it.

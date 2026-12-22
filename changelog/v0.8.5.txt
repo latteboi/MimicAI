@@ -1,0 +1,13 @@
+v0.8.5 Beta — 2026-11-28 (UTC)
+RAG and Legacy RAG are now one Grounding mode, Web Search, and on OpenRouter it can search for about a quarter of the price.
+## **Added**
+- **Search Engine, in Grounding (Web Search).** With an OpenRouter Grounding Summariser, Web Search searches with Exa (the default, with the best sources) or Parallel, at about a quarter of Exa's cost. A Google Grounding Summariser still searches with Google. Bulk Manage and `/settings` → Override Defaults set it too.
+## **Changed**
+- **RAG and Legacy RAG are now Web Search**, in `/profile manage` → Tools → Grounding (Web Search). **When to search** keeps the difference: *When the character asks* is what RAG was, and *Before every round* is what Legacy RAG was. Your profiles keep the behaviour they had.
+- **Image Search grounding uses the same names**, in Images → Image Output: Legacy RAG is now Web Search, Web search is Native, and Web + image search is Native + image search.
+- **The Terms of Service name Web Search's separate calls**: each search the Grounding Summariser runs, and, when Web Search searches Before every round, the call that decides whether to.
+- **A MimicAI subscription no longer changes your Grounding.** Web Search *Before every round* used to run as *When the character asks* where the subscription paid; it now runs as set, with its call every round counted in the allowance.
+- **`/mod` → Global System Prompts**: the Legacy RAG prompts are now called Web Search Gate (Text), (Visual) and Payload.
+## **Fixed**
+- **MimicGuide said the OpenRouter Grounding Summariser ships as DeepSeek.** It ships as Claude Haiku.
+- **`/profile manage` had a blank gap under its title.** Home's details now sit beside the avatar.

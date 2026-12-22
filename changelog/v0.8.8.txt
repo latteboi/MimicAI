@@ -1,0 +1,35 @@
+v0.8.8 Beta — 2026-12-04 (UTC)
+A session can now hide the time from its cast, and a slow summary no longer holds a channel for minutes.
+## **Added**
+- **Turn timestamps off for a session.** `/session config` → Config → Timestamps. Off, the cast sees no time and isn't told the current time. Switching it re-sends the conversation on the next reply, once.
+- **A Character section in Persona** with name, age, what they are and what they do. `/profile generate` and card imports fill it in.
+- **Global Chat takes files**, up to four a reply: pictures, audio, video, PDFs or text.
+- **Regenerate on the Global Chat card** writes the last reply again.
+- **Whisper from Whisper History.** `/whisper` with nothing typed lists the cast.
+- **Global Chat answers without Play**, three seconds after the last reply, or up to 15 while someone has the box open. Play still sends at once.
+## **Changed**
+- **A character's appearance is now written in Appearance**.
+- **Replies, grounding, memories, the synopsis and attachment descriptions now think at Minimal by default**, as do new profiles and any with no level set (it was High). Levels you chose are kept. To think more: `/profile manage` → Params → Thinking Parameters; the synopsis's is under Compaction.
+- **Duplicate Profile no longer copies memories.** The copy has met no one, and so do clones and Copy to System Profile.
+- **A shared profile's pictures must be posted on Discord.** A linked avatar can change after rating, so such a profile can't be shared, cloned or published, and Public Library ones are taken out. Upload it in `/profile manage` → Appearance.
+- **Training examples are now part of a content rating.** Editing one on a rated profile asks about a new rating.
+- **Newest and Recently Updated show each creator once a page** while others have profiles left.
+- **A profile edited since its rating can't be shared, borrowed, cloned or opened in Global Chat until rated again**, and the Public Library shows it as rated.
+- **A cloned profile no longer brings its author's custom error message**, like a borrowed one.
+- **Global Chat's `refresh` and `suspend`, and Delete in Whisper History, now ask first.**
+- **New Global Chat card layout**, with the buttons inside. A round moves the card to the bottom if messages were posted under it.
+- **`/profile global_chat` needs MimicAI to be able to post in the channel**, and says so where it can't.
+## **Fixed**
+- **Global Chat characters read earlier rounds without knowing who said what.** Every message now carries its sender's name.
+- **Whisper History called other people's characters "Unknown Profile"**, showed UTC times, couldn't show a whisper over 2,000 characters, and its buttons stopped after 10 minutes.
+- **A whisper reply from a profile with no picture showed the bot's.**
+- **A long Global Chat reply lost its sources.** It is now cut to make room for them.
+- **A Global Chat card stopped working after a while.** After fifteen minutes a queued reply never lit Play, and a restart broke every button. A card opened before this update needs `/profile global_chat` again.
+- **The Settle Window's typing wait ended while you were still typing.** It now rides out a short pause and waits only on the person the round answers.
+- **A slow rolling synopsis held the next reply for up to five minutes.** It now gives up after four.
+- **A call to OpenRouter could wait forever.** Every call now gives up after five minutes.
+- **Someone with `>` in their display name was read on the wrong clock.** Characters now see `›`.
+- **A shared profile kept its old rating when the rating after an edit failed.** It now waits as Pending, out of the Public Library.
+- **A duplicate of a Refused profile could be submitted unchanged.** It stays Refused until edited.
+- **A `.mimic` import skipped the checks on display name, Library intro and error message.**
+- **The content rating fetched an avatar link without the usual checks.** It now checks every redirect and refuses compressed downloads.

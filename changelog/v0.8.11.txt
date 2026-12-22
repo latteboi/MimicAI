@@ -1,0 +1,15 @@
+v0.8.11 Beta — 2026-12-22 (UTC)
+Sessions wait less for the rolling synopsis and web searches, the Critic catches more than repetition, and a server can keep a session's cast and settings after `/end`.
+## **Added**
+- **End and Keep Setup.** A second button on `/end` that saves the session's cast and settings for the server, without the conversation. To start from them, open `/session` in a channel with no session and choose **Use Saved Setup**, then Start Session. Each server keeps one, and saving again replaces it. Only your own profiles and System ones are seated; you're told who was left out and why.
+- **The Critic reads the scene.** The Anti-Repetition Critic is now called the Critic. In Full mode its model also looks for breaking character, speaking for other people, questions passed over and contradictions, and leaves notes for that character's next reply. A session with its own Critic Instructions keeps following those.
+- **Four more habits the Critic spots for free,** in Lexical and Full: opening every reply with a name, every reply the same length, stock phrases, and "it's not this, it's that".
+## **Changed**
+- **The Critic's Full mode no longer holds up replies.** Its model reads each reply after it is written, where it used to run before.
+- **The rolling synopsis is written in the background.** A message sent while one was being written used to wait for it, up to four minutes at worst, with nothing on screen. Characters now keep answering, and the synopsis joins the session between rounds. `/compact` still holds the channel while it runs.
+- **Web searches, links and text files start during the Settle Window.** They used to start after it. If you send a follow-up in that time, the search runs again with both messages, which costs a second search.
+- **A regenerated reply shows as it is written** on profiles with Live Preview or Realistic Typing on. The text appears in the message being replaced.
+- **The next character looks up its memories sooner,** while the one before it is still being voiced or typed.
+## **Fixed**
+- **The Critic threw some of its own notes away.** Any note with "pass" in it, such as one about a passage, was read as an all-clear.
+- **Characters missed some reactions.** One left on a message sent while a character was replying could be lost before anyone read it. Reactions on chat from before the session could also push out newer ones.
