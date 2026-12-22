@@ -1402,7 +1402,7 @@ class ProfileManager:
         return stored
 
     def _default_critic_instructions(self) -> str:
-        """The Anti-Repetition Critic prompt a session gets when it has none of its own: /mod's
+        """The Critic prompt a session gets when it has none of its own: /mod's
         ANTI_REPETITION, else the shipped one. Not seeded, so an edit in /mod reaches every
         session that never wrote its own."""
         return self.cog.global_prompts.get("ANTI_REPETITION", DEFAULT_ANTI_REPETITION_PROMPT)

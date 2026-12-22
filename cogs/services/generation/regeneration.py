@@ -14,7 +14,7 @@ from ...utils.helpers import (_format_history_entry, image_command_prefix,
                              is_citation_subtext, kickstart_note,
                              resolve_critic_settings, server_context_guild, turn_posted_at,
                              whisper_recap)
-from ...managers.session_manager import drop_reactions_to
+from ...managers.session_manager import forget_reactions, retract_reactions
 from ...managers.session_history import (build_history_for_participant, compaction_enabled, reader_clock, timestamps_shown,
                                          log_as_of, pending_whispers_for_participant, round_reserve)
 from ...utils.attachment_limits import over_attachment_limit
@@ -347,6 +347,14 @@ class RegenerationMixin:
             self.cog.session_manager.register_in_flight(session, state_container)
 
             participant_names = self._participant_names(session)
+            # A profile that shows its replies as they are written shows this one so too, in
+            # the message being rewritten: Live Preview's status writes, for Realistic Typing
+            # as well, since typing posts messages of its own and this one has its place.
+            source = None
+            if p_settings.get("realistic_typing_enabled") or p_settings.get("stream_preview") == "on":
+                source = self._typing_source(owner_id, profile_name, participant_names,
+                                             server_context_guild(session, channel))
+                state_container['preview'] = (source, (owner_id, profile_name))
             t_start = time.monotonic()
             attempt = await self._attempt_reply(
                 channel=channel, participant=participant, p_settings=p_settings, owner_id=owner_id,
@@ -355,7 +363,7 @@ class RegenerationMixin:
                 history=history, gen_config=reply_gen_config(p_settings, temp, top_p, top_k),
                 msg_a_id=payload.message_id, app_name=app_name, app_avatar=app_avatar,
                 state_container=state_container, participant_names=participant_names,
-                functions=functions,
+                functions=functions, typing_source=source,
                 media_context=media_context([t.get("content", "") for t in round_turns]) if media else "")
 
             # The post-generation phase, as the worker and global chat both run it, so the
@@ -401,8 +409,11 @@ class RegenerationMixin:
                 session.unified_log.append(final_target_turn)
 
             final_target_turn["content"] = new_history_line
-            # Before message_ids is replaced: pending reactions are keyed by the old ones.
-            drop_reactions_to(session, turn_id, final_target_turn.get("message_ids"))
+            # Before message_ids is replaced: both find them by the old ones. Saved with the
+            # turn below: a reaction turn sits under its target, so is sealed only if that is.
+            old_ids = final_target_turn.get("message_ids") or ()
+            forget_reactions(session, old_ids)
+            retract_reactions(session, old_ids)
             # Written out rather than left to the message id it was read from, so the
             # turn's moment survives its messages being deleted from under it.
             final_target_turn["timestamp"] = original_timestamp.isoformat()

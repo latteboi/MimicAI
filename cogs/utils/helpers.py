@@ -13,7 +13,7 @@ import functools
 import datetime
 import time
 from zoneinfo import ZoneInfo
-from typing import Callable, List, Dict, Tuple, Any, Optional, Union
+from typing import Callable, Iterable, List, Dict, Tuple, Any, Optional, Union
 from urllib.parse import urlsplit
 import orjson as json
 from .constants import (
@@ -2320,11 +2320,29 @@ def own_replies(history: List[Dict[str, Any]], count: int) -> List[str]:
 _SHAPE_TAIL = " \t\n\"'\u201c\u201d\u2018\u2019*_)]"
 
 
-def variety_hint(replies: List[str]) -> Optional[str]:
-    """The shape every one of a character's recent replies shares, as a VARIETY_HINTS key:
-    "question" when each ends on one, "opening" when each opens with an *action*, else None.
+#: "It's not X, it's Y" and "this isn't X. It's Y". Bounded, so it cannot rescan.
+_REFRAME = re.compile(
+    r"\b(?:(?:it|this|that|they|he|she)(?:['\u2019](?:s|re)|\s(?:is|was|are|were))\snot|(?:is|was|are|were)n['\u2019]t)"
+    r"\s[^.!?;,\n\u2013\u2014]{1,60}[.;,\u2013\u2014]\s{0,2}"
+    r"(?:it|this|that|they|he|she)(?:['\u2019](?:s|re)|\s(?:is|was|are|were))\b", re.IGNORECASE)
+#: Phrases models reach for in fiction whoever is speaking.
+_STOCK = re.compile(
+    r"\bshivers? (?:ran |runs |running |went |goes )?(?:down|up) (?:my|your|his|her|their|the) spine"
+    r"|\b(?:scent|smell|tang) of ozone|\bcouldn['\u2019]t help but\b|\b(?:barely|scarcely) above a whisper"
+    r"|\bbreath (?:I|you|he|she|they) (?:didn['\u2019]t|hadn['\u2019]t) (?:know|realised?|realized?)"
+    r"|\bhangs? (?:heavy )?in the air|\bhung (?:heavy )?in the air|\ba testament to\b"
+    r"|\bsomething (?:unreadable|flickers|shifts) (?:in|behind)\b|\bvoice (?:drops|dropping|dropped) to a\b",
+    re.IGNORECASE)
+_FIRST_WORD = re.compile(r"[\w'\u2019-]+")
 
-    Three at least, since two in a row is chance; the first match is the turn's one hint.
+
+def variety_hint(replies: List[str], names: Iterable[str] = ()) -> Optional[str]:
+    """The habit a character's recent replies share, as a VARIETY_HINTS key, else None. The
+    first match is the turn's one hint.
+
+    "question", "opening" (an *action*), "name" (one of `names`) and "length" are a shape
+    every one of them has, three at least, since two in a row is chance. "reframe" and
+    "stock" are wording, and two replies with it are enough: one is fine.
     Python, not `mimic_core.scan_repetition`, which must stay interchangeable with its
     fallback: this is a dozen short strings at most.
     """
@@ -2334,11 +2352,23 @@ def variety_hint(replies: List[str]) -> Optional[str]:
         return "question"
     if all(r.lstrip()[:1] in ("*", "_") for r in replies):
         return "opening"
+    called = {name.split()[0].casefold() for name in names if name.strip()}
+    openers = [_FIRST_WORD.match(r.lstrip(_SHAPE_TAIL + "([")) for r in replies]
+    if called and all(m and m.group().casefold() in called for m in openers):
+        return "name"
+    if sum(bool(_REFRAME.search(r)) for r in replies) >= 2:
+        return "reframe"
+    if sum(bool(_STOCK.search(r)) for r in replies) >= 2:
+        return "stock"
+    # Short replies are all much alike; at 30 words and up, within 15% is a template.
+    words = [len(r.split()) for r in replies]
+    if min(words) >= 30 and max(words) <= min(words) * 1.15:
+        return "length"
     return None
 
 
 def resolve_critic_settings(session: Optional[Session]) -> Dict[str, Any]:
-    """The Anti-Repetition Critic's effective settings for one session (`session['critic']`).
+    """The Critic's effective settings for one session (`session['critic']`).
 
     Values out of range are clamped rather than rejected: these arrive from a Discord
     modal, and a critic that silently runs at a sane lookback beats a turn that fails

@@ -26,7 +26,8 @@ from ..services.generation.triggers import (emoji_files, gif_previews, mentioned
 from ..utils.fuzzy import MAX_CHOICES, rank_keyed
 from ..gui.base_components import panel, text_embed
 from ..gui.gui_start import welcome_view
-from ..managers.session_manager import feature_access, feature_allowed, may_mute, retract_reaction
+from ..managers.session_manager import (feature_access, feature_allowed, forget_reactions, may_mute,
+                                        retract_reactions)
 from ..managers.ignored_users import IGNORED
 
 #: The reactions `/session` -> Reaction Triggers opens or closes. Named, not every
@@ -530,31 +531,31 @@ class EventListeners:
                 or not feature_allowed(session, "read_reactions", self._reaction_user_is_admin(payload))):
             return
         pending = session.runtime.pending_reactions
-        if len(pending) >= REACTION_PENDING_MAX:
-            del pending[next(iter(pending))]  # oldest first
         pending[(payload.message_id, payload.user_id, reaction_label(payload.emoji))] = member.display_name
+        if len(pending) > REACTION_PENDING_MAX:
+            # The oldest message's, not the oldest reaction: chat from before the session is
+            # never read, and reactions to it pushed out ones that would have been.
+            del pending[min(pending, key=lambda k: k[0])]
 
     async def _unnote_reaction(self, payload, user_id: Optional[int] = None, emoji: Optional[str] = None) -> None:
         """Read Reactions, taken back: one still pending is forgotten, one a round already
-        committed leaves its reaction turn (`retract_reaction`). That is an in-place edit of
-        a turn that may be sealed, so it is written in full, now. No `user_id` is a
-        moderator's clear, of `emoji` or of every emoji on the message."""
+        committed leaves its reaction turn (`retract_reactions`), an in-place edit saved now:
+        in full only where that turn is sealed. No `user_id` is a moderator's clear, of
+        `emoji` or of every emoji on the message."""
         session = self.multi_profile_channels.get(payload.channel_id)
         if not session:
             return
-        pending = session.runtime.pending_reactions or {}
-        held = [k for k in pending if k[0] == payload.message_id
-                and user_id in (None, k[1]) and emoji in (None, k[2])]
-        for k in held:
-            del pending[k]
+        held = forget_reactions(session, (payload.message_id,), user_id, emoji)
         # One person's reaction is pending or committed, never both; a clear may hit both.
         if (held and user_id is not None) or feature_access(session, "read_reactions") == "off":
             return
         session_type = session.config.type
         if not session.is_hydrated:
             session = await self.session_manager._ensure_session_hydrated(payload.channel_id, session_type)
-        if session and retract_reaction(session, payload.message_id, user_id, emoji):
-            await self.session_manager.flush_session((payload.channel_id, None, None), session_type, structural=True)
+        changed = retract_reactions(session, (payload.message_id,), user_id, emoji) if session else None
+        if changed is not None:
+            await self.session_manager.flush_session(
+                (payload.channel_id, None, None), session_type, structural=changed < session.log_cold_len)
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent):

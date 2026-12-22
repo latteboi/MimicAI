@@ -16,7 +16,7 @@ from ..utils.constants import (
     DEFAULT_WEB_GROUNDING_TEXT, DEFAULT_WEB_SEARCH_RESEARCH,
     DEFAULT_GROUNDING_RAG_PAYLOAD,
 )
-from ..utils.helpers import (_format_api_error, _truncate_text_by_char,
+from ..utils.helpers import (_fast_repetition_scan, _format_api_error, own_replies, strip_history_envelope, _truncate_text_by_char,
                             resolve_thinking_params, session_slot_settings, links_to_read)
 from ..utils.net_guard import MAX_REDIRECTS, UnsafeURL, assert_public_url, safe_stream
 from .api_service import MissingKeyError
@@ -324,7 +324,7 @@ async def _fetch_page_or_retry(client: httpx.AsyncClient, url: str) -> Tuple[str
 
 class ToolsService:
     """Owns RAG web-search grounding, URL fetching/scraping context extraction,
-    and the Anti-Repetition Critic pass.
+    and the Critic's scan and model call.
 
     Holds a back-reference to the parent cog for state/logic not yet migrated
     (profile/session lookups, model instantiation, and API-call logging),
@@ -334,32 +334,14 @@ class ToolsService:
     def __init__(self, cog):
         self.cog = cog
 
-    async def _run_critic(self, history: list, char_name: str, guild_id: int,
-                          session: Session,
-                          session_transcript: Optional[List[str]] = None
-                          ) -> Tuple[Optional[str], Optional[str]]:
-        """Finds linguistic loops in recent output and returns a negative constraint.
+    def scan_critic(self, history: list, settings: Dict[str, Any],
+                    session_transcript: Optional[List[str]] = None) -> Optional[str]:
+        """The Critic's free half: a constraint when recent replies repeat a phrase or an
+        opening, else None. In-process, ahead of the reply, in Lexical and Full alike.
 
-        Returns `(constraint, source)`. `source` is "lexical" when the free in-process
-        scan caught it, "model" when the critic model wrote it, and None when nothing
-        was produced -- which is what `/audit` reports per turn. It matters
-        because "full" still short-circuits on the lexical scan, so "full" in the
-        settings does not mean a model call was actually paid for.
-
-        All of it is the session's (`session['critic']`): its settings, its prompt (else
-        /mod's, else the shipped one), its models and thinking under the session owner's
-        provider, as the AI Director runs, on the server's key. `session_transcript` is
-        what "session" scope supplies: the screened seats' recent lines, not only this one's.
+        `session_transcript` is what "session" scope supplies: the screened seats' recent
+        lines, not only this one's.
         """
-        from ..utils.helpers import (_fast_repetition_scan, own_replies, resolve_critic_settings,
-                                     strip_history_envelope)
-
-        settings = resolve_critic_settings(session)
-        if not settings["enabled"]:
-            return None, None
-        store = session.config.critic or {}
-        owner_id = session.config.owner_id
-
         # Both sources arrive as *stored* turns -- `<Name> [ID: pid] [timestamp]:` around
         # the dialogue, and sometimes a Duration line under it. That envelope is byte
         # for byte identical on every turn a profile speaks, so handing it to a
@@ -368,32 +350,27 @@ class ToolsService:
         # for one speaker those words are its name, its pid and the date. The strip is
         # on this transcript only; the log and the generating model keep the envelope.
         if session_transcript is not None:
-            chronological_turns = [c for c in (strip_history_envelope(t) for t in session_transcript) if c]
+            replies = [c for c in (strip_history_envelope(t) for t in session_transcript) if c]
         else:
-            chronological_turns = own_replies(history, settings["lookback"])
-        chronological_turns = chronological_turns[-settings["lookback"]:]
+            replies = own_replies(history, settings["lookback"])
+        repeats, reason = _fast_repetition_scan(replies[-settings["lookback"]:], settings["min_gram"])
+        return f"DO NOT repeat phrasing or structure. {reason}." if repeats and reason else None
 
-        if len(chronological_turns) < 2:
-            return None, None
+    async def review_reply(self, contents: str, char_name: str, guild_id: int,
+                           session: Session) -> Optional[str]:
+        """Full mode's model call: its answer about one reply (`critic.review_text`), None
+        when no model gave one. `critic.read_notes` reads it.
 
-        # 1. Ultra-fast local lexical scan (0ms latency fast-path)
-        is_repetitive, reason = _fast_repetition_scan(chronological_turns, settings["min_gram"])
-        if is_repetitive and reason:
-            return f"DO NOT repeat phrasing or structure. {reason}.", "lexical"
-
-        # "lexical" stops here by design: the scan is free and in-process, so it is the
-        # mode that costs a profile nothing per turn. Only "full" buys the model pass.
-        if settings["mode"] != "full":
-            return None, None
-
-        if len(chronological_turns) < 3:
-            return None, None
-
-        transcript = "\n---\n".join(chronological_turns)
+        All of it is the session's (`session.config.critic`): its prompt (else /mod's, else
+        the shipped one), its models and thinking under the session owner's provider, as the
+        AI Director runs, on the server's key.
+        """
+        store = session.config.critic or {}
+        owner_id = session.config.owner_id
 
         # Not seeded: an unset session follows /mod's ANTI_REPETITION, then the shipped one.
         # str.format on user-authored text, so an unknown or stray brace is a ValueError
-        # or a KeyError rather than a crashed turn.
+        # or a KeyError rather than a crashed review.
         instructions = store.get("instructions") or self.cog.profile_manager._default_critic_instructions()
         try:
             system_instruction = instructions.format(char_name=char_name)
@@ -406,30 +383,23 @@ class ToolsService:
         # The session's own Thinking and Hosts over the bot owner's System Models tab.
         slot_settings = session_slot_settings(self.cog, "critic", store, owner_id)
 
+        async def _attempt(model_name, is_fallback):
+            # Resolved inside the attempt so the retry gets the fallback slot's own
+            # effort rather than the primary's.
+            t_params = resolve_thinking_params(
+                slot_settings, "critic", "fallback" if is_fallback else "primary")
+            model = self.cog.api_service._instantiate_model(
+                model_name, guild_id, owner_id, system_instruction, None, t_params,
+                profile_settings=slot_settings, config_owner_id=owner_id)
+            return await model.generate_content_async([contents], generation_config=dict(GREEDY_SAMPLING))
+
         try:
-            critic_cfg = dict(GREEDY_SAMPLING)
-
-            async def _attempt(model_name, is_fallback):
-                # Resolved inside the attempt so the retry gets the fallback slot's own
-                # effort rather than the primary's.
-                t_params = resolve_thinking_params(
-                    slot_settings, "critic", "fallback" if is_fallback else "primary")
-                model = self.cog.api_service._instantiate_model(
-                    model_name, guild_id, owner_id, system_instruction, None, t_params,
-                    profile_settings=slot_settings, config_owner_id=owner_id)
-                return await model.generate_content_async(
-                    [f"Transcript:\n{transcript}"], generation_config=critic_cfg)
-
             resp, _used, _was_fallback = await self.cog.api_service.run_with_fallback(
-                critic_model_raw, critic_fallbacks, _attempt,
-                label="Anti-repetition critic")
-
-            if resp.text:
-                if "PASS" not in resp.text.upper():
-                    return resp.text.strip(), "model"
+                critic_model_raw, critic_fallbacks, _attempt, label="Critic")
+            return resp.text or None
         except Exception as e:
             print(f"Critic error: {e}")
-        return None, None
+            return None
 
     async def _process_urls_in_content(self, content: str, guild_id: int, profile_settings: Dict[str, Any], warning_channel: Optional[discord.abc.Messageable] = None) -> Tuple[List[str], List[Dict], List[str]]:
         warnings = []

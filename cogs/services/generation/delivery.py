@@ -56,6 +56,20 @@ class DeliveryMixin:
 
         return post, edit, delete
 
+    def _typing_source(self, owner_id: int, profile_name: str, participant_names, guild,
+                       lead: str = "") -> TypingSource:
+        """A reply as it streams, shown as its finished text will be: scrubbed, spaced and
+        with its emojis expanded."""
+        author_config = self.cog.profile_manager.author_config(owner_id, profile_name)
+
+        def scrub(raw: str) -> str:
+            return _strip_neuro_update_and_scrub(raw, participant_names)
+
+        def dress(text: str) -> str:
+            text = tighten_line_spacing(text, author_config)
+            return expand_server_emojis(text, guild) if guild is not None else text
+        return TypingSource(scrub, lead, dress)
+
     async def _start_seat_typing(self, channel, participant, state_container, p_config, *,
                                  owner_id: int, profile_name: str, participant_names, guild,
                                  lead: str = "", reply_to_id: Optional[int] = None, ping: bool = False,
@@ -77,15 +91,6 @@ class DeliveryMixin:
         """
         bot_id = participant.get('bot_id') if participant.get('method') == 'child_bot' else None
         signer = (owner_id, profile_name)
-        author_config = self.cog.profile_manager.author_config(owner_id, profile_name)
-
-        def scrub(raw: str) -> str:
-            return _strip_neuro_update_and_scrub(raw, participant_names)
-
-        def dress(text: str) -> str:
-            text = tighten_line_spacing(text, author_config)
-            return expand_server_emojis(text, guild) if guild is not None else text
-
         if bot_id:
             post, edit, delete = self.cog.child_bot_manager.typing_transport(
                 bot_id, channel.id, signer, reply_to_id=reply_to_id, ping=ping)
@@ -121,7 +126,7 @@ class DeliveryMixin:
                     channel, participant, state_container,
                     self._status_line(STATUS_THINKING, time.monotonic() - started))
 
-        pacer = TypingPacer(TypingSource(scrub, lead, dress), pace, post, edit, delete,
+        pacer = TypingPacer(self._typing_source(owner_id, profile_name, participant_names, guild, lead), pace, post, edit, delete,
                             take=take, give_back=give_back, files=files, at_once=preview,
                             edit_seconds=TYPING_EDIT_SECONDS if bot_id else WEBHOOK_TYPING_EDIT_SECONDS)
         if preview:

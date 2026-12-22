@@ -321,18 +321,18 @@ class DirectorModelView(_SessionPairView):
 
 
 class CriticModelView(_SessionPairView):
-    """`/session` -> Scene -> Anti-Repetition Critic -> Critic Model. Kept in
+    """`/session` -> Scene -> Critic -> Critic Model. Kept in
     `session['critic']`; until chosen, the critic's own shipped chain for the owner's provider."""
 
     _KEYS = (("critic_model", "Primary"), ("critic_fallback_model", "Fallback"))
-    _TITLE = "Anti-Repetition Critic Model"
-    _DESCRIPTION = ("The model Full mode asks about repeated ideas and tone, and the one tried when "
+    _TITLE = "Critic Model"
+    _DESCRIPTION = ("The model that reads each reply in Full mode, and the one tried when "
                     "it fails. Until you choose, they are the critic's own defaults for the session "
                     "owner's provider. Unused in Off and Lexical.")
     _SUBJECT = "The critic"
     _SESSION_KEY = "critic"
     _THINKING_SLOT = "critic"
-    _WORDING = "Anti-Repetition Critic"
+    _WORDING = "Critic"
 
     def _chosen(self, key: str) -> Optional[str]:
         return self._settings().get(key)

@@ -2704,8 +2704,8 @@ class SessionConfigView(PanelView):
             self.config_screen, self.current_page = "critic", 0
             await i.response.defer()
             await self.update_display()
-        self._row(f"Anti-Repetition Critic: {choice(resolve_critic_settings(self.session)['mode'])}\n"
-                  "-# Spots repetition in recent replies and tells the next one to avoid it.",
+        self._row(f"Critic: {choice(resolve_critic_settings(self.session)['mode'])}\n"
+                  "-# Spots habits and slips in replies and tells the next one to avoid them.",
                   open_critic, label="Open")
 
     def _set_access(self, keys, value: str):
@@ -2784,7 +2784,7 @@ class SessionConfigView(PanelView):
         "reactivity": ("reactivity", None, "Reactivity"),
         "proactivity": ("proactivity", None, "Proactivity"),
         "compaction": ("memory", None, "Compaction"),
-        "config:critic": ("scene", "critic", "Scene → Anti-Repetition Critic"),
+        "config:critic": ("scene", "critic", "Scene → Critic"),
         "config:features": ("scene", None, "Scene → Text-to-Speech"),
         "config:prompt": ("scene", None, "Scene → Master Prompt"),
         "config:settle": ("replies", None, "Replies → Settle Window"),
@@ -2844,14 +2844,15 @@ class SessionConfigView(PanelView):
 
     #: The settings with a screen of their own: key -> (label, what the screen says it does).
     CONFIG_SCREENS = {
-        "critic": ("Anti-Repetition Critic",
-                   "Spots repetition in the cast's recent replies and tells the next one to avoid "
-                   "it. Off until you choose a mode.\n\n"
-                   "**Lexical** — checks for repeated phrases and openings in-process, and nudges a "
-                   "character whose last few replies all end on a question or open with an action: "
-                   "no model call, no delay.\n"
-                   "**Full** — the same, then asks a model, which also catches repeated ideas and "
-                   "tone: one call before most replies, on the server's key."),
+        "critic": ("Critic",
+                   "Spots habits and slips in the cast's replies and tells the character's next one "
+                   "to avoid them. Off until you choose a mode.\n\n"
+                   "**Lexical** checks for repeated phrases, openings and shapes, and for stock "
+                   "wording. No model call, no delay.\n"
+                   "**Full** also has a model read each reply after it is written, for repeated "
+                   "ideas, breaking character, speaking for others, missed questions and "
+                   "contradictions. One call after most replies, on the server's key. Nobody waits "
+                   "for it."),
     }
     #: The category each screen is opened from, and goes Back to.
     SCREEN_TABS = {"critic": "scene"}
@@ -3312,14 +3313,18 @@ def turn_timestamp(turn: dict) -> str:
 #: re-examine this turn's history.
 _CRITIC_SOURCE_LABELS = {
     "lexical": "Local lexical scan (no API call)",
-    "model": "Critic model pass",
+    "model": "Critic model's notes on the reply before",
     "cache": "Carried over from an earlier round",
 }
 
 
 #: What the variety nudge saw, for the inspector (VARIETY_HINTS keys).
 _VARIETY_HINT_LABELS = {"question": "recent replies all ended on a question",
-                        "opening": "recent replies all opened with an action"}
+                        "opening": "recent replies all opened with an action",
+                        "name": "recent replies all opened with a name",
+                        "reframe": "recent replies kept saying what a thing is not",
+                        "stock": "recent replies used stock phrases",
+                        "length": "recent replies were all about the same length"}
 
 
 def critic_field(meta: dict) -> Optional[str]:
@@ -3339,11 +3344,14 @@ def critic_field(meta: dict) -> Optional[str]:
     lookback = critic.get("lookback", 0)
     source = critic.get("source")
     text = (critic.get("text") or "").strip()
+    # Both halves can speak on one turn: "lexical+model".
+    verdict = ", ".join(_CRITIC_SOURCE_LABELS[part] for part in (source or "").split("+")
+                        if part in _CRITIC_SOURCE_LABELS) or "Pass -- nothing to correct"
 
     lines = [
         f"├── Configuration: `{mode}` / scope `{scope}` / `{strictness}` "
         f"over `{lookback}` turns",
-        f"├── Verdict: `{_CRITIC_SOURCE_LABELS.get(source, 'Pass -- no repetition found')}`",
+        f"├── Verdict: `{verdict}`",
     ]
     if critic.get("hint") in _VARIETY_HINT_LABELS:
         lines.append(f"├── Variety hint: `{_VARIETY_HINT_LABELS[critic['hint']]}`")
@@ -3425,7 +3433,7 @@ def add_generation_fields(embed: discord.Embed, cog, turn: dict) -> None:
 
     critic = critic_field(meta)
     if critic:
-        embed.add_field(name="Anti-Repetition Critic", value=critic, inline=False)
+        embed.add_field(name="Critic", value=critic, inline=False)
 
     # Only on a turn that made one, like the field above: a declaration is offered on
     # every turn and reached for on very few, so a permanent "0 calls" line would be

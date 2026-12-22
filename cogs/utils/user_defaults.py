@@ -360,7 +360,7 @@ def model_slot_labels() -> Dict[str, str]:
             for key, label, _default in slots:
                 title = titles.get(category, category.title())
                 # The primary slot of most categories is named after the category
-                # itself ("Anti-Repetition Critic"), and "X · X" reads as a bug.
+                # itself ("Critic"), and "X · X" reads as a bug.
                 out[key] = label if label == title else f"{title} · {label}"
     except Exception as e:
         print(f"Failed to read the model slot labels: {type(e).__name__}({e})")

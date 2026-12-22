@@ -2,7 +2,7 @@ import asyncio
 import time
 import uuid
 import datetime
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, NamedTuple, Optional, Tuple, Union
 
 from ...utils.constants import (
     COMPACTION_ATTEMPT_SECONDS, COMPACTION_CHAIN_SECONDS, COMPACTION_OUTPUT_TOKENS,
@@ -12,7 +12,7 @@ from ...utils.constants import (
     COMPACTION_THRESHOLD_MIN, COMPACTION_WORDS_PER_FACT, DEFAULT_SESSION_SYNOPSIS_PROMPT,
     DEFAULT_SESSION_SYNOPSIS_USER_PROMPT, GREEDY_SAMPLING, SESSION_BUSY_FLAGS,
     COMPACT_KEEP_DEFAULT, COMPACT_PASS_MAX_CHARS, COMPACT_RUN_DEADLINE_SECONDS,
-    PURGE_BUSY_WAIT_TIMEOUT_SECONDS,
+    FOLD_LAND_POLL_SECONDS, PURGE_BUSY_WAIT_TIMEOUT_SECONDS,
 )
 
 #: Says how far a manual compaction has got, to whoever is watching its status.
@@ -98,6 +98,15 @@ def resolve_compaction_settings(session: Session) -> Dict[str, Any]:
     }
 
 
+class WrittenFold(NamedTuple):
+    """A synopsis written and not yet in the log: the turns it folds, what each said when it
+    was read, and the synopsis it carries forward. `_place_fold` checks all three."""
+    turns: List[Dict[str, Any]]
+    said: List[Optional[str]]
+    previous: Optional[str]
+    synopsis: str
+
+
 class SessionCompactionMixin:
     """Rolling synopsis: folds the oldest public turns of a long session into one
     `<session_synopsis>` block so the scene stays coherent past the STM window.
@@ -175,63 +184,80 @@ class SessionCompactionMixin:
     async def _run_session_compaction(self, channel_id: int, *, idle: bool = False) -> bool:
         """Fold this session's oldest public turns into a synopsis. True if it ran.
 
-        Called at round end, once the round's own flush has landed, or `idle` by
-        `start_idle_compaction`. Never during a round: inserting a turn shifts every
-        index after it, and `batch_start_index` is captured at round start and read when
-        each participant's prompt is built.
+        Nothing holds the channel while the summariser writes: a round used to wait up to
+        COMPACTION_CHAIN_SECONDS behind it, showing nothing. What does need a still log is
+        placing it -- inserting a turn shifts every index after it, and `batch_start_index`
+        is captured at round start -- so that waits for the channel, or for the round
+        running to end and place it itself (`_land_fold`), which a busy channel needs: it
+        is never seen idle from here.
         """
         session = self.cog.multi_profile_channels.get(channel_id)
         if not session or not session.is_hydrated:
             return False
-
-        # The caller's own claim is excluded -- is_running for the worker at round end,
-        # is_compacting for an idle fold; the rest mean another operation is mid-flight.
-        held = 'is_compacting' if idle else 'is_running'
-        if session.runtime.busy(held):
-            return False
-
         plan = self._plan_compaction(session, idle)
         if plan is None:
             return False
         indices, settings = plan
+        runtime = session.runtime
 
-        folded = await self._fold(channel_id, session, indices, settings, held=held)
-        if not folded:
+        fold = await self._write_fold(channel_id, session, indices, settings)
+        if not fold:
             # Tried again once another fold's worth of public turns has built up. Held in
             # memory only: a restart is a fair moment to try again. A fold of nothing
             # waits too, or the idle sweep would retry it every minute and never evict.
-            session.runtime.compaction_retry_at = (
+            runtime.compaction_retry_at = (
                 len(self._compactable_indices(session.unified_log or [])) + settings["chunk"])
             return False
-        session.runtime.compaction_retry_at = 0.0
-        await self._flush_folds(channel_id, session)
-        return True
+        runtime.compaction_retry_at = 0.0
 
-    def start_idle_compaction(self, channel_id: int, session: Session) -> bool:
-        """Folds a quiet session in the background if it is due. True if started.
+        runtime.ready_fold = fold
+        while runtime.ready_fold is fold and runtime.busy():
+            await asyncio.sleep(FOLD_LAND_POLL_SECONDS)
+        if runtime.ready_fold is not fold:
+            return True
+        # No await since that check, so nothing can have captured a position.
+        runtime.is_compacting = True
+        try:
+            return await self._land_fold(channel_id, session)
+        finally:
+            runtime.is_compacting = False
 
-        The eviction sweep calls this on a session it found idle and not busy, and the
-        claim is taken before returning, with no await since that check: the worker waits
-        on is_compacting, so no round can capture its positions under the fold.
+    def start_compaction(self, channel_id: int, session: Session, *, idle: bool = False) -> bool:
+        """Folds a session in the background if it is due. True if started.
+
+        Called at a round's end, and `idle` by the eviction sweep on a quiet session,
+        which it leaves in memory while `fold_task` is set. One at a time.
         """
-        if not session.is_hydrated or self._plan_compaction(session, idle=True) is None:
+        runtime = session.runtime
+        if runtime.fold_task or not session.is_hydrated or self._plan_compaction(session, idle) is None:
             return False
-        session.runtime.is_compacting = True
 
         async def fold():
             try:
-                await self._run_session_compaction(channel_id, idle=True)
+                await self._run_session_compaction(channel_id, idle=idle)
             except Exception as e:
                 # Raised rather than failed: retried every minute, it would also keep the
                 # session from ever being evicted. Until a restart, as a failure waits.
-                session.runtime.compaction_retry_at = float("inf")
-                print(f"[Compaction] Idle fold failed for channel {channel_id}: {e}")
+                runtime.compaction_retry_at = float("inf")
+                print(f"[Compaction] Fold failed for channel {channel_id}: {e}")
             finally:
-                session.runtime.is_compacting = False
+                runtime.fold_task = None
 
-        task = asyncio.create_task(fold())
+        runtime.fold_task = task = asyncio.create_task(fold())
         self.cog.background_tasks.add(task)
         task.add_done_callback(self.cog.background_tasks.discard)
+        return True
+
+    async def _land_fold(self, channel_id: int, session: Session) -> bool:
+        """Put the synopsis waiting for this session in its log and save it. True if one
+        went in. The caller holds the channel, between rounds."""
+        fold, session.runtime.ready_fold = session.runtime.ready_fold, None
+        # Switched off, ended or evicted while it was written: nobody would read it.
+        if (not fold or not session.is_hydrated or not compaction_enabled(session)
+                or self.cog.multi_profile_channels.get(channel_id) is not session
+                or not self._place_fold(session, fold)):
+            return False
+        await self._flush_folds(channel_id, session)
         return True
 
     @staticmethod
@@ -249,17 +275,13 @@ class SessionCompactionMixin:
             text += f"\n<document_context>\n{turn['url_context']}\n</document_context>"
         return text
 
-    async def _fold(self, channel_id: int, session: Session, indices: List[int],
-                    settings: Dict[str, Any], held: str = "is_compacting") -> Optional[int]:
-        """Fold the turns at `indices` into one synopsis placed after them.
-
-        Returns how many were folded; 0 when there was nothing to summarise, or the log
-        was replaced or the channel taken while the summariser ran; None when the
-        summariser failed. Saving is the caller's: a manual compact folds several times and
-        writes the log once. `held` is the caller's own claim on the channel.
-        """
+    async def _write_fold(self, channel_id: int, session: Session, indices: List[int],
+                          settings: Dict[str, Any]) -> Union[WrittenFold, int, None]:
+        """The synopsis of the turns at `indices`, not yet in the log. 0 when there was
+        nothing to summarise, None when the summariser failed."""
         unified_log = session.unified_log
         turns = [unified_log[i] for i in indices]
+        said = [turn.get("content") for turn in turns]
         # One clock for a synopsis the whole cast shares: the session owner's. Stored
         # turns carry each speaker's own, and a date read across two zones is wrong.
         clock = reader_clock(session, self.cog.user_settings.user_timezone(session.config.owner_id))
@@ -269,29 +291,43 @@ class SessionCompactionMixin:
             return 0
 
         previous = self._latest_synopsis(unified_log, before_index=indices[0])
-
         synopsis = await self._generate_synopsis(channel_id, session, transcript, previous, settings)
-        if not synopsis:
-            return None
+        return WrittenFold(turns, said, previous, synopsis) if synopsis else None
 
-        # Re-read the log: generating awaited, and a whisper or a delete could have
-        # landed on it. Positions are only meaningful against the list we planned from.
-        if session.unified_log is not unified_log:
+    async def _fold(self, channel_id: int, session: Session, indices: List[int],
+                    settings: Dict[str, Any]) -> Optional[int]:
+        """One pass of a manual compact, which holds `is_compacting` throughout: write the
+        synopsis of the turns at `indices` and place it. How many were folded; 0 for
+        nothing, None when the summariser failed. Saving is the caller's."""
+        fold = await self._write_fold(channel_id, session, indices, settings)
+        if not fold:
+            return fold
+        # A round stops waiting on `is_compacting` after WHISPER_BUSY_WAIT_TIMEOUT_SECONDS,
+        # and a synopsis inserted now would shift every position it captured.
+        if session.runtime.busy('is_compacting'):
             return 0
-        # Nor may anything have started under it. A round stops waiting on `is_compacting`
-        # after WHISPER_BUSY_WAIT_TIMEOUT_SECONDS, and a synopsis inserted now would shift
-        # every position it captured.
-        if session.runtime.busy(held):
+        return self._place_fold(session, fold)
+
+    def _place_fold(self, session: Session, fold: WrittenFold) -> int:
+        """Hide the turns `fold` covers behind its synopsis. How many; 0 when the log moved on.
+
+        By the turns themselves, never the positions it was planned from: rounds ran while
+        it was written. One of them deleted, muted, reworded or folded by /compact since, or
+        the synopsis before them gone, and this one repeats what is no longer so: dropped,
+        and planned again at the next round's end.
+        """
+        unified_log = session.unified_log
+        at = {id(turn): i for i, turn in enumerate(unified_log)}
+        if any(id(turn) not in at or turn.get("compacted") or turn.get("is_hidden")
+               or turn.get("content") != said for turn, said in zip(fold.turns, fold.said)):
+            return 0
+        if self._latest_synopsis(unified_log, before_index=at[id(fold.turns[0])]) != fold.previous:
             return 0
 
-        marked_ids = []
-        for turn in turns:
-            if not turn.get("compacted"):
-                turn["compacted"] = True
-                marked_ids.append(turn.get("turn_id"))
+        marked_ids = [turn.get("turn_id") for turn in fold.turns]
+        for turn in fold.turns:
+            turn["compacted"] = True
         marked = len(marked_ids)
-        if not marked:
-            return 0
 
         synopsis_turn = intern_turn({
             "turn_id": str(uuid.uuid4()),
@@ -299,7 +335,7 @@ class SessionCompactionMixin:
             "is_user": False,
             "speaker_pid": "SYSTEM",
             "message_ids": [],
-            "content": synopsis,
+            "content": fold.synopsis,
             "covers": marked,
             # Which turns it folded, so deleting one of them can find this synopsis --
             # see turn_deletion. Left off when a folded turn has no id to name, and that
@@ -309,7 +345,7 @@ class SessionCompactionMixin:
         })
         # After the last folded turn, so the synopsis sits where the range it replaces
         # used to be rather than after conversation that came later.
-        unified_log.insert(indices[-1] + 1, synopsis_turn)
+        unified_log.insert(at[id(fold.turns[-1])] + 1, synopsis_turn)
         return marked
 
     async def _flush_folds(self, channel_id: int, session: Session):

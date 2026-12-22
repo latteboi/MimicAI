@@ -187,7 +187,7 @@ def log_user_turn(session: Session, turn: Dict[str, Any],
 
 
 # --- Read Reactions (`tests/REACTIONS.md`) ---------------------------------------------
-# `session["pending_reactions"]` maps (message id, user id, emoji) -> display name: caught
+# `session.runtime.pending_reactions` maps (message id, user id, emoji) -> display name: caught
 # by the listener, never written to disk. `commit_reactions` turns them into one typed turn,
 # {"type": "reaction", "reactions": [[target turn_id, emoji, [names], [user ids]], ...]}, which
 # the history builder renders per reader. It has no content, speaker, is_user or message_ids.
@@ -202,7 +202,8 @@ def commit_reactions(session: Session, start: int) -> bool:
     reads past a history ending on it. Holding them for a message instead, a scene with
     nobody typing never read one. A reaction on one of the round's own messages waits a round,
     so every target sits above its reaction turn and a later edit of it rewrites nothing
-    already cached. Only a public turn in the log is a target; anything else is dropped.
+    already cached. Only a public turn in the log is a target. A message newer than the last
+    user turn may be waiting to be read into it, so its reactions wait too; the rest are dropped.
     """
     pending = session.runtime.pending_reactions
     log = session.unified_log
@@ -216,7 +217,11 @@ def commit_reactions(session: Session, start: int) -> bool:
     for (mid, uid, emoji), name in pending.items():
         if mid not in this_round and (tid := above.get(mid)):
             grouped.setdefault((tid, emoji), {})[uid] = name
-    session.runtime.pending_reactions = {k: v for k, v in pending.items() if k[0] in this_round}
+    # User turns alone: a reply posted since would put a message sent as it was written behind it.
+    newest = max((mid for t in log if t.get("is_user") is True and not t.get("type")
+                  for mid in t.get("message_ids") or ()), default=0)
+    session.runtime.pending_reactions = {
+        k: v for k, v in pending.items() if k[0] in this_round or (k[0] > newest and k[0] not in above)}
     if not grouped:
         return False
     # The ids beside the names, so taking a reaction off after the commit finds its person.
@@ -243,40 +248,39 @@ def drop_reaction_turns(session: Session) -> bool:
     return True
 
 
-def drop_reactions_to(session: Session, turn_id: str, message_ids) -> None:
-    """A regenerated turn's reactions, committed and pending, go: a 😂 on the old reply is not
-    one on the new. A reaction turn left empty stays and renders nothing, since removing it
-    would shift the indices a regeneration holds. Rides on the regeneration's own save: a
-    reaction turn sits below its target, so it is sealed only if the target is."""
-    for t in session.unified_log or ():
-        if t.get("type") == "reaction" and any(e[0] == turn_id for e in t.get("reactions") or ()):
-            t["reactions"] = [e for e in t["reactions"] if e[0] != turn_id]
-    pending = session.runtime.pending_reactions
-    if pending:
-        gone = set(message_ids or ())
-        for key in [k for k in pending if k[0] in gone]:
-            del pending[key]
-
-
-def retract_reaction(session: Session, message_id: int, user_id: Optional[int] = None,
+def forget_reactions(session: Session, message_ids, user_id: Optional[int] = None,
                      emoji: Optional[str] = None) -> bool:
-    """A reaction taken off after a round read it: its person leaves the line, and a line left
-    with nobody goes. No `user_id` is a moderator's clear: everyone's `emoji`, or with no
-    `emoji`, every line on the message. True if anything changed, which the caller saves as structural: the
-    reaction turn may be sealed. Re-bills each reader from that turn on, once, as an edit does.
-    A reaction turn left empty stays and renders nothing, as in `drop_reactions_to`."""
+    """Reactions on these messages no round has read yet go. True if any did. No `user_id` is
+    everyone's, no `emoji` every one of them."""
+    pending = session.runtime.pending_reactions
+    gone = [k for k in pending if k[0] in message_ids and user_id in (None, k[1]) and emoji in (None, k[2])]
+    for k in gone:
+        del pending[k]
+    return bool(gone)
+
+
+def retract_reactions(session: Session, message_ids, user_id: Optional[int] = None,
+                      emoji: Optional[str] = None) -> Optional[int]:
+    """`forget_reactions` for those a round has read: each person leaves the line, and a line
+    left with nobody goes. Taken off, cleared by a moderator, or left on a reply since
+    regenerated: a 😂 on the old one is not one on the new.
+
+    Returns where the first changed reaction turn is, None when nothing did: sealed or not
+    decides how the caller saves it. Re-bills each reader from that turn on, once, as an edit
+    does. A reaction turn left empty stays and renders nothing, since removing it would shift
+    the indices a regeneration holds."""
     log = session.unified_log or ()
-    tid = next((t["turn_id"] for t in log if not t.get("type") and t.get("turn_id")
-                and message_id in (t.get("message_ids") or ())), None)
-    changed = False
-    for t in log:
-        if tid is None or t.get("type") != "reaction":
+    targets = {t["turn_id"] for t in log if not t.get("type") and t.get("turn_id")
+               and any(mid in message_ids for mid in t.get("message_ids") or ())}
+    first = None
+    for index, t in enumerate(log):
+        if t.get("type") != "reaction":
             continue
         hit = False
         for e in t.get("reactions") or ():
             # ponytail: one person's emoji on two chunks of a reply is one entry, so taking it
             # off either chunk retracts it; tracking it per message is the upgrade if that bites.
-            if e[0] != tid or emoji not in (None, e[1]):
+            if e[0] not in targets or emoji not in (None, e[1]):
                 continue
             if user_id is None:
                 del e[2][:]
@@ -287,8 +291,8 @@ def retract_reaction(session: Session, message_id: int, user_id: Optional[int] =
                 hit = True
         if hit:
             t["reactions"] = [e for e in t["reactions"] if e[2]]
-            changed = True
-    return changed
+            first = index if first is None else first
+    return first
 
 
 def rotated_cast(session: Session) -> List[Dict[str, Any]]:
@@ -1752,14 +1756,14 @@ class SessionManager:
                     # reference to this session dict and reads its unified_log the moment it
                     # claims the channel, and dehydrating underneath it would have the
                     # profile answer with no history at all.
-                    if session and (session.runtime.busy()
+                    if session and (session.runtime.busy() or session.runtime.fold_task
                                     or session.runtime.whisper_waiting):
                         deferred.append((ts, key))
                         continue
                     # Quiet and still in memory: the cheapest moment to fold it. Evicted
-                    # on a later tick, once the fold has released the channel.
+                    # on a later tick, once the fold is in the log.
                     if (session and self.cog.has_lock
-                            and self.cog.generation_service.start_idle_compaction(key, session)):
+                            and self.cog.generation_service.start_compaction(key, session, idle=True)):
                         deferred.append((ts, key))
                         continue
                 keys_to_evict.add(key)

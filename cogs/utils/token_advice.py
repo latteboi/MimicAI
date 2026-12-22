@@ -237,8 +237,8 @@ def session_advice(session: Session, seats: Sequence[Tuple[Dict[str, Any], Dict[
                             "proactivity"))
 
     if resolve_critic_settings(session)["mode"] == "full":
-        items.append(Advice(LARGE, "Anti-Repetition Critic: Full",
-                            "An extra model call before most replies, reading the last few turns.",
+        items.append(Advice(LARGE, "Critic: Full",
+                            "An extra model call after most replies, reading the last few turns.",
                             "config:critic"))
 
     voiced = [seat for seat, cfg in seats if cfg.get("speech_tts_enabled")]

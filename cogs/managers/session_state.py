@@ -113,12 +113,21 @@ class SessionRuntime:
     in_hand: List[Any] = field(default_factory=list)
     #: user id -> [first seen, last seen], monotonic.
     typing: Dict[int, List[float]] = field(default_factory=dict)
+    #: Per seat, at most: a repeated-phrase constraint still in force, Full mode's notes on
+    #: its last reply (`CriticNotes`), and the review writing them.
     critic_cache: Dict[Any, Any] = field(default_factory=dict)
+    critic_notes: Dict[Any, Any] = field(default_factory=dict)
+    critic_tasks: Dict[Any, asyncio.Task] = field(default_factory=dict)
     pending_image_gen_data: Optional[Dict[str, Any]] = None
     pending_turn_deletions: Dict[str, Any] = field(default_factory=dict)
     pending_turn_deletion_task: Optional[asyncio.Task] = None
     #: Candidates a failed fold needs before it is tried again; 0 is "no wait".
     compaction_retry_at: float = 0.0
+    #: The background fold (`start_compaction`), None while there is none. Not a busy flag:
+    #: rounds run while it writes. Eviction waits on it.
+    fold_task: Optional[asyncio.Task] = None
+    #: Its finished synopsis (`WrittenFold`), until it is placed between rounds.
+    ready_fold: Optional[Any] = None
 
     def busy(self, ignore: Optional[str] = None) -> bool:
         """Whether any SESSION_BUSY_FLAGS holds the channel, bar `ignore` (the caller's own)."""

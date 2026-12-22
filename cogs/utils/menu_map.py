@@ -165,7 +165,7 @@ _STATIC_DASHBOARDS = [
                 "Master Prompt (the scene prompt every participant sees)",
                 "Server Context: On/Off; Timestamps: On/Off; Animated Images: up to 4 frames or the first",
                 "Read Reactions, Image Generation and Whispers: Disabled, Admins only or Everyone; Text-to-Speech: On/Off",
-                "Anti-Repetition Critic, on its own screen: Off, Lexical, Full; Scope; Strictness; Lookback & "
+                "Critic, on its own screen: Off, Lexical, Full; Scope; Strictness; Lookback & "
                 "Persistence; a dropdown of the cast to leave characters out; Critic Instructions and Critic Model "
                 "(with Thinking and Hosts), greyed outside Full",
             ]),

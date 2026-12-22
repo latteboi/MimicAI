@@ -3,6 +3,7 @@ import uuid
 import asyncio
 import discord
 import datetime
+import dataclasses
 import unicodedata
 from collections import OrderedDict
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -563,6 +564,39 @@ class UserTurn(NamedTuple):
     text_attachments: str
 
 
+class ReadMessage(NamedTuple):
+    """One user message with everything it needed the network for."""
+    typed: str
+    reply_ref: Optional[Dict[str, Any]]
+    turn: UserTurn
+
+
+@dataclasses.dataclass(slots=True)
+class LookAhead:
+    """What a round starts on while the channel settles (`_look_ahead`), so the wait is not
+    spent idle. Tasks its intake and its fetches pick up; `stop` ends whatever they did not."""
+    #: The batch it was started on: the search answers these messages and no others.
+    triggers: List[Any]
+    #: By message id.
+    reads: Dict[int, "asyncio.Task[ReadMessage]"] = dataclasses.field(default_factory=dict)
+    #: By the text the links were typed in.
+    links: Dict[str, asyncio.Task] = dataclasses.field(default_factory=dict)
+    search: Optional[asyncio.Task] = None
+    #: The one starting the rest.
+    task: Optional[asyncio.Task] = None
+
+    def drop_search(self) -> None:
+        for task in (self.task, self.search):
+            if task is not None:
+                task.cancel()
+        self.search = None
+
+    def stop(self) -> None:
+        self.drop_search()
+        for task in (*self.reads.values(), *self.links.values()):
+            task.cancel()
+
+
 class TriggerIntakeMixin:
     """Turns the raw triggers batched for one multi-profile round -- messages,
     reactions, replies, proactive kicks -- into the round's user-side history.
@@ -595,6 +629,63 @@ class TriggerIntakeMixin:
             session, session_type, channel_id, messages, [], [], seen,
             False, "", None, "A user", session.config.owner_id, len(session.unified_log))
         await self.cog.session_manager.flush_session((channel_id, None, None), session_type)
+
+    async def _read_message(self, message: Any) -> ReadMessage:
+        """A round's message, or a child bot's payload of one, with what it replies to
+        looked up and its text files read."""
+        if isinstance(message, dict):
+            # Taken whole by the child bot's listener, the snapshot of its reply included.
+            typed, reply_ref, attachments = message['content'], message.get('replied_to'), message['attachments']
+        else:
+            typed, reply_ref = said(message), await referenced_message(message)
+            attachments = [*message.attachments, *sticker_files(message), *emoji_files(message),
+                           *(await gif_previews(message))]
+        return ReadMessage(typed, reply_ref, await self._compose_user_turn(typed, attachments))
+
+    def _look_ahead(self, session, session_type, channel, triggers, seat, override, cast_size,
+                    recent_ids) -> LookAhead:
+        """Starts on a round's reading, links and web search while the channel settles.
+
+        The round's own intake, run early on a copy of the session: the search reads the
+        log with these messages in it, and nothing may be written to the real one yet -- a
+        message can still be deleted or cancelled, and a follow-up join it. The intake
+        proper then runs as it always did and finds the reading done.
+        """
+        ahead = LookAhead(list(triggers))
+        # Not a press batched behind the message: the intake takes it off its message, and
+        # until the round has it, it can still be pulled back.
+        triggers = [t for t in triggers
+                    if not (isinstance(t, tuple) and t[0] in ('reaction', 'reaction_single'))]
+        for trigger in triggers:
+            message = trigger[1] if isinstance(trigger, tuple) and trigger[0] in ('reply', 'child_mention') else trigger
+            message_id = message.get('id') if isinstance(message, dict) else getattr(message, 'id', None)
+            if message_id and message_id not in ahead.reads and message_id not in recent_ids:
+                ahead.reads[message_id] = asyncio.create_task(self._read_message(message))
+
+        async def start():
+            draft = dataclasses.replace(session, unified_log=list(session.unified_log))
+            turn_data, links = [], []
+            try:
+                drawing, prompt, called, *_ = await self._collect_round_triggers(
+                    draft, session_type, channel.id, triggers, turn_data, links, list(recent_ids),
+                    False, "", override, "A user", session.config.owner_id, len(draft.unified_log),
+                    reads=ahead.reads)
+                for link in self._round_links(links)[0]:
+                    if link["content"] not in ahead.links:
+                        ahead.links[link["content"]] = asyncio.create_task(self._open_links(link))
+                search = self._round_search(
+                    draft, channel, called or seat, cast_size, prompt if drawing else None,
+                    "\n".join(t[0] for t in turn_data))
+                ahead.search = asyncio.create_task(search) if search else None
+            except Exception as e:
+                # The round does all of it again, and reports what is really wrong.
+                print(f"Early reading failed in channel {channel.id}: {e}")
+        ahead.task = asyncio.create_task(start())
+        return ahead
+
+    def _open_links(self, link: Dict[str, Any]):
+        return self.cog.tools_service._process_urls_in_content(
+            link["content"], link["guild_id"], {"url_fetching_enabled": True})
 
     async def _compose_user_turn(self, typed: str, attachments: Sequence[Any], *,
                                  edited: bool = False) -> UserTurn:
@@ -706,7 +797,7 @@ class TriggerIntakeMixin:
         self, session, session_type, channel_id, all_triggers_for_round,
         new_round_turn_data, pending_url_fetches, recent_processed_ids,
         is_image_gen_round, image_gen_prompt, starting_profile_override,
-        round_author_name, triggering_user_id, batch_start_index,
+        round_author_name, triggering_user_id, batch_start_index, reads=None,
     ):
         """Normalises the round's batched triggers into history turns.
 
@@ -716,6 +807,10 @@ class TriggerIntakeMixin:
         round_author_name, triggering_user_id, batch_start_index). They are passed in as
         well as returned so a round whose triggers set none of them keeps the caller's
         values.
+
+        Runs twice for a round that settles, first on a copy of the session (`_look_ahead`):
+        anything it does beyond the session's log and the lists handed in happens twice.
+        `reads` holds messages already being read (`LookAhead.reads`); the rest are read here.
 
         The long parameter list is the real coupling this step has to the round, not a
         shape worth hiding: it was previously all ambient locals in the worker frame.
@@ -825,21 +920,17 @@ class TriggerIntakeMixin:
                 author_name = trigger_obj['author_name'] if is_child_mention else trigger_obj.author.display_name
                 if round_author_name == "A user": round_author_name = author_name
 
-                # A child bot's payload carries the snapshot its listener took.
-                reply_ref = (trigger_obj.get('replied_to') if is_child_mention
-                             else await referenced_message(message_trigger) if message_trigger else None)
-                reply_to, reply_media = reply_record(session.unified_log, reply_ref)
+                # Shielded: the early pass and the round wait on the same task, and either
+                # one cancelled must not take it from the other.
+                early = (reads or {}).get(check_id)
+                read = await (asyncio.shield(early) if early else self._read_message(trigger_obj))
+                reply_to, reply_media = reply_record(session.unified_log, read.reply_ref)
 
                 # What the person typed, before text files and the quoted reply are folded
                 # in. URL Context reads links from this alone: a link inside an attached file
                 # or someone else's quoted message is not one they asked the profile to
                 # open, and the quote is cut at 150 characters, so its link can be half a URL.
-                typed_text = trigger_obj['content'] if is_child_mention else said(trigger_obj)
-
-                raw_att_list = (trigger_obj['attachments'] if is_child_mention
-                                else [*trigger_obj.attachments, *sticker_files(trigger_obj),
-                                      *emoji_files(trigger_obj), *(await gif_previews(trigger_obj))])
-                user_turn = await self._compose_user_turn(typed_text, raw_att_list)
+                typed_text, user_turn = read.typed, read.turn
                 content, own_media_parts = user_turn.content, user_turn.media_parts
 
                 if image_prompt_from_this_trigger:

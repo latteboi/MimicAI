@@ -69,6 +69,7 @@ from .generation.image_round import ImageRoundMixin
 from .generation.triggers import (TriggerIntakeMixin, animated_parts, batched_message, labelled, media_context, referenced_message,
                                   round_notes, said, reply_record, wakeword_position)
 from .generation.compaction import SessionCompactionMixin
+from .generation.critic import CriticMixin, recent_names, take_notes
 from .generation.ltm_capture import LtmCaptureMixin
 from .generation.turn_deletion import TurnDeletionMixin
 from .generation.describe import MediaDescriptionMixin
@@ -127,7 +128,7 @@ class Round:
 class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, RegenerationMixin,
                         SpeakAsMixin, GlobalChatMixin, WhisperMixin, ImageRoundMixin,
                         TriggerIntakeMixin, SessionCompactionMixin, LtmCaptureMixin,
-                        TurnDeletionMixin, MediaDescriptionMixin, ReplyMixin):
+                        TurnDeletionMixin, MediaDescriptionMixin, ReplyMixin, CriticMixin):
     """Owns the core generation engine: the multi-participant turn-rotation worker
     (_multi_profile_worker, defined here) plus the heartbeat/prompt-building/delivery/
     regeneration/speak/global-chat/whisper mixins (each in cogs/services/generation/) that
@@ -797,6 +798,22 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             hide_folded=compaction_enabled(session), timestamps=timestamps_shown(session),
         )[-(stm * 2):]
 
+    def _round_search(self, session, channel, seat, cast_size: int, image_prompt: Optional[str], query: str):
+        """The web search a round runs before its first speaker, as an awaitable, or None
+        where `seat`, that speaker, has none. `image_prompt` is an image round's, else None.
+
+        An image round's search goes into the image prompt alone -- its replies have never
+        carried one -- so it answers to the image setting instead."""
+        settings = self._seat_settings(seat)
+        drawing = image_prompt is not None
+        if not (image_rag_enabled(settings) if drawing else resolve_grounding_mode(settings) == "rag"):
+            return None
+        # The first speaker's grounding slot searches, as its setting decided to.
+        return self.cog.tools_service._get_hybrid_grounding_context(
+            image_prompt if drawing else query, channel.guild.id,
+            self._grounding_history(session, seat, settings, cast_size), settings, seat['owner_id'],
+            safety_settings=SAFETY_SETTINGS, is_for_image=drawing, warning_channel=channel)
+
     async def _multi_profile_worker(self, channel_id: int):
         session = self.cog.multi_profile_channels.get(channel_id)
         if not session: return
@@ -818,6 +835,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 initial_trigger = None
                 is_proactive_auto_round = False
                 rnd = None  # the round, once built; the `finally` below reads it
+                ahead = None  # what it began while it settled (`_look_ahead`), likewise
 
                 try:
                     initial_trigger = await session.runtime.task_queue.get()
@@ -1045,6 +1063,9 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                             isinstance(initial_trigger, tuple)
                             and initial_trigger[0] in ('reply', 'child_mention')):
                         queue = session.runtime.task_queue
+                        ahead = self._look_ahead(
+                            session, session_type, channel, all_triggers_for_round, first_participant,
+                            starting_profile_override, len(profile_order), recent_processed_ids)
                         await self._await_with_status(
                             self._settle_round(session, triggers=all_triggers_for_round), STATUS_THINKING,
                             channel, first_participant, pending_state_container)
@@ -1055,6 +1076,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                             session, all_triggers_for_round + late)
                         if not all_triggers_for_round:
                             continue
+                        if all_triggers_for_round != ahead.triggers:
+                            ahead.drop_search()  # a follow-up, or one withdrawn: ask again below
                         # A reply or wakeword that landed while it settled calls its seat as one
                         # landing mid-round does: the next turn, the first one's placeholder being
                         # up. Drained here, the handoff's own read never sees it.
@@ -1072,6 +1095,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     new_round_turn_data, pending_url_fetches, recent_processed_ids,
                     is_image_gen_round, image_gen_prompt, starting_profile_override,
                     round_author_name, triggering_user_id, batch_start_index,
+                    reads=ahead.reads if ahead else None,
                 )
                 # The reactions caught since the last commit, just above the round's first
                 # message. The insert moves the round's turns down one, so nothing gathered
@@ -1157,40 +1181,20 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
                 grounding_sources = []
                 grounding_profile_key = None
-                grounding_mode_for_citator = "off"
 
                 grounding_target_participant = starting_profile_override or (profile_order[0] if profile_order else None)
 
                 if grounding_target_participant:
                     g_owner_id = grounding_target_participant['owner_id']
                     g_profile_name = grounding_target_participant['profile_name']
-                    g_index = self.cog.profile_manager._get_user_index(g_owner_id)
-                    g_is_borrowed = g_profile_name in g_index.get("borrowed", [])
-                    g_profile_settings = self.cog.profile_manager._get_profile_config(
-                        g_owner_id, g_profile_name, g_is_borrowed) or {}
-                    
-                    grounding_mode = resolve_grounding_mode(g_profile_settings)
-                    
-                    grounding_mode_for_citator = grounding_mode
 
-                    # Parallelise Grounding RAG and URL Research Context Fetching
-                    grounding_task = None
-                    # An image round's search goes into the image prompt alone -- its replies
-                    # have never carried one -- so it answers to the image setting instead.
-                    wants_rag = (image_rag_enabled(g_profile_settings) if is_image_gen_round
-                                 else grounding_mode == "rag")
-                    if wants_rag:
-                        history_for_grounding = self._grounding_history(
-                            session, grounding_target_participant, g_profile_settings, len(profile_order))
-
-                        # Safety Logic for Grounding
-                        g_dynamic_safety_settings = SAFETY_SETTINGS
-
-                        is_for_image_flag = is_image_gen_round
-                        grounding_query = image_gen_prompt if is_image_gen_round else initial_round_context
-
-                        # The first speaker's grounding slot searches, as its setting decided to.
-                        grounding_task = self.cog.tools_service._get_hybrid_grounding_context(grounding_query, channel.guild.id, history_for_grounding, g_profile_settings, g_owner_id, safety_settings=g_dynamic_safety_settings, is_for_image=is_for_image_flag, warning_channel=channel)
+                    # Parallelise Grounding RAG and URL Research Context Fetching. Begun while
+                    # the channel settled, where nothing followed the messages it was asked of.
+                    if ahead:
+                        await asyncio.wait((ahead.task,))  # its reading is done, so this is no wait
+                    grounding_task = (ahead and ahead.search) or self._round_search(
+                        session, channel, grounding_target_participant, len(profile_order),
+                        image_gen_prompt if is_image_gen_round else None, initial_round_context)
 
                 ## [NEW] Phase: Research Once (URL Context)
                 # This round's messages carrying fetched page text; see keep_url_context.
@@ -1201,7 +1205,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 urls_skipped += links_skipped
                 if pending_url_fetches:
                     for fetch in pending_url_fetches:
-                        url_tasks.append(self.cog.tools_service._process_urls_in_content(fetch["content"], fetch["guild_id"], {"url_fetching_enabled": True}))
+                        url_tasks.append((ahead and ahead.links.get(fetch["content"])) or self._open_links(fetch))
 
                 # Gather Grounding and URL tasks to run concurrently, under one status: two
                 # would take turns rewriting the same placeholder. The search names it.
@@ -1359,12 +1363,14 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 with mem_probe.probe("  end-of-round flush"):
                     await self.cog.session_manager.flush_session(dummy_session_key, session_type)
 
-                # Rolling synopsis, after the round's own flush has landed. Not earlier:
-                # inserting a synopsis turn shifts every index after it, and
-                # batch_start_index -- captured at round start -- is read while each
-                # participant's prompt is built. No-ops unless the session enables it.
+                # Rolling synopsis: one that finished while this round ran goes in here,
+                # after the round's own flush. Not earlier: inserting a synopsis turn shifts
+                # every index after it, and batch_start_index -- captured at round start --
+                # is read while each participant's prompt is built. The next, if one is due,
+                # is written in the background. No-ops unless the session enables it.
                 try:
-                    await self._run_session_compaction(channel_id)
+                    await self._land_fold(channel_id, session)
+                    self.start_compaction(channel_id, session)
                 except Exception as e:
                     print(f"Session compaction failed for channel {channel_id}: {e}")
 
@@ -1382,6 +1388,8 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 # Round has concluded, AI is no longer active
                 session.runtime.in_hand.clear()
                 session.runtime.is_running = False
+                if ahead:
+                    ahead.stop()
                 session.runtime.round_order = None
                 # Speech files a turn made but never reached its own cleanup for: a delivery
                 # that raised. Each is a whole reply as WAV, so /tmp would fill with them.
@@ -1434,6 +1442,46 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
         self.cog.background_tasks.discard(ctask)
         if session.runtime.worker_task == ctask:
             session.runtime.worker_task = None
+
+    async def _recall_for_seat(self, rnd: "Round", seat: dict, p_settings: dict) -> tuple:
+        """What `seat` remembers of the round so far: its long-term memories, its training
+        examples, and its help block or None."""
+        session, channel = rnd.session, rnd.channel
+        owner_id, profile_name = seat['owner_id'], seat['profile_name']
+        query = "\n".join([*(t[0] for t in rnd.new_round_turn_data),
+                           *(text for _, text in rnd.responses_this_round)]).strip()
+        if not query and session.unified_log:
+            # Fallback to the last available turn for vector search context
+            query = session.unified_log[-1].get("content", "")
+
+        ltm = self.cog.memory_manager._get_relevant_ltm_for_prompt(
+            (rnd.channel_id, owner_id, profile_name), session.unified_log, owner_id, profile_name, query,
+            rnd.round_author_name, channel.guild.id, rnd.triggering_user_id,
+            threshold=ltm_auto_threshold(p_settings))
+        training = self.cog.memory_manager._get_relevant_training_examples(
+            owner_id, profile_name, query, channel.guild.id)
+        help_block = self.cog.help_service.context_for_turn(
+            query, channel.guild.id, owner_id, profile_name, p_settings)
+        results = await asyncio.gather(ltm, training, *([help_block] if help_block else []))
+        return results[0], results[1], results[2] if help_block else None
+
+    def _recall_ahead(self, rnd: "Round", seat: dict) -> None:
+        """Looks up the next seat's memories while this one's reply is voiced and typed.
+
+        For the caches alone: the round's text is embedded and the seat's vectors are read
+        by the time its turn asks, and the answer is thrown away -- the log it is read
+        against has moved by then. The whole lookup rather than the embedding, so a seat
+        with nothing to search is still never billed for one. A message landing in between
+        changes the text, and the turn then asks afresh.
+        """
+        async def look_up():
+            try:
+                await self._recall_for_seat(rnd, seat, self._seat_settings(seat))
+            except Exception as e:
+                print(f"Early recall failed for {seat['profile_name']}: {e}")
+        task = asyncio.create_task(look_up())
+        self.cog.background_tasks.add(task)
+        task.add_done_callback(self.cog.background_tasks.discard)
 
     @staticmethod
     def _seat_reply_shape(rnd: "Round", i: int, participant: dict, profile_settings: dict) -> dict:
@@ -1615,7 +1663,6 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
 
             owner_id = participant['owner_id']
             profile_name = participant['profile_name']
-            session_key = (channel_id, owner_id, profile_name)
             attempt = ReplyAttempt()
 
             # [FIX] Initialize these before the try block to prevent UnboundLocalError
@@ -1724,31 +1771,9 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     hide_folded=hide_folded, timestamps=timestamps_shown(session),
                 )
 
-                round_context_text = "\n".join([t[0] for t in rnd.new_round_turn_data])
-                dynamic_context_for_turn = (round_context_text + "\n" + "\n".join(
-                    text for _, text in rnd.responses_this_round)).strip()
-                
-                if not dynamic_context_for_turn and session.unified_log:
-                    # Fallback to the last available turn for vector search context
-                    dynamic_context_for_turn = session.unified_log[-1].get("content", "")
-
-                # Parallelise Training Examples, LTM retrieval, and Help Context
-                ltm_task = self.cog.memory_manager._get_relevant_ltm_for_prompt(session_key, unified_log, owner_id, profile_name, dynamic_context_for_turn, rnd.round_author_name, channel.guild.id, rnd.triggering_user_id,
-                                                               threshold=ltm_auto_threshold(p_settings))
-                training_task = self.cog.memory_manager._get_relevant_training_examples(owner_id, profile_name, dynamic_context_for_turn, channel.guild.id)
-                
-                help_task = self.cog.help_service.context_for_turn(
-                    dynamic_context_for_turn, channel.guild.id, owner_id, profile_name, p_settings)
-                
-                tasks_to_gather = [ltm_task, training_task]
-                if help_task: tasks_to_gather.append(help_task)
-
-                gathered_results = await self._await_with_status(
-                    asyncio.gather(*tasks_to_gather), STATUS_REMEMBERING,
+                ltm_recall, training_examples_list, help_context_text = await self._await_with_status(
+                    self._recall_for_seat(rnd, participant, p_settings), STATUS_REMEMBERING,
                     channel, participant, state_container)
-                ltm_recall = gathered_results[0]
-                training_examples_list = gathered_results[1]
-                help_context_text = gathered_results[2] if help_task else None
 
                 # The session's critic, on every seat it was not told to leave out.
                 # Persistence is how many further rounds a constraint stays in force.
@@ -1783,24 +1808,27 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                                     break
                             session_transcript.reverse()
 
-                        # _run_critic scans recent role=='model' turns; contents_for_api_call is
-                        # already the unified_log-derived history for this participant.
-                        critic_constraints, critic_source = await self._await_with_status(
-                            self.cog.tools_service._run_critic(
-                                contents_for_api_call, speaker_display_name, channel.guild.id,
-                                session, session_transcript=session_transcript),
-                            STATUS_THINKING, channel, participant, state_container)
+                        # contents_for_api_call is already the unified_log-derived history
+                        # for this participant.
+                        critic_constraints = self.cog.tools_service.scan_critic(
+                            contents_for_api_call, critic_settings, session_transcript)
+                        critic_source = "lexical" if critic_constraints else None
                         if critic_constraints and critic_settings["persistence"] > 0:
                             session.runtime.critic_cache[participant_key] = {
                                 "text": critic_constraints,
                                 "rounds": critic_settings["persistence"],
                             }
-                    # The variety nudge, in any mode but Off and fresh every turn: a
-                    # cached constraint skips _run_critic, and it would go quiet with
-                    # it. Off this character's own replies whatever the scope -- a
-                    # shape is one character's rut, not the cast's.
+                    # What Full mode made of this character's last reply, written since.
+                    notes = take_notes(session, participant_key) if critic_settings["mode"] == "full" else None
+                    if notes:
+                        critic_constraints = "\n".join(c for c in (critic_constraints, notes) if c)
+                        critic_source = f"{critic_source}+model" if critic_source else "model"
+                    # The variety nudge, in any mode but Off and fresh every turn. Off this
+                    # character's own replies whatever the scope -- a shape is one
+                    # character's rut, not the cast's.
                     critic_hint = variety_hint(
-                        own_replies(contents_for_api_call, max(3, critic_settings["lookback"])))
+                        own_replies(contents_for_api_call, max(3, critic_settings["lookback"])),
+                        recent_names(unified_log) - {speaker_display_name})
 
                 # _construct_system_instructions places <negative_constraints>
                 # itself, so the critic has to have run by now. It reads only
@@ -1823,8 +1851,6 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     critic_constraints=critic_constraints, variety_hint=VARIETY_HINTS.get(critic_hint),
                     follow_up_block=follow_up_block, functions=functions,
                 )
-
-                session_key = (channel.id, owner_id, profile_name)
 
                 # The history ends on this character's own turn when nobody has
                 # answered it -- which note that earns is `kickstart_note`.
@@ -2040,7 +2066,7 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             turn_id = str(uuid.uuid4())
             bot_pid = self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name)
             
-            # Anti-Repetition Critic. Recorded only when the critic was actually
+            # The Critic. Recorded only when the critic was actually
             # on for this seat, so an absent key reads as "off" rather
             # than as an empty verdict -- the same contract as neuro_state. The
             # text is capped because this rides in every turn of a 1000-turn log
@@ -2090,10 +2116,16 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             # speech that voices them hears as the round so far.
             if not (was_blocked or generation_failed):
                 rnd.responses_this_round.append((speaker_display_name, response_text))
+                if not rnd.single_turn_round and i + 1 < len(rnd.profile_order):
+                    self._recall_ahead(rnd, rnd.profile_order[i + 1])
 
             # Append only. The delivery branches below flush as soon as the
             # message_ids are known, and the round-end flush backs that up.
             self.cog.session_manager.mark_session_dirty((channel_id, None, None), session_type)
+            if critic_settings and not (was_blocked or generation_failed):
+                self._start_critic_review(session, participant, participant_key, speaker_display_name,
+                                          turn_object, critic_settings, channel.guild.id,
+                                          compaction_enabled(session))
 
             # [NEW] Unified Synthesis Logic
             audio_file_for_send = None
