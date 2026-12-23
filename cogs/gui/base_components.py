@@ -193,6 +193,7 @@ async def refuse_uninformed(cog, interaction: discord.Interaction, proceed) -> b
         index = cog.server_manager._get_server_index(server_id)
         index["members_informed"] = {"by": i.user.id, "at": time.time()}
         await asyncio.to_thread(cog.server_manager._save_server_index, server_id, index)
+        cog.setup_counts.add("first_sessions")
         await i.response.edit_message(view=panel(closed_embed("Thank you", "Going ahead.")))
         await proceed(i)
 

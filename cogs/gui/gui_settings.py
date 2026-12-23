@@ -71,27 +71,26 @@ class SubmitAPIKeyModal(ui.Modal, title="Submit API Key"):
         self.slot_id = slot_id
         self.provider = provider
         self.view = view
-        # `/start` pastes a key to make it work, so it is always Personal. `/settings` makes
-        # it Personal only where there is none (`save_api_key`): a key nothing points at
-        # does nothing. Either way a server is claimed by `KeyScopeMixin._claim_server`.
+        # `/start` pastes a key to make it work, so it becomes Personal over any other.
+        # `/settings` leaves the Personal key there is (`save_api_key`). Either way a server is
+        # claimed by `KeyScopeMixin._claim_server`.
         self.assign_personal = assign_personal
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         raw_key = self.key_input.value.strip()
 
-        if not raw_key.startswith(("AIzaSy", "AQ.", "sk-or-")):
-            await interaction.followup.send(embed=text_embed("❌ **Invalid Format.** Keys must start with `AIzaSy`, `AQ.`, or `sk-or-`."), ephemeral=True)
+        if raw_key.startswith(("AIzaSy", "AQ.", "sk-or-")):
+            saved, msg = await save_api_key(self.cog, interaction.user.id, self.slot_id, self.provider,
+                                            raw_key, self.assign_personal)
+        else:
+            saved, msg = False, "❌ **Invalid Format.** Keys must start with `AIzaSy`, `AQ.`, or `sk-or-`."
+        if self.view is None:
+            await interaction.followup.send(embed=text_embed(msg), ephemeral=True)
             return
-
-        saved, msg = await save_api_key(self.cog, interaction.user.id, self.slot_id, self.provider,
-                                        raw_key, self.assign_personal)
-        if saved and isinstance(self.view, KeyScopeMixin):
+        if saved:
             msg += self.view._key_landed(self.slot_id, interaction.guild)
-        if saved and self.view:
-            await self.view._repaint()
-
-        await interaction.followup.send(embed=text_embed(msg), ephemeral=True)
+        await self.view._report(interaction, msg)
 
 
 async def save_api_key(cog: 'MimicCog', user_id: int, slot_id: str, provider: str, raw_key: str,
@@ -112,17 +111,21 @@ async def save_api_key(cog: 'MimicCog', user_id: int, slot_id: str, provider: st
         return False, f"❌ {GEMINI_FREE_TIER_KEY_REFUSED}"
 
     user_data = cog.storage_manager._get_user_keys_data(user_id)
+    before = cog.storage_manager.personal_slots(user_id)
+    if slot_id not in (user_data.get("slots") or {}):
+        cog.setup_counts.add("keys")
     user_data.setdefault("slots", {})[slot_id] = {
         "key": raw_key,
         "provider": provider,
         "tier": tier
     }
-    personal = user_data.setdefault("personal_assignments", {})
-    # Asked for, or the first key of its provider: a key nothing points at does nothing.
-    made_personal = (assign_personal or not personal.get(provider)) and personal.get(provider) != slot_id
-    if made_personal:
-        personal[provider] = slot_id
+    # Asked for, or the first key of its provider: written down, so a second one added to a
+    # lower slot later doesn't take over.
+    if assign_personal or (provider not in before and SUBSCRIPTION_SLOT not in before.values()):
+        user_data.setdefault("personal_assignments", {})[provider] = slot_id
     cog.storage_manager._save_user_keys_data(user_id, user_data)
+    made_personal = (before.get(provider) != slot_id
+                     and cog.storage_manager.personal_slots(user_id).get(provider) == slot_id)
 
     cog.decrypted_key_cache[(user_id, slot_id)] = raw_key
 
@@ -483,8 +486,8 @@ def _fit_list(items: List[str], sep: str, limit: int) -> str:
 KEY_SLOTS = (
     ("openrouter_key_1", "OpenRouter Key 1", "openrouter"),
     ("openrouter_key_2", "OpenRouter Key 2", "openrouter"),
-    ("google_key_1", "Google Gemini Key 1", "gemini"),
-    ("google_key_2", "Google Gemini Key 2", "gemini"),
+    ("google_key_1", "Google Key 1 (Legacy)", "gemini"),
+    ("google_key_2", "Google Key 2 (Legacy)", "gemini"),
 )
 #: The MimicAI subscription is assigned like a slot, but holds no pasted key: it is not in
 #: KEY_SLOTS, so `_slot_for` never puts one there. See `StorageManager._key_in_slot`.
@@ -496,14 +499,14 @@ SLOT_LABELS = {**{slot: label for slot, label, _provider in KEY_SLOTS},
 
 
 class KeyScopeMixin:
-    """Where one key slot applies: Personal, and servers you administer.
+    """Where one key slot applies: which servers you administer, and whether it is your
+    Personal key, which is no tick: there is always one (`StorageManager.personal_slots`).
 
     One picker for `/settings` -> API Keys, which stages ticks until Save Assignments,
     and `/start`'s key step, which applies each pick as it is made (`_scopes_picked`)
-    and always keeps Personal (`_OFFER_PERSONAL`). The dropdown is paged the way Set
-    Models pages its models: page controls first, then the fixed Personal row, then one
-    page of servers. It used to list the first 24 and stop, and touching it dropped any
-    assignment beyond them.
+    and makes every key added there Personal (`_TAKES_PERSONAL`). The dropdown is paged the
+    way Set Models pages its models: page controls first, then one page of servers. It used
+    to list the first 24 and stop, and touching it dropped any assignment beyond them.
 
     Needs `cog`, `user_id` and `update_display`; `_repaint` is what everything that
     changes an assignment calls afterwards, so a host that shows more than the picker
@@ -511,9 +514,12 @@ class KeyScopeMixin:
     """
 
     _SCOPE_NAV_VALUES = ("scope_prev", "scope_jump", "scope_next")
-    #: 3 controls + Personal + 21 servers = Discord's 25.
+    #: With the 3 controls, inside Discord's 25.
     _SERVERS_PER_PAGE = 21
-    _OFFER_PERSONAL = True
+    _TAKES_PERSONAL = False
+    #: Whether Subscribe's tiers are drawn on this view's own message (`/start`), which then
+    #: takes the outcome through `_report`.
+    _HOSTS_TIERS = False
 
     def _init_scopes(self):
         self.selected_slot = None
@@ -536,13 +542,20 @@ class KeyScopeMixin:
         # An empty slot first; with both full, the first is replaced, as Edit Key would.
         return next((s for s in mine if s not in filled), mine[0])
 
+    async def _report(self, interaction: discord.Interaction, message: str):
+        """Says how adding a key went, under a repaint. `/start` says it on its own screen."""
+        # A view left by a tab switch, or timed out, would paint over what replaced it.
+        if not self.is_finished():
+            await self._repaint()
+        await interaction.followup.send(embed=text_embed(message), ephemeral=True)
+
     def _key_landed(self, slot: str, guild: Optional[discord.Guild]) -> str:
         """After a key is saved to `slot` from this view, pasted or signed in: claims the
         server it was added in and reloads the ticks. The line to tell the user."""
         msg = self._claim_server(slot, guild)
-        if not self._saved_scopes(SLOT_PROVIDER[slot], slot):
-            msg += ("\nIt isn't used anywhere yet: pick where under *Assign this key to...*, "
-                    "then press **Save Assignments**.")
+        if not self._is_personal(slot) and not self._saved_scopes(SLOT_PROVIDER[slot], slot):
+            msg += ("\nIt isn't used anywhere yet. Press **Make Personal**, or tick servers "
+                    "and press **Save Assignments**.")
         # What is saved may have just changed under the ticks this view staged.
         self._load_scopes()
         return msg
@@ -572,10 +585,8 @@ class KeyScopeMixin:
         slot = slot or self._slot_for("openrouter")
         try:
             key = await openrouter_signin.exchange(code, verifier)
-            # `/start` makes every key Personal (it offers no Personal tick); `/settings`
-            # only where there is none, as a paste does.
             saved, message = await save_api_key(self.cog, self.user_id, slot, "openrouter", key,
-                                                assign_personal=not self._OFFER_PERSONAL)
+                                                assign_personal=self._TAKES_PERSONAL)
         except openrouter_signin.SignInFailed as e:
             saved, message = False, f"❌ {e}"
         if saved:
@@ -583,26 +594,32 @@ class KeyScopeMixin:
             message += ("\n\nFree models work now. For the rest, add credit at "
                         "<https://openrouter.ai/settings/credits>.")
         try:
-            # A view left by a tab switch, or timed out, would paint over what replaced it.
-            if not self.is_finished():
-                await self._repaint()
-            await self.original_interaction.followup.send(embed=text_embed(message), ephemeral=True)
+            await self._report(self.original_interaction, message)
         except discord.HTTPException:
             pass  # The token has lapsed. The key is saved: reopening the panel shows it.
 
     def _saved_scopes(self, provider: str, slot: Optional[str] = None) -> set:
-        """Where `slot` (the selected one by default) is assigned now, as dropdown values."""
+        """The servers `slot` (the selected one by default) is assigned to now, as dropdown values."""
         slot = slot or self.selected_slot
-        user_data = self.cog.storage_manager._get_user_keys_data(self.user_id)
         scopes = set()
-        if user_data.get("personal_assignments", {}).get(provider) == slot:
-            scopes.add("personal")
         for g in self.admin_guilds:
             idx = self.cog.server_manager._get_server_index(str(g.id))
             assigned = idx.get("assigned_keys", {}).get(provider)
             if assigned and assigned.get("user_id") == self.user_id and assigned.get("slot") == slot:
                 scopes.add(str(g.id))
         return scopes
+
+    def _is_personal(self, slot: Optional[str]) -> bool:
+        return slot in self.cog.storage_manager.personal_slots(self.user_id).values()
+
+    def _make_personal(self, slot: str):
+        """`slot` over the provider's other key. The subscription displaces a Gemini key by
+        itself while active (`personal_slots`), so that choice is kept for when it lapses."""
+        user_data = self.cog.storage_manager._get_user_keys_data(self.user_id)
+        chosen = user_data.setdefault("personal_assignments", {})
+        if chosen.get(SLOT_PROVIDER[slot]) != slot:
+            chosen[SLOT_PROVIDER[slot]] = slot
+            self.cog.storage_manager._save_user_keys_data(self.user_id, user_data)
 
     def _claim_server(self, slot: str, guild: Optional[discord.Guild]) -> str:
         """A key added in a server you run that has none becomes its key too, unasked: a key
@@ -638,22 +655,14 @@ class KeyScopeMixin:
         return self.admin_guilds[start:start + self._SERVERS_PER_PAGE]
 
     def _scope_labels(self, scopes) -> List[str]:
-        """Display names for dropdown values: Personal first, then servers in page order."""
-        labels = ["Personal"] if "personal" in scopes else []
-        return labels + [f"Server: {g.name}" for g in self.admin_guilds if str(g.id) in scopes]
+        """Display names for dropdown values, in page order."""
+        return [f"Server: {g.name}" for g in self.admin_guilds if str(g.id) in scopes]
 
-    def _add_scope_select(self, row: int, placeholder: str = "Assign this key to..."):
+    def _add_scope_select(self, row: int, placeholder: str = "Use this key in servers you run..."):
         num_pages = self._scope_pages()
         self.scope_page = max(0, min(self.scope_page, num_pages - 1))
         options = paged_nav_options(self.scope_page, num_pages,
                                     values=self._SCOPE_NAV_VALUES, nav_suffix=" of servers")
-        if self._OFFER_PERSONAL:
-            # "Personal" is not "in a DM": it is the key your own Global Chat and your
-            # profiles' background work run on, wherever you happen to run them.
-            options.append(discord.SelectOption(
-                label="Personal", value="personal",
-                description="Your Global Chat (anywhere) and your profiles' background work"[:100],
-                default=("personal" in self.selected_scopes)))
         for g in self._page_guilds():
             options.append(discord.SelectOption(label=f"Server: {g.name}"[:100], value=str(g.id),
                                                 default=(str(g.id) in self.selected_scopes)))
@@ -666,8 +675,6 @@ class KeyScopeMixin:
         # and leaves every other page's ticks alone. Ticks made alongside a page
         # control count too.
         on_page = {str(g.id) for g in self._page_guilds()}
-        if self._OFFER_PERSONAL:
-            on_page.add("personal")
         self.selected_scopes = (self.selected_scopes - on_page) | (values & on_page)
 
         prev_value, jump_value, next_value = self._SCOPE_NAV_VALUES
@@ -715,14 +722,6 @@ class KeyScopeMixin:
         rival_words = ("the MimicAI subscription, which this key replaces" if rival == "openrouter"
                        else "a Gemini key, which the subscription replaces")
         conflicts = []
-        if "personal" in scopes:
-            user_data = self.cog.storage_manager._get_user_keys_data(self.user_id)
-            personal = user_data.get("personal_assignments", {})
-            curr_personal = personal.get(provider)
-            if curr_personal and curr_personal != slot:
-                conflicts.append(f"Personal Scope (Currently uses {SLOT_LABELS.get(curr_personal, curr_personal)})")
-            if rival and personal.get(rival) and displaces(personal[rival]):
-                conflicts.append(f"Personal Scope (Currently uses {rival_words})")
         for g in self.admin_guilds:
             if str(g.id) not in scopes:
                 continue
@@ -743,19 +742,6 @@ class KeyScopeMixin:
         """
         provider = SLOT_PROVIDER[slot]
         rival, displaces = self._rival(slot)
-        user_data = self.cog.storage_manager._get_user_keys_data(self.user_id)
-        personal = user_data.setdefault("personal_assignments", {})
-        if ("personal" in scopes and rival and personal.get(rival)
-                and displaces(personal[rival])):
-            del personal[rival]
-            self.cog.storage_manager._save_user_keys_data(self.user_id, user_data)
-        if "personal" in scopes and personal.get(provider) != slot:
-            personal[provider] = slot
-            self.cog.storage_manager._save_user_keys_data(self.user_id, user_data)
-        elif "personal" not in scopes and personal.get(provider) == slot:
-            del personal[provider]
-            self.cog.storage_manager._save_user_keys_data(self.user_id, user_data)
-
         mine = {"user_id": self.user_id, "slot": slot}
         for guild in self.admin_guilds:
             guild_id_str = str(guild.id)
@@ -830,9 +816,7 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
         if self.selected_slot == SUBSCRIPTION_SLOT:
             if sub:
                 # Assigned like a key; there is nothing to paste or delete.
-                self._add_scope_select(row=1)
-                add_button(self, "Save Assignments", self.save_assignments_callback,
-                           style=discord.ButtonStyle.success, row=2)
+                self._add_assignment_controls()
             # Anyone with an active row sees Manage, never a second Checkout -- paused or not.
             if self.cog.subscriptions.billing and (sub or {}).get("status") == "active":
                 if (sub or {}).get("source") == "stripe" and defaultConfig.STRIPE_PORTAL_URL:
@@ -841,19 +825,14 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
             elif sells:
                 add_button(self, "Subscribe", self.subscribe_callback, emoji="⭐",
                            style=discord.ButtonStyle.primary, row=2)
-        # Row 1: Scope Multi-Select
         elif self.selected_slot and self.selected_slot in slots_data:
-            self._add_scope_select(row=1)
-
-            # Row 2: Actions
             add_button(self, "Edit Key", self.edit_key_callback,
                        style=discord.ButtonStyle.primary, row=2)
             
             add_button(self, "Delete Key", self.delete_key_callback,
                        style=discord.ButtonStyle.danger, row=2)
-            
-            add_button(self, "Save Assignments", self.save_assignments_callback,
-                       style=discord.ButtonStyle.success, row=2)
+
+            self._add_assignment_controls()
         elif self.selected_slot:
             add_button(self, "Submit Key", self.edit_key_callback,
                        style=discord.ButtonStyle.success, row=2)
@@ -861,6 +840,42 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
             # A link: Discord opens it, and no interaction reaches us.
             self.add_item(ui.Button(label="Sign in with OpenRouter ↗", row=2,
                                     url=self._sign_in_link(self.selected_slot)))
+
+    def _add_assignment_controls(self):
+        """Row 1's servers with their Save, and Make Personal for a key that could be and isn't."""
+        if self.admin_guilds:  # a dropdown takes at least one option
+            self._add_scope_select(row=1)
+            add_button(self, "Save Assignments", self.save_assignments_callback,
+                       style=discord.ButtonStyle.success, row=2)
+        if not self._is_personal(self.selected_slot) and not self._personal_blocker(self.selected_slot):
+            add_button(self, "Make Personal", self.make_personal_callback, row=2)
+
+    def _personal_blocker(self, slot: str) -> str:
+        """Why `slot` can't be made Personal, or ''."""
+        if slot == SUBSCRIPTION_SLOT:
+            return "" if self.cog.subscriptions.active(self.user_id) else "It has lapsed, so it pays for nothing."
+        if SLOT_PROVIDER[slot] == "gemini" and self._is_personal(SUBSCRIPTION_SLOT):
+            return "Your subscription is your Personal key while it's active, and a Google key can't share that."
+        return ""
+
+    def _personal_line(self, slot: str) -> str:
+        """What the Personal field says of `slot`: it is a state, never a tick."""
+        if self._is_personal(slot):
+            return ("**Always on.** Pays for your `/chat`, character generation, Ask MimicGuide and "
+                    "content ratings. Server sessions use the server's key.")
+        blocked = self._personal_blocker(slot)
+        if blocked:
+            return blocked
+        current = self.cog.storage_manager.personal_slots(self.user_id).get(SLOT_PROVIDER[slot])
+        return (f"{SLOT_LABELS.get(current, 'Another key')} is your Personal key. "
+                "**Make Personal** switches to this one.")
+
+    async def make_personal_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        self._make_personal(self.selected_slot)
+        await self._repaint()
+        await interaction.followup.send(embed=text_embed(
+            f"✅ {SLOT_LABELS[self.selected_slot]} is now your **Personal** key."), ephemeral=True)
 
     def _offers_sign_in(self) -> bool:
         return (self.selected_slot in KEY_SLOT_IDS and openrouter_signin.enabled()
@@ -938,10 +953,9 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
         if self.selected_slot == SUBSCRIPTION_SLOT:
             embed = self._subscription_card()
         else:
-            description = ("Your MimicAI Subscription and 4 API key slots. Assign each to your "
-                           "Personal account or servers you run."
-                           if self.cog.subscriptions.sells or self._subscription_row() else
-                           "Manage your 4 API key slots and assign them to your Personal account or Servers you administrate.")
+            what = ("Your MimicAI Subscription and 4 API key slots."
+                    if self.cog.subscriptions.sells or self._subscription_row() else "Your 4 API key slots.")
+            description = f"{what} Your Personal key is always on. Tick the servers you run to use a key there too."
             embed = discord.Embed(title="API Key Management", description=description, color=discord.Color.blue())
 
         if self.selected_slot:
@@ -965,8 +979,8 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
                 saved = self._saved_scopes(provider)
                 assignments = [f"- {a}" for a in self._scope_labels(saved)]
                 assign_str = _fit_list(assignments, "\n", 1000) if assignments else "None"
-                embed.add_field(name="Paying for" if is_sub else "Current Assignments",
-                                value=assign_str, inline=False)
+                embed.add_field(name="Personal", value=self._personal_line(self.selected_slot), inline=False)
+                embed.add_field(name="Servers", value=assign_str, inline=False)
 
                 # Ticks on another page are out of sight, and an unsaved tick is the
                 # most common way a key ends up doing nothing, so say what Save will do.
@@ -1008,7 +1022,8 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
         await interaction.response.defer(ephemeral=True)
         user_data = self.cog.storage_manager._get_user_keys_data(self.user_id)
         provider = SLOT_PROVIDER[self.selected_slot]
-        
+        was_personal = self._is_personal(self.selected_slot)
+
         if self.selected_slot in user_data.get("slots", {}):
             del user_data["slots"][self.selected_slot]
             
@@ -1030,7 +1045,11 @@ class SettingsAPIView(KeyScopeMixin, SettingsBaseView):
         self._load_scopes()
         self.setup_items()
         await self.update_display()
-        await interaction.followup.send(embed=text_embed("✅ Key and all its assignments deleted."), ephemeral=True)
+        told = "✅ Key and all its assignments deleted."
+        heir = self.cog.storage_manager.personal_slots(self.user_id).get(provider)
+        if was_personal and heir:
+            told += f" {SLOT_LABELS.get(heir, heir)} is now your **Personal** key."
+        await interaction.followup.send(embed=text_embed(told), ephemeral=True)
 
     async def save_assignments_callback(self, interaction: discord.Interaction):
         conflicts = self._assignment_conflicts(self.selected_slot, self.selected_scopes)
@@ -1075,10 +1094,13 @@ class SubscribeView(PanelView):
     def __init__(self, parent: SettingsAPIView):
         super().__init__(timeout=900)
         self.parent, self.cog, self.user_id = parent, parent.cog, parent.user_id
+        self.in_place = getattr(parent, "_HOSTS_TIERS", False)
         self.prices: dict = {}
         self._watcher: Optional[asyncio.Task] = None
         # (tier, Checkout Session) behind the Pay button, once a tier is picked.
         self._checkout: Optional[tuple] = None
+        #: Said over the tiers on the next draw only.
+        self.notice: Optional[str] = None
 
     async def open(self, interaction: discord.Interaction) -> None:
         subs = self.cog.subscriptions
@@ -1088,17 +1110,27 @@ class SubscribeView(PanelView):
             await self._subscribed(interaction)
             return
         if subs.paused:
-            await interaction.edit_original_response(embed=text_embed(SALES_PAUSED))
+            await self._not_open(interaction, SALES_PAUSED)
             return
         try:
             self.prices = await stripe.prices(SUBSCRIPTION_TIERS)
         except StripeError as e:
             print(f"Subscribe: {e}")
         if problem or not self.prices:
-            await interaction.edit_original_response(embed=text_embed(
-                STRIPE_DOWN if problem or not stripe.enabled() else
-                "The subscription isn't on sale yet."))
+            await self._not_open(interaction, STRIPE_DOWN if problem or not stripe.enabled() else
+                                 "The subscription isn't on sale yet.")
             return
+        await self._draw(interaction)
+
+    async def _not_open(self, interaction: discord.Interaction, why: str) -> None:
+        if self.in_place:
+            self.stop()
+            await self.parent._report(interaction, why)
+        else:
+            await interaction.edit_original_response(view=panel(text_embed(why)))
+
+    async def _draw(self, interaction: discord.Interaction, notice: Optional[str] = None) -> None:
+        self.notice = notice
         await interaction.edit_original_response(view=self.framed(self._show_tiers()))
 
     def _show_tiers(self) -> discord.Embed:
@@ -1127,7 +1159,11 @@ class SubscribeView(PanelView):
         else:
             self.add_item(ui.Button(label="Pay on Stripe ↗", disabled=True, row=1))
         add_button(self, "Check", self._check, disabled=not session, row=1)
+        if self.in_place:
+            add_button(self, "Back", self._back, row=1)
         description = "Your characters reply without an API key of your own."
+        if self.notice:
+            description = f"**{self.notice}**\n\n{description}"
         if session:
             description += ("\n\n✅ Choose a tier → **② Pay on Stripe** → ③ Done\n-# This updates by "
                             "itself once you've paid; if it doesn't, press **Check**.")
@@ -1157,30 +1193,39 @@ class SubscribeView(PanelView):
         await interaction.response.defer()
         if self.cog.subscriptions.paused:
             # Paused while this was open: no new Checkout, but one already made stays payable.
-            await interaction.followup.send(embed=text_embed(SALES_PAUSED), ephemeral=True)
+            await self._draw(interaction, SALES_PAUSED)
             return
-        if self._checkout:
-            # A new pick ends the last one's Checkout: a tab still open on it would bill twice.
-            try:
-                await stripe.expire_checkout(self._checkout[1]["id"])
-            except StripeError:
-                await self._confirm(interaction)  # paid already, or Stripe is down: keep it
-                if not self.is_finished():
-                    await interaction.edit_original_response(view=self.framed(self._show_tiers()))
-                return
-            self._watcher.cancel()
-            self._checkout = None
+        if not await self._end_checkout(interaction):
+            return
         customer = ((self.cog.subscriptions.row(self.user_id) or {}).get("ref") or {}).get("customer")
         try:
             session = await stripe.checkout(self.prices[tier]["id"], str(self.user_id), customer)
         except StripeError as e:
             print(f"Subscribe: no Checkout for {self.user_id}: {e}")
-            await interaction.edit_original_response(view=self.framed(self._show_tiers()))
-            await interaction.followup.send(embed=text_embed(STRIPE_DOWN), ephemeral=True)
+            await self._draw(interaction, STRIPE_DOWN)
             return
         self._checkout = (tier, session)
-        await interaction.edit_original_response(view=self.framed(self._show_tiers()))
+        await self._draw(interaction)
         self._watcher = asyncio.create_task(self._watch(interaction, session["id"]))
+
+    async def _end_checkout(self, interaction: discord.Interaction) -> bool:
+        """Ends the picked tier's Checkout before another pick or Back: a tab still open on it
+        would bill twice. False where it can't be: paid already, or Stripe is down."""
+        if self._checkout:
+            try:
+                await stripe.expire_checkout(self._checkout[1]["id"])
+            except StripeError:
+                await self._confirm(interaction)
+                return False
+            self._watcher.cancel()
+            self._checkout = None
+        return True
+
+    async def _back(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        if await self._end_checkout(interaction):
+            self.stop()
+            await self.parent._report(interaction, "")
 
     async def _watch(self, interaction: discord.Interaction, session_id: str) -> None:
         """Polls the Checkout Session until it is paid, then reconciles. Stops short of the
@@ -1214,9 +1259,8 @@ class SubscribeView(PanelView):
         if subs.active(self.user_id):
             await self._subscribed(interaction)
             return
-        await interaction.followup.send(embed=text_embed(STRIPE_DOWN if problem else (
-            "Stripe hasn't confirmed a payment yet. If you've paid, wait a moment and press "
-            "**Check** again.")), ephemeral=True)
+        await self._draw(interaction, STRIPE_DOWN if problem else (
+            "Stripe hasn't confirmed a payment yet. If you've paid, wait a moment and press Check again."))
 
     async def _subscribed(self, interaction: discord.Interaction) -> None:
         if self.is_finished():
@@ -1225,17 +1269,16 @@ class SubscribeView(PanelView):
         p = self.parent
         guild = interaction.guild
         # It pays where it was bought: for you, and the server you bought it in if you run it.
-        # A scope another key holds is asked about, never taken (OverrideConfirmView).
-        want = {"personal"} | ({str(guild.id)} if guild and any(
-            g.id == guild.id for g in p.admin_guilds) else set())
+        # A server another key holds is asked about, never taken (OverrideConfirmView).
+        p._make_personal(SUBSCRIPTION_SLOT)
+        want = {str(guild.id)} if guild and any(g.id == guild.id for g in p.admin_guilds) else set()
         held = {s for s in want if p._assignment_conflicts(SUBSCRIPTION_SLOT, {s})}
         saved = p._saved_scopes("openrouter", SUBSCRIPTION_SLOT)
         if want - held:
             p._apply_assignments(SUBSCRIPTION_SLOT, saved | (want - held))
         where = " and ".join(f"**{l.removeprefix('Server: ')}**"
-                             for l in p._scope_labels(want - held))
-        thanks = ("✅ **You're subscribed. Thank you!**"
-                  + (f" It's now assigned to {where}." if where else ""))
+                             for l in ["Personal"] + p._scope_labels(want - held))
+        thanks = f"✅ **You're subscribed. Thank you!** It's now assigned to {where}."
         dedicated = getattr(p, "dedicated", False)
         if dedicated:
             # `/subscribe`'s own message: it becomes the card, carrying the thanks this once
@@ -1245,6 +1288,8 @@ class SubscribeView(PanelView):
             p.setup_items()
             await interaction.edit_original_response(view=p.framed(p.build_embed()))
             p.notice = None
+        elif self.in_place:
+            await p._report(interaction, thanks + "\n-# `/subscribe` changes where it applies.")
         else:
             await interaction.edit_original_response(view=panel(text_embed(
                 thanks + "\n-# `/subscribe` changes where it applies.")))
@@ -1252,7 +1297,7 @@ class SubscribeView(PanelView):
             await interaction.followup.send(
                 view=OverrideConfirmView(p, SUBSCRIPTION_SLOT, saved | want).ask(
                     p._assignment_conflicts(SUBSCRIPTION_SLOT, held)), ephemeral=True)
-        if dedicated:
+        if dedicated or self.in_place:
             return
         p._load_scopes()
         try:

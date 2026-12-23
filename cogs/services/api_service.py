@@ -804,7 +804,7 @@ class APIService:
         "GOOGLE/gemini-4-argon": {"input_1m": 4.00, "output_1m": 20.00},
         "GOOGLE/gemini-4-neon": {"input_1m": 3.00, "output_1m": 15.00},
         "GOOGLE/gemini-4-hydrogen": {"input_1m": 1.50, "output_1m": 7.50},
-        # Launch price, to 2026-12-31; Google doubles it to 1.50 / 7.50 on 2027-01-01.
+        # Launch price; `_google_rates` doubles it from 2027-01-01.
         "GOOGLE/gemini-3.8-flash": {"input_1m": 0.75, "output_1m": 3.75},
         # No longer offered; kept so profiles still set to it estimate right.
         "GOOGLE/gemini-3.7-flash": {"input_1m": 0.75, "output_1m": 3.75},
@@ -821,6 +821,14 @@ class APIService:
         "GOOGLE/gemini-pro-latest": {"input_1m": 2.00, "output_1m": 12.00},
         "GOOGLE/gemini-flash-lite-latest": {"input_1m": 0.30, "output_1m": 2.50},
     }
+    @classmethod
+    def _google_rates(cls, today: datetime.date) -> Dict[str, Dict[str, float]]:
+        """GOOGLE_RATES as of `today`: Gemini 3.8 Flash's launch price ends with 2026."""
+        rates = dict(cls.GOOGLE_RATES)
+        if today >= datetime.date(2027, 1, 1):
+            rates["GOOGLE/gemini-3.8-flash"] = {"input_1m": 1.50, "output_1m": 7.50}
+        return rates
+
     #: What Google bills an input token its implicit prompt cache served, as a share of the
     #: input rate: a tenth on every Gemini model above. Only estimates read it -- an
     #: OpenRouter turn carries the invoice, cache discount and all.
@@ -846,7 +854,7 @@ class APIService:
                 self._catalogue_loaded = True
 
             previous = self._pricing_rates or await asyncio.to_thread(self._read_pricing_file)
-            rates = dict(self.GOOGLE_RATES)
+            rates = self._google_rates(datetime.date.today())
             try:
                 client = get_shared_client()
                 models_resp = await client.get(

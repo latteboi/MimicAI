@@ -165,7 +165,8 @@ written for a general audience, and a profile rated Not Allowed runs nowhere.
 
 - **Python 3.10 or newer.**
 - A Discord bot application (free).
-- At least one API key: **Google AI Studio (Gemini)** or **OpenRouter**. A Gemini key has
+- An **OpenRouter** API key. It is free to make, and free models need no card. A **Google
+  AI Studio (Gemini)** key also works, as a Legacy option in `/settings`. A Gemini key has
   to be paid-tier for conversations: Google may train on what a free-tier key is sent, so
   the bot keeps server messages and Global Chat off one (see `/data`). Paid tier also avoids the
   rate limits that throttle memory summarisation, training retrieval, grounding and image
@@ -227,12 +228,11 @@ the bot uses, never **Administrator**.
 
 ### 4. Add an API key
 
-Open a **direct message** with your bot and run `/settings`, then pick **API Keys** from the dropdown.
+Run `/start` in your server. It creates your account, then takes an OpenRouter key: added
+there, it is your **Personal** key (for `/chat` and generating characters) and the server's.
 
-There are four slots — two for Google Gemini, two for OpenRouter. Pick an empty one,
-**Submit Key**, then use the assignment dropdown to point it at your **Personal** account
-(for DM chats) and at any server you administrate (to power that server's sessions). Save
-the assignments.
+`/settings` → **API Keys** manages all four slots, two for OpenRouter and two for Google
+(Legacy). To use a key in more servers, tick them in the dropdown and save the assignments.
 
 To use Ollama instead, set the host URL per profile under
 `/profile manage → Params → Models`.

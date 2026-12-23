@@ -1246,6 +1246,8 @@ class SessionManager:
         """Takes a deleted account's seats out of every server's saved setup: each names its
         owner and profile, in a file the account's own tree does not hold."""
         for server_id in os.listdir(SERVERS_DIR):
+            if not server_id.isdigit():
+                continue  # a stray file, such as Finder's .DS_Store
             index = self.cog.server_manager._get_server_index(server_id)
             setup = index.get("saved_setup") or {}
             kept = [p for p in setup.get("profiles", []) if int(p["owner_id"]) != int(owner_id)]

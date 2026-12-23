@@ -38,7 +38,7 @@ import functools
 from typing import Any, Dict, List, Optional, Tuple
 
 from .constants import (AUTO_DEFAULT, AUTO_MODEL_PREFIX, AUTO_SLOT_PAIRS, AUTO_TIERS, MODEL_PROVIDERS,
-                        PROVIDER_SUBSCRIPTION,
+                        NO_FALLBACK, PROVIDER_SUBSCRIPTION,
                         OPENROUTER_SHIPPED_MODELS, UTILITY_FALLBACK_KEYS,
                         GOOGLE_SESSION_MODELS, SESSION_SLOT_PAIRS)
 from .helpers import is_real_model, subscription_curated
@@ -250,9 +250,10 @@ def other_provider(provider: Optional[str]) -> str:
 
 
 def offered_providers(sells: bool) -> Tuple[str, ...]:
-    """What `/start` and Override Defaults offer, the recommended first: the subscription where
-    it is sold (`subscriptions.sells`), then a key of your own. None is no longer offered."""
-    return ((PROVIDER_SUBSCRIPTION,) if sells else ()) + ("openrouter", "gemini")
+    """What Override Defaults offers, the recommended first, with the subscription where it is
+    sold (`subscriptions.sells`). None is no longer offered. `/start` leaves out Google, which is
+    Legacy, for anyone not already on it (`gui_start.start_providers`)."""
+    return ("openrouter",) + ((PROVIDER_SUBSCRIPTION,) if sells else ()) + ("gemini",)
 
 
 def _served(primary_key: str, provider: str) -> List[str]:
@@ -271,15 +272,16 @@ def shipped_chain(primary_key: str, preferred: Optional[str]) -> Tuple[str, ...]
     """Primary and Fallback, as a category ships them for this preference.
 
     The preferred provider's models, then the other's. A provider serving fewer than two
-    -- OpenRouter ships one researcher -- gives the Fallback's place to the other. Cached:
-    the table is fixed at import and this is read on every utility call.
+    -- OpenRouter ships one researcher -- gives the Fallback's place to the other. Image and
+    speech ship nothing on either, so both are None. Cached: the table is fixed at import and
+    this is read on every utility call.
     """
     preferred = preferred if preferred in MODEL_PROVIDERS else "gemini"
     chain: List[str] = []
     for name in _served(primary_key, preferred) + _served(primary_key, other_provider(preferred)):
         if name not in chain:
             chain.append(name)
-    return tuple(chain[:2])
+    return tuple(chain[:2]) or (NO_FALLBACK, NO_FALLBACK)
 
 
 def model_slot_defaults(preferred: Optional[str]) -> Dict[str, str]:
@@ -315,7 +317,7 @@ def model_chain(config: Optional[Dict[str, Any]], primary_key: str,
     if stored and not is_real_model(stored):
         return primary, ()
     fallback = stored or (shipped[1] if len(shipped) > 1 else None)
-    return primary, (fallback,) if fallback else ()
+    return primary, (fallback,) if is_real_model(fallback) else ()
 
 
 def subscription_chain(cog, config: Optional[Dict[str, Any]],

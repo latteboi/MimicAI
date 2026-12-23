@@ -31,6 +31,7 @@ from .gui.base_components import (INTO_V2, ActionTextInputModal, DropdownContent
 from .gui.gui_help import GUIDE_PROFILE, HelpView, guide_refusal
 from .utils.http_client import get_shared_client
 from .managers.ticket_store import TicketStore
+from .managers.setup_counts import SetupCounts
 from .managers.subscriptions import ACTIVE, SubscriptionStore
 from .gui.gui_data import PrivacyDashboardView, ImportPassphraseModal, BulkExportView
 from .gui.gui_generate import GeneratedProfileView
@@ -253,6 +254,7 @@ class MimicCog(EventListeners, commands.Cog):
         self.help_service = HelpService(self)
         self.tickets = TicketStore(self)
         self.subscriptions = SubscriptionStore(self)
+        self.setup_counts = SetupCounts()
         self.game_service = GameService(self)
 
         self.server_manager._load_global_prompts()
@@ -2701,6 +2703,7 @@ class MimicCog(EventListeners, commands.Cog):
     async def open_start(self, interaction: discord.Interaction):
         """The wizard, in an answer already deferred: `/start`'s, or the greeting's button's."""
         from .gui.gui_start import StartWizardView, gather_state
+        self.setup_counts.add("opened")
         state = await gather_state(self, interaction)
         view = StartWizardView(self, interaction, state)
         await view.update_display()

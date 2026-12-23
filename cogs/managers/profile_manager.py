@@ -10,8 +10,8 @@ from typing import Dict, List, Any, Optional, Tuple
 from ..utils.user_defaults import (
     MODEL_SLOT_PAIRS, apply_defaults, model_slot_defaults, platform_model_defaults)
 from ..utils.constants import (
-    USERS_DIR, PROFILE_NAME_SIDECAR, PID_CLASS_PREFIXES, PROFILE_MESSAGE_MAX_LENGTH, defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, DEFAULT_LTM_SUMMARIZATION_INSTRUCTIONS, DEFAULT_ANTI_REPETITION_PROMPT, NO_FALLBACK, IMAGE_MODEL_KEYS, AUDIO_MODEL_KEYS, CONTENT_RATING_UNRATED, CONTENT_RATING_ADULT, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_MODEL, DEFAULT_SPEECH_VOICE, NEW_PROFILE_SPEECH_TEMPERATURE, UNREADABLE_MEDIA_DEFAULT, SYSTEM_PROFILE_MODEL, SYSTEM_PROFILE_FALLBACK_MODEL, MODEL_PROVIDERS)
-from ..utils.helpers import is_shipped_ltm_prompt, ping_people, pick_mood_avatar
+    USERS_DIR, PROFILE_NAME_SIDECAR, PID_CLASS_PREFIXES, PROFILE_MESSAGE_MAX_LENGTH, defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, DEFAULT_LTM_SUMMARIZATION_INSTRUCTIONS, DEFAULT_ANTI_REPETITION_PROMPT, NO_FALLBACK, IMAGE_MODEL_KEYS, AUDIO_MODEL_KEYS, CONTENT_RATING_UNRATED, CONTENT_RATING_ADULT, LEGACY_MEDIA_MODELS, DEFAULT_SPEECH_VOICE, NEW_PROFILE_SPEECH_TEMPERATURE, UNREADABLE_MEDIA_DEFAULT, SYSTEM_PROFILE_MODEL, SYSTEM_PROFILE_FALLBACK_MODEL, MODEL_PROVIDERS)
+from ..utils.helpers import is_real_model, is_shipped_ltm_prompt, ping_people, pick_mood_avatar
 from ..utils import accent, signatures
 from ..utils.discord_cdn import is_web_url, unsigned_attachment_url
 from .storage_manager import IOManager
@@ -29,8 +29,8 @@ except ImportError:
 #: `_validate_and_clean_borrowed_profiles` reaps the borrows still carrying it.
 _UNKNOWN_SOURCE_PID = "00000000"
 
-#: Model slots no provider preference fills: image and speech bill per use, so their owner
-#: picks one. A new profile writes None to them, and a borrow keeps its author's.
+#: Model slots nothing ships for: image and speech bill per use, so their owner picks one. A new
+#: profile writes None to them, and a borrow keeps its author's.
 _UNSHIPPED_MODEL_KEYS = IMAGE_MODEL_KEYS | AUDIO_MODEL_KEYS
 
 
@@ -295,7 +295,24 @@ class ProfileManager:
         # here several times per turn and had no cache of its own. The cache holds
         # decrypted bytes and re-parses per call, so the dict returned here is still
         # this caller's own to mutate.
-        return IOManager.read_json_gzip_cached(path, self.cog.fernet)
+        data = IOManager.read_json_gzip_cached(path, self.cog.fernet)
+        if data and data.get("config"):
+            self._name_media_models(user_id, data["config"])
+        return data
+
+    def _name_media_models(self, user_id: int, config: Dict[str, Any]) -> None:
+        """Writes the image and speech models an older profile ran without naming into `config`,
+        kept at its next save. Every profile made since names all four, if only as None."""
+        absent = [key for key in _UNSHIPPED_MODEL_KEYS if not config.get(key)]
+        if not absent:
+            return
+        legacy = LEGACY_MEDIA_MODELS.get(self.cog.user_settings.provider_preference(user_id),
+                                         LEGACY_MEDIA_MODELS["gemini"])
+        for key in absent:
+            config[key] = legacy.get(key, NO_FALLBACK)
+        for primary in ("image_generation_model", "speech_model"):
+            if not is_real_model(config[primary]) or config[MODEL_SLOT_PAIRS[primary]] == config[primary]:
+                config[MODEL_SLOT_PAIRS[primary]] = NO_FALLBACK
 
     def _save_profile_by_pid(self, user_id: int, pid: str, data: Dict[str, Any]):
         if not pid:
@@ -1308,7 +1325,8 @@ class ProfileManager:
                 # disk has no key and must keep recalling. See ltm_auto_recall_enabled.
                 "ltm_recall_enabled": False,
                 "ltm_recall_tool_enabled": False,
-                "image_generation_enabled": False, "image_generation_model": DEFAULT_IMAGE_MODEL,
+                "image_generation_enabled": False,
+                **dict.fromkeys(_UNSHIPPED_MODEL_KEYS, NO_FALLBACK),
                 # Empty means "send no such field" -- see
                 # MediaService.resolve_image_output_params. Not defaulted to a ratio,
                 # because every image model already has one and ours would only
@@ -1328,7 +1346,7 @@ class ProfileManager:
                 "media_input_resolution": "MEDIA_RESOLUTION_MEDIUM",
                 "url_fetching_enabled": False, "response_mode": "regular", "thinking_summary_visible": "off",
                 "error_response": "An error has occurred.", "speech_tts_enabled": False, "speech_voice": DEFAULT_SPEECH_VOICE,
-                "speech_model": DEFAULT_SPEECH_MODEL, "speech_temperature": NEW_PROFILE_SPEECH_TEMPERATURE,
+                "speech_temperature": NEW_PROFILE_SPEECH_TEMPERATURE,
                 "neuro_engine_enabled": False, "neuro_state": {"dopamine": 50, "cortisol": 20, "oxytocin": 50, "adrenaline": 20},
                 "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 "help_mode_enabled": False

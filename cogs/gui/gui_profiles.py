@@ -742,7 +742,7 @@ def _render_image_toggle(ctx):
     config = ctx["config"]
     return "Image Generation", (
         f"Enabled: {_flag(config.get('image_generation_enabled', False))}\n"
-        f"Model: `{config.get('image_generation_model') or DEFAULT_IMAGE_MODEL}`"
+        f"Model: `{config.get('image_generation_model') or NO_FALLBACK}`"
     ), True
 
 
@@ -2935,7 +2935,7 @@ class SingleProfileMediaOptionsView(ImageOutputRows, MediaOptionsMixin, PanelVie
         return self._profile().get(key)
 
     def _voice_model(self) -> Optional[str]:
-        return self._profile().get("speech_model") or DEFAULT_SPEECH_MODEL
+        return self._profile().get("speech_model") or NO_FALLBACK
 
     def _apply(self, key: str, value: Any):
         data = self._profile()
@@ -2953,7 +2953,7 @@ class SingleProfileMediaOptionsView(ImageOutputRows, MediaOptionsMixin, PanelVie
         return self
 
     def _image_model(self) -> str:
-        return self._profile().get("image_generation_model") or DEFAULT_IMAGE_MODEL
+        return self._profile().get("image_generation_model") or NO_FALLBACK
 
     def _image_head(self) -> str:
         head = (f"-# {self.profile_name}. Changes save as you make them.\n"
@@ -3028,7 +3028,7 @@ class SingleProfileMediaOptionsView(ImageOutputRows, MediaOptionsMixin, PanelVie
         data = self._profile()
         lines = []
 
-        model = data.get("speech_model") or DEFAULT_SPEECH_MODEL
+        model = data.get("speech_model") or NO_FALLBACK
         stored = data.get("speech_voice")
         offered = self._offered_voices()
         if offered is None:
@@ -3319,10 +3319,10 @@ class ModelPickerMixin(ReportErrorMixin):
     _CATEGORY_KEYS = {
         'response':  (("primary_model", "Primary", PRIMARY_MODEL_NAME),
                       ("fallback_model", "Fallback", FALLBACK_MODEL_NAME)),
-        'image':     (("image_generation_model", "Image Generation", DEFAULT_IMAGE_MODEL),
-                      ("image_generation_fallback_model", "Image Fallback", DEFAULT_IMAGE_FALLBACK_MODEL)),
-        'tts':       (("speech_model", "Text-to-Speech", DEFAULT_SPEECH_MODEL),
-                      ("speech_fallback_model", "TTS Fallback", DEFAULT_SPEECH_FALLBACK_MODEL)),
+        'image':     (("image_generation_model", "Image Generation", NO_FALLBACK),
+                      ("image_generation_fallback_model", "Image Fallback", NO_FALLBACK)),
+        'tts':       (("speech_model", "Text-to-Speech", NO_FALLBACK),
+                      ("speech_fallback_model", "TTS Fallback", NO_FALLBACK)),
         'grounding': (("grounding_rag_model", "Grounding Summariser", GROUNDING_RESEARCHER_MODEL),
                       ("grounding_rag_fallback_model", "Grounding Fallback", GROUNDING_RESEARCHER_FALLBACK)),
         'ltm':       (("ltm_model", "LTM Summariser", UTILITY_MODEL),
@@ -3723,11 +3723,55 @@ class ModelPickerMixin(ReportErrorMixin):
         if self._ollama_host_url() == host:
             self.ollama_working = answered
 
+    #: Whether this picker has a Subscription tab of its own. One without lists OpenRouter's
+    #: models for a subscriber, which is what a subscription runs on.
+    _PICKS_SUBSCRIPTION = False
+
+    def _picker_guild_id(self) -> Optional[int]:
+        opened = getattr(self, "original_interaction", None) or self.wizard.original_interaction
+        return opened.guild_id
+
+    def _reachable_apis(self) -> Set[str]:
+        """The APIs a model picked here could run on: those this user can pay for, else those
+        the server's keys do."""
+        st = self.cog.storage_manager
+        return st.own_apis(self.user_id) or st.server_apis(self._picker_guild_id())
+
     def _api_modes(self) -> List[str]:
-        """The API tabs this category's button cycles through."""
-        return ['google', 'openrouter'] + (
+        """The API tabs this category's button cycles through. With no key anywhere, the one the
+        user prefers, so the models can still be read (`_api_note` points at `/start`)."""
+        apis = set(self._reachable_apis())
+        if 'subscription' in apis and not self._PICKS_SUBSCRIPTION:
+            apis.add('openrouter')
+        modes = [m for m in ('google', 'openrouter', 'subscription')
+                 if m in apis and (m != 'subscription' or self._PICKS_SUBSCRIPTION)]
+        return (modes or [self.preferred_api(self.cog, self.user_id)]) + (
             ['ollama'] if self._may_use_ollama() and self.category not in self._NO_OLLAMA_CATEGORIES
             else [])
+
+    def _settle_api(self):
+        """Moves off an API this tab does not offer. Before anything is drawn, or the models
+        listed are one API's and the button another's."""
+        modes = self._api_modes()
+        if self.view_mode not in modes:
+            self.view_mode = modes[0]
+
+    def _api_note(self, slots) -> str:
+        """The line under a picker's heading when a model there can't run, from the
+        (wording, model) pairs it shows, or ''."""
+        if not self._reachable_apis():
+            return "\n-# There's no API key to run these on yet. `/start` adds one."
+        covered = set(self._reachable_apis()) | set(
+            self.cog.storage_manager.server_apis(self._picker_guild_id()))
+        if 'subscription' in covered:
+            return ""  # it runs its own models in place of these
+        lines = []
+        for wording, value in slots:
+            api = {"gemini": "google"}.get(model_provider(value), model_provider(value))
+            if is_real_model(value) and api not in covered and api != "ollama":
+                lines.append(f"\n-# **{wording}** can't run: no key here covers "
+                             f"{'Google' if api == 'google' else 'OpenRouter'}.")
+        return "".join(lines)
 
     def _add_api_buttons(self, *, row: int = 3, guide: bool = True):
         """The API-mode and Ollama-host buttons, identical in both pickers.
@@ -3739,9 +3783,7 @@ class ModelPickerMixin(ReportErrorMixin):
         api_modes = self._api_modes()
         api_labels = {'google': 'API: Google', 'openrouter': 'API: OpenRouter', 'ollama': 'API: Ollama (Local)',
                       'subscription': 'API: Subscription'}
-        if self.view_mode not in api_modes:
-            self.view_mode = api_modes[0]
-        
+
         async def api_cb(i: discord.Interaction):
             next_idx = (api_modes.index(self.view_mode) + 1) % len(api_modes)
             self.view_mode = api_modes[next_idx]
@@ -3761,9 +3803,10 @@ class ModelPickerMixin(ReportErrorMixin):
             if self.view_mode == 'ollama' and self.cog.api_service.last_ollama_probe(host) != shown:
                 self._build_view()
                 await i.edit_original_response(**self._picker_render())
-        add_button(self, api_labels[self.view_mode], api_cb, style=discord.ButtonStyle.primary,
-                   row=row)
-        
+        if len(api_modes) > 1:
+            add_button(self, api_labels[self.view_mode], api_cb, style=discord.ButtonStyle.primary,
+                       row=row)
+
         if self.view_mode == 'ollama':
             host_style = discord.ButtonStyle.secondary
             if getattr(self, 'ollama_working', None) == "processing":
@@ -3905,6 +3948,11 @@ class ModelPickerMixin(ReportErrorMixin):
 
 
 class SingleProfileModelView(ModelPickerMixin, PanelView):
+    # The curated models a subscription pays for, picked apart from the profile's own
+    # (`subscription_models`), on this picker alone: the bulk wizard and Override Defaults
+    # set own models only.
+    _PICKS_SUBSCRIPTION = True
+
     def __init__(self, cog: 'MimicCog', interaction: discord.Interaction, profile_name: str, is_borrowed: Optional[bool] = None, user_id: Optional[int] = None):
         super().__init__(timeout=300)
         self.cog = cog
@@ -3932,13 +3980,6 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
 
     def _ollama_host_url(self) -> str:
         return self._get_current_profile_data().get("ollama_host_url")
-
-    def _api_modes(self) -> List[str]:
-        """Plus "API: Subscription" where the MimicAI subscription runs: the curated models a
-        subscription pays for, picked apart from the profile's own (`subscription_models`), on
-        this picker alone -- the bulk wizard and Override Defaults set own models only."""
-        modes = super()._api_modes()
-        return modes + ['subscription'] if self.cog.subscriptions.enabled else modes
 
     def _subscription_curated(self) -> tuple:
         return subscription_curated(self.cog, self._CATEGORY_KEYS[self.category][0][0])
@@ -4002,6 +4043,8 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
             for key, wording_slot, default in self._CATEGORY_KEYS[self.category]:
                 e.add_field(name=wording_slot,
                             value=f"`{self._auto_label(data.get(key, default), key)}`", inline=True)
+            e.description += self._api_note([(wording_slot, data.get(key, default)) for key, wording_slot, default
+                                             in self._CATEGORY_KEYS[self.category]])
         if self.category == 'response':
             state = data.get("show_fallback_indicator", True)
             e.add_field(name="Fallback Indicator",
@@ -4033,9 +4076,7 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
     def _build_view(self):
         self.clear_items()
         data = self._get_current_profile_data()
-
-        if self.view_mode == 'ollama' and self.category in self._NO_OLLAMA_CATEGORIES:
-            self.view_mode = 'google'
+        self._settle_api()
 
         self._add_category_select(0)
 
@@ -4998,7 +5039,9 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
         # them rendered "Tts" and "Ltm" at the user.
         wording = next((lbl for value, lbl, _ in self._CATEGORY_LABELS if value == self.category),
                        self.category.title())
-        e.description = f"**{wording}** — switch category to stage another."
+        e.description = (f"**{wording}** — switch category to stage another."
+                         + self._api_note([(slot, self.models_state[key])
+                                           for key, slot, _default in self._CATEGORY_KEYS[self.category]]))
 
         for key, wording, _default in self._CATEGORY_KEYS[self.category]:
             e.add_field(name=wording, value=f"`{self._clean(self.models_state[key])}`", inline=True)
@@ -5031,8 +5074,7 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
 
     def _build_view(self):
         self.clear_items()
-        if self.view_mode == 'ollama' and self.category in self._NO_OLLAMA_CATEGORIES:
-            self.view_mode = 'google'
+        self._settle_api()
 
         self._add_category_select(0)
 

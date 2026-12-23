@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..utils.constants import (BOT_PERMISSIONS, CAST_POLICY_OPEN, CHILD_BOT_PERMISSIONS,
                                DEFAULT_CAST_POLICY, MODEL_PROVIDERS, PROVIDER_CHOICES,
-                               PROVIDER_SUBSCRIPTION, SUBSCRIPTION_SLOT, TOPGG_LINKS, defaultConfig)
+                               PROVIDER_NONE, PROVIDER_SUBSCRIPTION, TOPGG_LINKS, defaultConfig)
 from ..utils import openrouter_signin
 from ..utils.user_defaults import offered_providers
 from ..managers.subscriptions import ACTIVE, tier_name
@@ -63,6 +63,8 @@ KEY_PAGES = {"openrouter": "https://openrouter.ai/settings/keys",
 #: How often an open wizard re-probes (`StartWizardView.watch`). A probe is cached reads
 #: and one thread hop; a Discord edit is sent only when what it shows changed.
 WATCH_SECONDS = 5
+#: How long the wizard stays open untouched: as long as `/start`'s own token paints it.
+WIZARD_SECONDS = 900
 #: `step_key` for Home, picked by its button: no step is focused.
 HOME = "home"
 #: Characters per page of Home's character list: 25 options, less the three page controls.
@@ -110,7 +112,8 @@ class _Step:
         # and, where this instance offers it, of signing in rather than making a key.
         if isinstance(copy, dict):
             provider = state.get("provider") or "openrouter"
-            if provider == PROVIDER_SUBSCRIPTION and not (state.get("sells") or state.get("subscribed")):
+            if provider == PROVIDER_NONE or (provider == PROVIDER_SUBSCRIPTION and not (
+                    state.get("sells") or state.get("subscribed"))):
                 provider = "openrouter"  # not sold here, or paused: it ran on OpenRouter
             if openrouter_signin.enabled() and f"{provider}_signin" in copy:
                 provider += "_signin"
@@ -165,7 +168,7 @@ WIZARD_STEPS = (
     _Step("profile", "Get a character",
           ("2. Writing a Character", "Persona vs Instructions"),
           lambda s: s["has_written"], requires="provider", repeatable=True,
-          actions=("_act_library", "_act_generate"),
+          actions=("_act_ready_made", "_act_library", "_act_generate"),
           done_detail=lambda s: f"`{s['written_name']}` is ready"),
     _Step("seat", "Add it to this channel",
           ("5. Sessions", "Starting and Shaping a Session"),
@@ -305,7 +308,7 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
         personal_assigned = False
         if has_key:
             keys_data = cog.storage_manager._get_user_keys_data(user_id) or {}
-            personal_assigned = bool(keys_data.get("personal_assignments"))
+            personal_assigned = bool(cog.storage_manager.personal_slots(user_id))
             slots = [s for s in (keys_data.get("slots") or {}).values()
                      if isinstance(s, dict) and s.get("key")]
             names = {"gemini": "Gemini", "openrouter": "OpenRouter"}
@@ -396,20 +399,24 @@ async def gather_state(cog: "MimicCog", interaction: discord.Interaction) -> Dic
 
 
 class StartWizardView(KeyScopeMixin, PanelView):
-    # Every key added here is Personal; the picker under the key step is for servers.
-    _OFFER_PERSONAL = False
+    # A key added here becomes the Personal one, over any other.
+    _TAKES_PERSONAL = True
+    _HOSTS_TIERS = True
     strip_on_timeout = True
     ruled = True
 
     def __init__(self, cog: "MimicCog", interaction: discord.Interaction,
                  state: Dict[str, Any]):
-        super().__init__(timeout=900)
+        super().__init__(timeout=WIZARD_SECONDS)
         self.cog = cog
         self.original_interaction = interaction
         self.user_id = interaction.user.id
         self.state = state
-        #: "setup" (a step, or Home), "characters" (Home's character list) or "tour".
+        #: "setup" (a step, or Home), "characters" (Home's character list), "tour", or
+        #: "subscribe" while `SubscribeView` has this message.
         self.screen = "setup"
+        #: How the last thing done here went, over the setup text until the next press.
+        self.notice = ""
         # The step picked from the dropdown; None follows the first one not done.
         self.step_key: Optional[str] = None
         self.tour_page = next(iter(WIZARD_TOUR))
@@ -452,13 +459,10 @@ class StartWizardView(KeyScopeMixin, PanelView):
         """The key the server picker assigns: your Personal key for the provider you
         chose, else any Personal key you hold. Reloaded from disk on every repaint,
         since every pick here is saved as it is made."""
-        keys = self.cog.storage_manager._get_user_keys_data(self.user_id) or {}
-        personal = keys.get("personal_assignments") or {}
+        personal = self.cog.storage_manager.personal_slots(self.user_id)
         chosen = self.state.get("provider")
         slot = (personal.get("openrouter" if chosen == PROVIDER_SUBSCRIPTION else chosen)
                 or next(iter(personal.values()), None))
-        if not slot and chosen == PROVIDER_SUBSCRIPTION and self.state.get("subscribed"):
-            slot = SUBSCRIPTION_SLOT  # bought here, assigned nowhere yet: the picker places it
         self.selected_slot = slot if slot in SLOT_PROVIDER else None
         self._load_scopes()
 
@@ -469,6 +473,26 @@ class StartWizardView(KeyScopeMixin, PanelView):
         self._sync_slot()
         self._build_view()
         await self.update_display()
+
+    async def _report(self, interaction: discord.Interaction, message: str):
+        """On this screen, not in a message under it. A message of its own only where this one
+        can't be painted: closed, or dismissed while they were in the browser."""
+        if not self.is_finished():
+            self.notice, self.screen, self.timeout = message, "setup", WIZARD_SECONDS
+            try:
+                await self._repaint()
+                return
+            except discord.HTTPException:
+                # `/start`'s own token lasts fifteen minutes; a later press's paints the same message.
+                if interaction is not self.original_interaction:
+                    self.original_interaction = interaction
+                    try:
+                        await self.update_display()
+                        return
+                    except discord.HTTPException:
+                        pass
+        if message:
+            await interaction.followup.send(embed=text_embed(message), ephemeral=True)
 
     def watch(self):
         """Re-probe every WATCH_SECONDS while open, so a step finished in another message --
@@ -501,10 +525,10 @@ class StartWizardView(KeyScopeMixin, PanelView):
                 print(f"StartWizardView watch: {type(e).__name__}({e})")
 
     async def _scopes_picked(self, interaction: discord.Interaction):
-        """Applied as picked, Personal kept: nothing here waits on a Save."""
+        """Applied as picked: nothing here waits on a Save."""
         if not self.selected_slot:
             return
-        scopes = self.selected_scopes | {"personal"}
+        scopes = self.selected_scopes
         conflicts = self._assignment_conflicts(self.selected_slot, scopes)
         if conflicts:
             # Nothing is taken from another key unasked. The ticks fall back to what is
@@ -594,8 +618,8 @@ class StartWizardView(KeyScopeMixin, PanelView):
         parts = [(WIZARD_COPY.get(f"{step.key}_done") if self._mark(step) == "✅" else None)
                  or step.blurb(self.state)]
         if step.key == "key" and self.selected_slot:
-            parts.append("**In use:** " + _fit_list(self._scope_labels(self.selected_scopes),
-                                                    ", ", 300))
+            parts.append("**In use:** " + _fit_list(
+                ["Personal"] + self._scope_labels(self.selected_scopes), ", ", 300))
         return "\n\n".join(p for p in parts if p)
 
     def embed(self) -> discord.Embed:
@@ -604,8 +628,9 @@ class StartWizardView(KeyScopeMixin, PanelView):
                                  color=discord.Color.blurple()).set_footer(text="Using it")
 
         focus = self.focus
+        said = f"{self.notice}\n\n" if self.notice else ""
         if focus is None:
-            e = discord.Embed(title="MimicAI Home", description=f"{self._banner()}\n\n{WIZARD_HOME['intro']}",
+            e = discord.Embed(title="MimicAI Home", description=f"{said}{self._banner()}\n\n{WIZARD_HOME['intro']}",
                               color=discord.Color.green())
             # Only what is left: a step that can't be taken here, with why, or one skipped by Home.
             if not all(self._done(s) for s in WIZARD_STEPS):
@@ -613,7 +638,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
             vote, review = (url for _label, url in TOPGG_LINKS)
             return e.set_footer(text=WIZARD_HOME["vote"].format(vote=vote, review=review))
         done = sum(1 for s in WIZARD_STEPS if self._done(s))
-        e = discord.Embed(title="Getting Started", description=self._banner(),
+        e = discord.Embed(title="Getting Started", description=said + self._banner(),
                           color=(discord.Color.green() if done == len(WIZARD_STEPS)
                                  else discord.Color.blurple()))
         e.add_field(name=f"Setup: {done} of {len(WIZARD_STEPS)} done",
@@ -728,30 +753,36 @@ class StartWizardView(KeyScopeMixin, PanelView):
     _ACTION_LABELS = {
         "_act_create_account": ("Create Account", discord.ButtonStyle.success),
         "_act_terms": ("📜 Read the Terms", discord.ButtonStyle.secondary),
-        "_act_library": ("🏛️ Browse Library", discord.ButtonStyle.success),
+        "_act_ready_made": ("Start with a ready-made character", discord.ButtonStyle.success),
+        "_act_library": ("🏛️ Browse Library", discord.ButtonStyle.secondary),
         "_act_generate": ("Generate one", discord.ButtonStyle.primary),
         "_act_cast": ("Open Cast Editor", discord.ButtonStyle.success),
     }
 
-    def _key_providers(self) -> List[str]:
-        """The provider chosen, or with None chosen, either: the key is theirs to pick. The
-        subscription runs on OpenRouter, so where it is no longer sold, that key."""
+    def _key_provider(self) -> str:
+        """Whose key the key step asks for: the provider chosen, else OpenRouter. The subscription
+        runs on OpenRouter, so where it is no longer sold, that key."""
         chosen = self.state.get("provider")
-        chosen = "openrouter" if chosen == PROVIDER_SUBSCRIPTION else chosen
-        return [chosen] if chosen in KEY_PAGES else list(KEY_PAGES)
+        return chosen if chosen in KEY_PAGES else "openrouter"
 
     def _action_buttons(self, step: _Step) -> List[ui.Button]:
         if step.key == "provider":
             if self._done(step):
-                # The form again, as only the provider: the Terms are not asked twice.
-                change = ui.Button(label="Change provider", row=0, style=discord.ButtonStyle.secondary)
-                change.callback = self._act_create_account
+                current = self.state.get("provider")
+                offered = start_providers(self.cog, current)
+                if offered == (current,):
+                    return []  # nothing to change it to
+                # The form again, as only the provider: the Terms are not asked twice. A form
+                # can't ask with one choice, so that one is the button.
+                only = offered[0] if len(offered) == 1 else None
+                change = ui.Button(label=f"Switch to {MODEL_PROVIDERS[only]}" if only else "Change provider",
+                                   row=0, style=discord.ButtonStyle.secondary)
+                change.callback = (lambda i: self._choose(i, only)) if only else self._act_create_account
                 return [change]
             return [self._make_action_button(name) for name in ("_act_create_account", "_act_terms")]
         if step.key != "key":
             return [self._make_action_button(name) for name in step.actions]
-        providers = self._key_providers()
-        named = len(providers) > 1
+        provider = self._key_provider()
         buttons = []
         s = self.state
         sells = self.cog.subscriptions.sells
@@ -768,19 +799,14 @@ class StartWizardView(KeyScopeMixin, PanelView):
             sub.callback = self._act_subscribe
             buttons.append(sub)
             return buttons
-        for provider in providers:
-            name = MODEL_PROVIDERS[provider]
-            # A link: Discord opens it, and no interaction reaches us.
-            if provider == "openrouter" and openrouter_signin.enabled():
-                buttons.append(ui.Button(label="Sign in with OpenRouter", row=0,
-                                         url=self._sign_in_link()))
-            else:
-                buttons.append(ui.Button(label=f"Get {name} key" if named else "Get a key",
-                                         row=0, url=KEY_PAGES[provider]))
-            paste = ui.Button(label=f"🔑 Paste {name} key" if named else "🔑 Paste key",
-                              style=discord.ButtonStyle.success, row=0)
-            paste.callback = lambda i, p=provider: self._act_paste_key(i, p)
-            buttons.append(paste)
+        # A link: Discord opens it, and no interaction reaches us.
+        if provider == "openrouter" and openrouter_signin.enabled():
+            buttons.append(ui.Button(label="Sign in with OpenRouter", row=0, url=self._sign_in_link()))
+        else:
+            buttons.append(ui.Button(label="Get a key", row=0, url=KEY_PAGES[provider]))
+        paste = ui.Button(label="🔑 Paste key", style=discord.ButtonStyle.success, row=0)
+        paste.callback = lambda i: self._act_paste_key(i, provider)
+        buttons.append(paste)
         if sells:
             # Row 0 can already hold five.
             sub = ui.Button(label="⭐ MimicAI Subscription", style=discord.ButtonStyle.secondary, row=3)
@@ -802,6 +828,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
 
     async def _show(self, interaction: discord.Interaction, **changes):
         """Set what is on screen and redraw this message in place."""
+        self.notice = ""
         for name, value in changes.items():
             setattr(self, name, value)
         self._build_view()
@@ -831,6 +858,7 @@ class StartWizardView(KeyScopeMixin, PanelView):
 
     async def _act_refresh(self, interaction: discord.Interaction):
         await interaction.response.defer()
+        self.notice = ""
         await self._repaint()
 
     async def _act_home(self, interaction: discord.Interaction):
@@ -882,10 +910,8 @@ class StartWizardView(KeyScopeMixin, PanelView):
         await interaction.response.defer()
         guild = self.state["guild"]
         told = self._claim_server(self.state["usable_slot"], guild).strip()
-        await self._repaint()
-        await interaction.followup.send(embed=text_embed(told or (
-            f"**{guild.name}** kept the key it has: `/settings` → API Keys can replace it.")),
-            ephemeral=True)
+        await self._report(interaction, told or (
+            f"**{guild.name}** kept the key it has: `/settings` → API Keys can replace it."))
 
     async def _act_paste_key(self, interaction: discord.Interaction, provider: str):
         await interaction.response.send_modal(
@@ -893,11 +919,16 @@ class StartWizardView(KeyScopeMixin, PanelView):
                               assign_personal=True))
 
     async def _act_subscribe(self, interaction: discord.Interaction):
-        await interaction.response.defer(thinking=True, ephemeral=True)
         if not self.state.get("subscribed"):
-            # Straight to the tiers; a purchase assigns itself and repaints this screen.
+            # The tiers take this message over, on the press's fresher token; a purchase, or
+            # Back, hands it back through `_report`. Kept open past a payment made late in
+            # `SubscribeView._watch`, or this view's timeout paints over the tiers.
+            await interaction.response.defer()
+            self.original_interaction = interaction
+            self.screen, self.notice, self.timeout = "subscribe", "", 2 * WIZARD_SECONDS
             await SubscribeView(self).open(interaction)
             return
+        await interaction.response.defer(thinking=True, ephemeral=True)
         # The subscription's own screen, as `/subscribe` opens it.
         view = SettingsAPIView(self.cog, interaction)
         view.show_subscription(dedicated=True)
@@ -922,8 +953,27 @@ class StartWizardView(KeyScopeMixin, PanelView):
         The first answer registers the user: see `UserSettings.is_registered`."""
         await interaction.response.defer()
         self.cog.user_settings.set_provider_preference(self.user_id, provider)
-        self.step_key = None
+        self.step_key, self.notice = None, ""
         await self._repaint()
+
+    async def _act_ready_made(self, interaction: discord.Interaction):
+        """One press to a character: the Library's most borrowed that is neither yours nor held."""
+        from .gui_hub import BORROW_TERMS, HubPublicLibraryView
+        await interaction.response.defer()
+        shelf = HubPublicLibraryView(self.cog, interaction)  # opens most borrowed first
+        entry = next((p for p in shelf.filtered_list
+                      if p['owner_id'] != self.user_id and not shelf._has_borrowed(p)), None)
+        if entry is None:
+            await self._report(interaction, "The Library has no character left for you to borrow. "
+                                            "Press **Generate one** to make your own.")
+            return
+        name = self.cog.transfer._generate_unique_local_name(self.user_id, entry['profile_name'])
+        # A refusal has said why by itself.
+        if await self.cog.sharing._accept_share_request(
+                interaction, entry['owner_id'], entry.get('original_pid'), entry['profile_name'], name,
+                is_public_borrow=True):
+            self.step_key = None
+            await self._report(interaction, f"✅ **{name}** is ready to use, borrowed from the Library.\n{BORROW_TERMS}")
 
     async def _act_library(self, interaction: discord.Interaction):
         from .gui_hub import HubPublicLibraryView
@@ -1062,14 +1112,20 @@ class ResumeDraftView(PanelView):
         await interaction.response.send_modal(NewProfileModal(self.cog))
 
 
-#: The Create Account form's choices, (label, description), offered as `offered_providers`
+#: The Create Account form's choices, (label, description), offered as `start_providers`
 #: orders them. A description is at most 100 characters.
 _ACCOUNT_PROVIDERS = {
+    "openrouter": ("OpenRouter", "Your own key, free to make. Free models need no card. Images and speech too."),
     PROVIDER_SUBSCRIPTION: ("MimicAI Subscription", "No key to set up. Monthly plan, curated models. "
                                                     "No images or speech."),
-    "openrouter": ("OpenRouter", "Your own key. Hundreds of models, some free, plus images and speech."),
-    "gemini": ("Google", "Your own key. Google's models only; needs billing on."),
+    "gemini": ("Google (Legacy)", "Your own key. Google's models only; needs billing on."),
 }
+
+
+def start_providers(cog, current: Optional[str]) -> Tuple[str, ...]:
+    """What `/start` offers someone on `current`: Google only to whoever already chose it, so
+    their form opens on it and submitting it changes nothing."""
+    return tuple(p for p in offered_providers(cog.subscriptions.sells) if p != "gemini" or current == p)
 
 #: What Create Account must have ticked. An account is 18+ (Terms 1), as OpenRouter's and
 #: Google's API terms are; Discord tells a bot nothing of a user's age (only `nsfw` commands
@@ -1098,8 +1154,12 @@ class CreateAccountModal(ui.Modal):
                 min_values=1, max_values=1,
                 options=[discord.CheckboxGroupOption(label=_CONSENT, value="agree")])
             self.add_item(ui.Label(text="Terms & Privacy Policy", component=self.consent))
-        self.offered = offered_providers(wizard.cog.subscriptions.sells)
         current = wizard.state.get("provider") if registered else None
+        self.offered = start_providers(wizard.cog, current)
+        if len(self.offered) == 1:  # a radio group takes two or more
+            self.provider = None
+            self.add_item(ui.TextDisplay(WIZARD_COPY["account_openrouter"]))
+            return
         # The current choice comes ticked; one no longer offered (None, a paused subscription) leaves the first.
         chosen = current if current in self.offered else self.offered[0]
         self.provider = ui.RadioGroup(options=[
@@ -1108,18 +1168,19 @@ class CreateAccountModal(ui.Modal):
                                      default=value == chosen)
             for n, value in enumerate(self.offered)])
         self.add_item(ui.Label(text="How your characters run", component=self.provider, description=(
-            "The subscription needs no key. The others use your own."
+            "OpenRouter uses a key of your own. The subscription needs none."
             if PROVIDER_SUBSCRIPTION in self.offered else "Both use an API key of your own.")))
 
     async def on_submit(self, interaction: discord.Interaction):
         # Discord enforces both, but this is where an account is made, so it is checked here. Read
         # again now: the account may have been deleted since the form opened without its tick.
         registered = self.wizard.cog.user_settings.is_registered(self.wizard.user_id)
-        if self.provider.value not in self.offered or not (registered or (self.consent and self.consent.values)):
+        choice = self.provider.value if self.provider else self.offered[0]
+        if choice not in self.offered or not (registered or (self.consent and self.consent.values)):
             await interaction.response.send_message(
-                embed=text_embed("Tick the box and choose a provider to create your account."), ephemeral=True)
+                embed=text_embed("Tick the box and choose how your characters run to create your account."), ephemeral=True)
             return
-        await self.wizard._choose(interaction, self.provider.value)
+        await self.wizard._choose(interaction, choice)
 
 
 WELCOME_BUTTON = r"welcome:(?P<action>start|help)"

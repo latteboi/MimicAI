@@ -48,13 +48,13 @@ _STATIC_DASHBOARDS = [
                 "Under it, the current step's text and buttons; a dropdown jumps to any step",
                 "Steps that cannot be done from here are greyed with the reason, not hidden",
                 "Step 1 Create your account: Create Account opens a form with one tick to accept the Terms and "
-                "Privacy Policy and confirm you are 18 or older, and choose the MimicAI Subscription (recommended, where sold), "
-                "OpenRouter or Google (paid key); submitting registers you, and nothing is stored before it. "
+                "Privacy Policy and confirm you are 18 or older; it runs on OpenRouter (recommended), or the MimicAI "
+                "Subscription where sold. Google is Legacy and shown only to those already on it; submitting registers you, and nothing is stored before it. "
                 "Read the Terms opens /terms. Picked again later, Change provider reopens the form with only the provider",
                 "Step 2 Add your API key: Get a key (link), Paste key (made your Personal key), "
-                "both providers' with None (no longer offered); with the Subscription, Choose a tier (the tiers, then Stripe; a purchase is assigned Personal, and to this server where you run it); "
+                "with the Subscription, Choose a tier (the tiers, then Stripe; a purchase becomes Personal, and is assigned to this server where you run it); "
                 "servers you administer, ticked in a paged dropdown and saved as ticked",
-                "Step 3 Get a character: Browse Library or Generate one (after step 1)",
+                "Step 3 Get a character: Start with a ready-made character (borrows the Library's most borrowed), Browse Library or Generate one (after step 1)",
                 "Step 4 Add it to this channel: opens the cast editor (administrators, or Open casting); once it is in the cast, just talk in the channel",
                 "Refresh re-probes; Guide opens the manual (/help → Docs) at the current step's page",
             ]),
@@ -98,10 +98,11 @@ _STATIC_DASHBOARDS = [
                       "What would you like to do? dropdown: About Me, API Keys, Override Defaults "
                       "(and Child Bots, for the bot owner). Each screen has Back, to Home"]),
             ("API Keys", [
-                "Four key slots: Google Gemini 1-2, OpenRouter 1-2",
+                "Four key slots: OpenRouter 1-2, Google 1-2 (Legacy)",
                 "Submit Key / Edit Key / Delete Key on the selected slot",
                 "Sign in with OpenRouter (link) on an OpenRouter slot, where the bot offers it",
-                "Assign this key to... (Personal, and any server you administrate)",
+                "Personal is always on; Make Personal, on a second key for a provider, switches to it at once",
+                "Use this key in servers you run... (any server you administrate)",
                 "Save Assignments (an assignment is not stored until this is clicked)",
             ]),
             ("About Me", [
@@ -109,11 +110,11 @@ _STATIC_DASHBOARDS = [
             ]),
             ("Override Defaults", [
                 "Open once /start has registered you, as all of /settings is",
-                "Provider: Google, OpenRouter or None, stepped through by a button beside Clear. "
-                "Google and OpenRouter run every model Primary -> Fallback; None ships no "
+                "Provider: OpenRouter, Subscription where sold, or Google (Legacy), stepped through by a button beside Clear. "
+                "Each runs every model Primary -> Fallback; None, no longer offered, ships no "
                 "models, so new profiles start on what Models here names",
-                "Standing preferences applied to profiles created LATER, and offered on borrows "
-                "(Use my defaults / Keep the original's)",
+                "Standing preferences applied to profiles created LATER and to a first borrow, and offered on "
+                "later ones (Use my defaults / Keep the original's)",
                 "The same tabs and settings as `/profile manage`: Params, Tools, Images, "
                 "Audio, Memory, Training, Misc. Choosing a row opens the form "
                 "`/profile bulk manage` opens for it",
@@ -135,7 +136,7 @@ _STATIC_DASHBOARDS = [
         "`/session` (server administrators)",
         [
             ("Cast", ["Add or remove participants (max 200)",
-                      "Source: personal, borrowed, System; administrators also get In This Session, and the bot owner Child Bots",
+                      "Source: personal, borrowed, System, each with its count, opening on the first that has any; administrators also get In This Session, and the bot owner Child Bots",
                       "Choosing a profile seats and saves it; it does not start the session",
                       "A profile can be seated only once",
                       "Cast Access (administrators): whether any member may seat characters here",

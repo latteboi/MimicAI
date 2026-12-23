@@ -13,7 +13,7 @@ from ..utils.constants import (
     WARN_MAIN_MODEL_FAILED, ERR_REASON_EMPTY_RESPONSE,
     defaultConfig, IMAGE_QUEUE_PRIORITY,
     DEFAULT_IMAGE_PRESENT, DEFAULT_IMAGE_FAILED, DEFAULT_IMAGE_APPEARANCE, DEFAULT_IMAGE_GROUNDING,
-    DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_MODEL, DEFAULT_SPEECH_VOICE,
+    DEFAULT_SPEECH_MODEL, DEFAULT_SPEECH_VOICE,
     IMAGE_COMMAND_PREFIXES, IMAGE_OUTPUT_KEYS, IMAGE_SAMPLING_KEYS, STATUS_IMAGINING_IMAGE,
     TEXT_ATTACHMENT_EXTENSIONS, GOOGLE_VOICE_PREFIX, VOICE_KEY_REUSE_SECONDS, ERR_REASON_LOW_MEMORY,
     VOICE_SAMPLE_GEMINI_ACCEPTED, VOICE_SAMPLE_GEMINI_REFUSED, VOICE_SAMPLE_GEMINI_UNCHECKED,
@@ -1003,7 +1003,7 @@ class MediaService:
                 "bot_display_name": bot_display_name, "avatar_url": avatar_url, "safety_settings": dynamic_safety_settings,
                 "system_instruction": system_instruction, "reference_image_urls": reference_image_urls, "placeholder_message": placeholder_message,
                 "grounding_sources": grounding_sources,
-                "image_generation_model": profile_data.get("image_generation_model", DEFAULT_IMAGE_MODEL),
+                "image_generation_model": profile_data.get("image_generation_model"),
                 "image_generation_fallback_model": profile_data.get("image_generation_fallback_model"),
                 # Carried rather than re-read off the profile in the worker: the request
                 # may sit in the queue behind others while its owner edits the profile,

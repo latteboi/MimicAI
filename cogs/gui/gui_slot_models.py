@@ -92,7 +92,7 @@ class _SlotPairView(ModelPickerMixin, PanelView):
         return ""
 
     def _api_modes(self) -> List[str]:
-        return ["google", "openrouter"]
+        return [mode for mode in super()._api_modes() if mode != "ollama"]
 
     def _allows_no_fallback(self, target_config_key: str) -> bool:
         return target_config_key == self._KEYS[1][0]
@@ -120,7 +120,9 @@ class _SlotPairView(ModelPickerMixin, PanelView):
         raise NotImplementedError
 
     def embed(self) -> discord.Embed:
-        e = discord.Embed(title=self._TITLE, colour=discord.Colour.gold(), description=self._DESCRIPTION)
+        e = discord.Embed(title=self._TITLE, colour=discord.Colour.gold(),
+                          description=self._DESCRIPTION + self._api_note(
+                              [(wording, self._value(key)) for key, wording in self._KEYS]))
         self._status_fields(e)
         for key, wording in self._KEYS:
             mark = " ✏️" if self._chosen(key) else ""
@@ -132,8 +134,7 @@ class _SlotPairView(ModelPickerMixin, PanelView):
 
     def _build_view(self):
         self.clear_items()
-        if self.view_mode not in self._api_modes():
-            self.view_mode = self._api_modes()[0]
+        self._settle_api()
 
         row = 0
         if self._shows_openrouter_browse():
@@ -180,6 +181,10 @@ class _SessionPairView(_SlotPairView):
     def _chain(self):
         """The pair's own shipped chain (SESSION_SLOT_PAIRS), under the owner's provider."""
         return self.cog.api_service.model_chain({}, self._KEYS[0][0], self.user_id)
+
+    def _reachable_apis(self):
+        """A session runs on the server's key, whoever is choosing."""
+        return self.cog.storage_manager.server_apis(self._picker_guild_id())
 
     async def _back(self, i: discord.Interaction):
         await i.response.defer()

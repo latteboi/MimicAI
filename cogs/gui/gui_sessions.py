@@ -1811,6 +1811,12 @@ class SessionConfigView(PanelView):
         #: on this message rather than sent as another one below it.
         self.notice = None
         self._load_lists()
+        self.view_source = self._first_source()
+
+    def _first_source(self) -> str:
+        """The first source with a profile to seat, so the editor never opens on an empty list
+        while another has some; Personal where none does."""
+        return next((s for s in self._available_sources() if s != 'session' and self.lists[s]), 'personal')
 
     #: Cast sources, in the order the Source dropdown lists them. `session` is last
     #: because it is the only one that cannot add: it lists the characters other people
@@ -2332,6 +2338,10 @@ class SessionConfigView(PanelView):
 
             async def refresh(i: discord.Interaction):
                 await i.response.defer()
+                # A profile made or borrowed since this opened.
+                self._load_lists()
+                if self.view_source != 'session' and not self.lists[self.view_source]:
+                    self.view_source = self._first_source()
                 await self.update_display()
             add_button(self, "Refresh", refresh, emoji="🔄", row=4)
 
@@ -2361,15 +2371,19 @@ class SessionConfigView(PanelView):
             self.view_source = 'personal'
             self.current_page = 0
 
+        # Derived, not cached: the cast moves under an open editor.
+        self.lists['session'] = self._session_source_items()
         if self.view_source == 'session':
-            # Derived, not cached: the cast moves under an open editor.
-            self.lists['session'] = self._session_source_items()
             embed.description = ("Characters **other members** already have in this cast. "
                                  "Deselecting removes one; nothing here can be added, and no "
                                  "profile of theirs that is not already seated is listed.")
         else:
             embed.description = ("Add or remove participants (200 max). Selecting seats a profile "
                                  "and saves it; **Start / Update Session** is what makes the channel live.")
+            if not any(self.lists[s] for s in self._available_sources()):
+                embed.description = ("**You have no characters yet.** Borrow one from the Library in "
+                                     "`/profile hub`, or draft one with `/profile generate`. Then press "
+                                     "**Refresh** and pick it here.")
         active_list = self.lists[self.view_source]
 
         # `(item, participant)` pairs, built once and carried through to the option
@@ -2499,7 +2513,7 @@ class SessionConfigView(PanelView):
             placeholder=f"Source: {self.SOURCE_LABELS[self.view_source][0]}",
             min_values=1, max_values=1, row=0,
             options=[discord.SelectOption(
-                label=self.SOURCE_LABELS[src][0], value=src,
+                label=f"{self.SOURCE_LABELS[src][0]} ({len(self.lists[src])})", value=src,
                 description=self.SOURCE_LABELS[src][1],
                 default=(src == self.view_source)) for src in source_opts])
 

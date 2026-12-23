@@ -15,7 +15,7 @@ from discord.ext import commands
 
 from ..utils.constants import (
     PLACEHOLDER_EMOJI, IMAGE_QUEUE_PRIORITY, STATUS_SEARCHING_WEB,
-    DEFAULT_IMAGE_APPEARANCE, DEFAULT_IMAGE_GROUNDING, DEFAULT_IMAGE_MODEL,
+    DEFAULT_IMAGE_APPEARANCE, DEFAULT_IMAGE_GROUNDING,
     IMAGE_OUTPUT_KEYS, IMAGE_SAMPLING_KEYS, PROFILE_MESSAGE_MAX_LENGTH,
 )
 from ..utils.constants import IMAGE_REF_ATTACHED, IMAGE_REF_REPLIED, SAFETY_SETTINGS
@@ -1209,7 +1209,7 @@ class ChildBotManager:
                 # So a status written onto that placeholder later keeps its emoji.
                 "placeholder_emoji": placeholder_emoji,
                 "grounding_sources": grounding_sources,
-                "image_generation_model": profile_data.get("image_generation_model", DEFAULT_IMAGE_MODEL),
+                "image_generation_model": profile_data.get("image_generation_model"),
                 "image_generation_fallback_model": profile_data.get("image_generation_fallback_model"),
                 "image_output": {k: profile_data.get(k)
                                  for k in IMAGE_OUTPUT_KEYS + IMAGE_SAMPLING_KEYS},

@@ -8,7 +8,7 @@ from typing import Dict, List, Set, Any, Optional, Tuple
 from ..utils.user_defaults import (
     MODEL_SLOT_PAIRS, chain_lines, model_chain, model_provider, short_model_name, subscription_chain)
 from ..utils.constants import (
-    defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, TTS_VOICE_GENDER, TTS_VOICE_CHARACTER, CONTENT_RATING_LABELS, CHANNEL_ACCESS_LABELS, CONTENT_RATING_REASON_LABELS, CONTENT_RATING_REASON_FALLBACK, CONTENT_RATING_PENDING, CONTENT_RATING_ADULT, CONTENT_RATING_EMOJI, DEFAULT_IMAGE_MODEL, DEFAULT_SPEECH_VOICE, SPEECH_LANGUAGE_NAMES, IMAGE_GROUNDING_LABELS,
+    defaultConfig, PRIMARY_MODEL_NAME, FALLBACK_MODEL_NAME, TTS_VOICE_GENDER, TTS_VOICE_CHARACTER, CONTENT_RATING_LABELS, CHANNEL_ACCESS_LABELS, CONTENT_RATING_REASON_LABELS, CONTENT_RATING_REASON_FALLBACK, CONTENT_RATING_PENDING, CONTENT_RATING_ADULT, CONTENT_RATING_EMOJI, NO_FALLBACK, DEFAULT_SPEECH_VOICE, SPEECH_LANGUAGE_NAMES, IMAGE_GROUNDING_LABELS,
     MEDIA_RESOLUTIONS, INSTRUCTION_TICKS, LINE_SPACING_GAP_MODES, UNREADABLE_MEDIA_MODES)
 from ..utils.helpers import (
     resolve_thinking_params, default_profile_avatar_url, auto_tier, birth_time, image_rag_enabled, ltm_auto_recall_enabled, always_reads_synopsis, grounding_mode_display, resolve_image_output_params, resolve_auto_models, neuro_levels, resolve_image_tools, resolve_unreadable_media_mode, resolve_url_mode, _get_user_hash, is_guide, is_shipped_ltm_prompt)
@@ -54,7 +54,7 @@ def feature_fields(config: Dict[str, Any], speech_providers: Set[str]) -> Tuple[
     if config.get("image_generation_enabled"):
         # Resolved rather than read, so this reports what the request will carry: a ratio
         # the current image model does not accept is stored but not sent.
-        model = config.get("image_generation_model") or DEFAULT_IMAGE_MODEL
+        model = config.get("image_generation_model") or NO_FALLBACK
         output = resolve_image_output_params(config, model)
         grounded = resolve_image_tools(config, model) or image_rag_enabled(config)
         image = ((output.get("aspect_ratio"), output.get("image_size"), output.get("quality"),
@@ -139,7 +139,7 @@ def feature_values(config: Dict[str, Any], speech_providers: Set[str]) -> Dict[s
         ("Top K", default("image_top_k")))
     if on("image_generation_enabled"):
         # Resolved rather than read, so this reports what the request will carry.
-        model = config.get("image_generation_model") or DEFAULT_IMAGE_MODEL
+        model = config.get("image_generation_model") or NO_FALLBACK
         output = resolve_image_output_params(config, model)
         grounded = resolve_image_tools(config, model) or image_rag_enabled(config)
         text = _line(*((k, f"`{v}`") for k, v in (

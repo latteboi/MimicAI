@@ -125,6 +125,7 @@ class UserSettings:
             # The first choice registers, and stamps when -- a later switch never moves it.
             # A directory that predates /start keeps its own date, not today's.
             about["registered_at"] = int(birth_time(os.path.join(USERS_DIR, str(user_id))) or time.time())
+            self.cog.setup_counts.add("accounts")
         about["provider"] = provider
         self.save_user_about(user_id, about)
 
@@ -209,13 +210,17 @@ class UserSettings:
         OpenRouter-only borrower lands on the models OpenRouter ships.
         """
         rescued = []
-        for slot, platform_value in model_slot_defaults(self.effective_provider(user_id)).items():
+        effective = self.effective_provider(user_id)
+        for slot, platform_value in model_slot_defaults(effective).items():
             value = config.get(slot)
             if not is_real_model(value):
                 continue
             if self._user_holds_provider_key(user_id, model_provider(value)):
                 continue
-            if not self._user_holds_provider_key(user_id, model_provider(platform_value)):
+            # Nothing ships for image or speech, so those empty: a model that can't run warns on
+            # every reply it was meant to voice, and None says to choose one.
+            target = model_provider(platform_value) if is_real_model(platform_value) else effective
+            if not self._user_holds_provider_key(user_id, target):
                 continue
             config[slot] = platform_value
             rescued.append(slot)

@@ -461,8 +461,7 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
         return row + (len(tabs) + _TAB_BUTTONS_PER_ROW - 1) // _TAB_BUTTONS_PER_ROW
 
     def _build_models_step(self):
-        if self.view_mode == "ollama" and self.category in self._NO_OLLAMA_CATEGORIES:
-            self.view_mode = "google"
+        self._settle_api()
         self._add_category_select(0)
         for offset, (key, wording, _default) in enumerate(self._CATEGORY_KEYS[self.category]):
             self.add_item(self._DefaultModelSelect(
@@ -569,7 +568,7 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
         return callback
 
     async def _set_provider(self, interaction: discord.Interaction):
-        """The button beside Clear steps through what `/start` offers. None, no longer
+        """The button beside Clear steps through `offered_providers`. None, no longer
         offered, steps on to the first."""
         choices = offered_providers(self.cog.subscriptions.sells)
         current = self._preferred()

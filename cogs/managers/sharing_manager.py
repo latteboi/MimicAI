@@ -116,7 +116,8 @@ class SharingManager:
 
     async def _ask_borrow_defaults(self, interaction: discord.Interaction, profile_name: str,
                                    changes: Dict[str, Any]) -> bool:
-        """Whether the borrower takes their defaults over the author's. No answer is no."""
+        """Whether the borrower takes their defaults over the author's. No answer is no.
+        Not asked on a first borrow, which takes them."""
         from ..gui.base_components import closed_panel
         from ..gui.gui_hub import BorrowDefaultsView
         labels = sorted({setting_label(k) for k in changes})
@@ -403,8 +404,10 @@ class SharingManager:
 
         # Asked only where it would change something: defaults are off until the user
         # chooses a provider, and a profile already matching them leaves nothing to decide.
+        # A first borrow takes them unasked: someone new has no way to weigh the question, and
+        # their own provider's models are the ones that run.
         mine = self._borrower_defaults(interaction.user.id, owner_profile_data)
-        if mine and not await self._ask_borrow_defaults(interaction, current_name, mine):
+        if mine and current_borrowed and not await self._ask_borrow_defaults(interaction, current_name, mine):
             mine = {}
 
         # Collected inside the threaded save, read after it: what the borrow arrived
@@ -498,7 +501,8 @@ class SharingManager:
         slot repointed because its provider is one this user cannot reach, which
         leaves the profile behaving differently from the one in the library -- and a
         difference nobody announced reads as the borrow being broken. Their own
-        defaults are not reported: they were asked (`_ask_borrow_defaults`).
+        defaults are not reported: they were asked (`_ask_borrow_defaults`), or it is a first
+        borrow and those are simply how their characters run.
         """
         if not adjustments:
             return
@@ -507,11 +511,14 @@ class SharingManager:
         rescued = [k for kind, k in adjustments if kind == "rescue"]
 
         if rescued:
+            named = lambda keys: ", ".join(f"**{setting_label(k)}**" for k in keys)
+            moved = [k for k in rescued if k not in _UNSHIPPED_MODEL_KEYS]
+            emptied = [k for k in rescued if k in _UNSHIPPED_MODEL_KEYS]
             lines.append(
-                f"⚠️ `{profile_name}` was built around a provider you have no key for. "
-                f"Repointed to the bot's defaults: "
-                + ", ".join(f"**{setting_label(k)}**" for k in rescued)
-                + ".\nAdd the missing key in `/settings`, then set the models back in "
+                f"⚠️ `{profile_name}` was built around a provider you have no key for."
+                + (f" Repointed to the bot's defaults: {named(moved)}." if moved else "")
+                + (f" Set to None: {named(emptied)}." if emptied else "")
+                + "\nAdd the missing key in `/settings`, then set the models back in "
                   f"`/profile manage profile_name:{profile_name}`.")
 
         try:

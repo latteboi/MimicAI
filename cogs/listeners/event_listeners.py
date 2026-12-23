@@ -191,6 +191,7 @@ class EventListeners:
             await self.server_manager.leave_blocked_guild(guild)
             return
 
+        self.setup_counts.add("joins")
         channel = self._pick_welcome_channel(guild)
         if channel is None:
             return

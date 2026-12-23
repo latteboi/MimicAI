@@ -36,8 +36,8 @@ HELP_CATEGORIES = {
             "**The short version: run `/start`.** It works out what you have already done, shows you what is left, "
             "and opens the right screen for each step. Everything below is the same path done by hand.\n\n"
             "**1. Add an API key.** Run `/settings` -> **API Keys**, anywhere. Pick an empty slot and click **Submit Key**, or on an OpenRouter slot, **Sign in with OpenRouter** where the bot offers it: nothing to copy. "
-            "It becomes your **Personal** key (your own Global Chat, wherever you run it) if you have none, and the server's key "
-            "if you add it in a server you administrate that has none. For anywhere else, use the assignment dropdown and click "
+            "It is your **Personal** key if it is your first, and the server's key "
+            "if you add it in a server you administrate that has none. For other servers, use the assignment dropdown and click "
             "**Save Assignments** -- ticks are not stored until you do.\n\n"
             "**2. Create a profile.** `/profile create profile_name:detective`. If you would rather start from a concept or a picture than a blank form, "
             "`/profile generate` drafts a whole profile for you.\n\n"
@@ -49,14 +49,18 @@ HELP_CATEGORIES = {
             "sends without being asked.*"
         ),
         "API Keys and Where They Apply": (
-            "You hold four key slots: two Google Gemini, two OpenRouter. Each slot can be assigned to two kinds of scope:\n\n"
-            "• **Personal:** used for your own Global Chat (`/chat`) wherever you run it -- a server channel or a DM -- "
-            "and for your own profiles' background work.\n"
+            "You hold four key slots: two OpenRouter, two Google (Legacy). A key pays for two kinds of thing:\n\n"
+            "• **Personal:** your own Global Chat (`/chat`) wherever you run it -- a server channel or a DM -- "
+            "plus character generation, Ask MimicGuide and your content ratings. It is always on: your first key for a "
+            "provider is Personal, and **Make Personal** on a second one switches to it.\n"
             "• **A server:** used for every session in that server. Only administrators of that server can assign a key to it.\n\n"
             "A server needs *someone* to have assigned a key to it, otherwise its profiles cannot generate at all. "
-            "A key an administrator adds while in a server with none becomes that server's key on its own, and a key "
-            "is your Personal one when you have none for its provider. "
+            "A key an administrator adds while in a server with none becomes that server's key on its own. "
             "If several people assign keys, the server index records the pointer -- the last assignment wins.\n\n"
+            "**OpenRouter is the provider to start with.** A key is free to make and free models need no card. Long-term memory "
+            "search and content ratings use paid models, so they need some OpenRouter credit, and an Unrated character can't be "
+            "shared, published or used in `/chat`. Google is **Legacy**: `/start` no longer offers it, and a Google key is "
+            "added in `/settings` -> API Keys.\n\n"
             "**A Google key carrying conversations has to be a paid one.** Google may train its models on what a free-tier key is sent, so a "
             "free-tier key is not used for a server's messages -- sessions, memories, images or speech -- nor for Global Chat, "
             "wherever it is opened, and only the bot's owner can save one in `/settings`. OpenRouter requests for either only go "
@@ -67,10 +71,11 @@ HELP_CATEGORIES = {
             "**Preferred provider** (`/start`, or `/settings` -> Override Defaults): every model a character uses runs Primary -> Fallback on "
             "this provider. A Fallback you set on the other provider keeps a character speaking through an outage or a spent key on one. "
             "New profiles start on it, and until one is chosen they start with **no models at all**: an API key alone does not choose. "
-            "Google runs Gemini. OpenRouter ships its own: Ling for replies, "
-            "Ming then Recraft for images, Fish Audio then Deepgram for speech, and Claude Haiku 5.5 for long-term memories, "
+            "Google runs Gemini. OpenRouter ships its own: MimicAI Auto's free tier for replies, "
+            "and Claude Haiku 5.5 for long-term memories, "
             "web search, session compaction, the critic, the AI Director and training analysis, each with OpenRouter's free router behind it -- "
-            "the free ones free while your free quota lasts."
+            "the free ones free while your free quota lasts. Neither provider sets an image or speech model: those bill per use, so you "
+            "choose one under Models."
         ),
         "Profile Classes (PIDs)": (
             "Every profile has an immutable 16-character **Profile ID**. Its first letter records the class:\n\n"
@@ -741,17 +746,14 @@ HELP_CATEGORIES = {
 #: Most servers stall before anyone adds a key, not on members lacking one. Said in the
 #: welcome and in an administrator's `/start` banner until the server has one, in the same words.
 SERVER_KEY_PITCH = (
-    "**One API key covers the whole server.** An administrator's key added here becomes this "
-    "server's, and everyone here can talk to the characters, with no key of their own."
+    "**One OpenRouter key covers the whole server.** It's free to make, and free models need no "
+    "card. Once an administrator adds one here, everyone here can talk to the characters with no "
+    "key of their own."
 )
 
-#: The same where the subscription is sold (`subscriptions.sells`): it is named, since it is the
-#: first thing `/start` offers. Ask `server_key_pitch`, so the welcome and the banner agree.
-SERVER_KEY_PITCH_SOLD = (
-    "**One MimicAI Subscription or API key covers the whole server.** An administrator's "
-    "subscription or key added here becomes this server's, and everyone here can talk to the "
-    "characters, with no key of their own."
-)
+#: The same where the subscription is sold (`subscriptions.sells`). Ask `server_key_pitch`, so
+#: the welcome and the banner agree.
+SERVER_KEY_PITCH_SOLD = SERVER_KEY_PITCH + " A MimicAI Subscription covers it too, with no key to set up."
 
 
 def server_key_pitch(sells: bool) -> str:
@@ -767,17 +769,21 @@ SERVER_KEY_UNASSIGNED = (
 WIZARD_COPY = {
     # The form's own options say the rest; this says what every one of them still needs.
     "provider": (
-        "Accept the Terms and pick where your API key comes from.\n\n"
-        "**OpenRouter** is the one to pick: one key runs replies, images, speech and web search on "
-        "hundreds of models, some free.\n"
-        "-# Google runs only its own models and needs billing on. Change it any time in "
-        "`/settings` → Override Defaults."
+        "Accept the Terms to create your account.\n\n"
+        "Your characters run on **OpenRouter**, with a key you add next. It's free to make, and "
+        "free models need no card. The same key covers images, speech and web search."
     ),
     # The same step where the MimicAI subscription is sold (`subscriptions.sells`).
     "provider_sold": (
         "Accept the Terms and choose how your characters run.\n\n"
+        "**OpenRouter** is a key of your own. It's free to make, and free models need no card.\n"
         "**MimicAI Subscription** is a monthly plan with no API key to set up.\n"
-        "-# Or bring an OpenRouter or Google key. Change it any time in `/settings` → Override Defaults."
+        "-# Change it any time in `/settings` → Override Defaults."
+    ),
+    # In the form where OpenRouter is the only choice, in place of the choice.
+    "account_openrouter": (
+        "**How your characters run.** On OpenRouter, with a key of your own that you add next. "
+        "It's free to make, and free models need no card."
     ),
     # The Create Account form's own text, above its ticks and the provider choice.
     # `{date}` is the Terms' effective date: what is accepted is the version in force.
@@ -798,13 +804,14 @@ WIZARD_COPY = {
         "subscription": (
             "Press **⭐ Choose a tier** and pay on Stripe. No API key needed.\n"
             "It's your **Personal** key, and the server's too if you buy it in a server you run.\n\n"
-            "-# To use your own key, jump to step 1 and choose OpenRouter or Google."
+            "-# To use your own key, jump to step 1 and choose OpenRouter."
         ),
         "openrouter": (
             "Press **Get a key**, then **Paste key**.\n"
             "It starts with `sk-or-` and is your **Personal** key, visible only to you. Pasted in a "
             "server you run that has no key, it becomes the server's key too.\n\n"
-            "Free models cost nothing; the rest use credit bought on OpenRouter. "
+            "Free models need no card. Long-term memory and content ratings need credit bought on "
+            "OpenRouter, and an Unrated character can't be shared, published or used in `/chat`.\n"
             "**Never paste a key into the chat.**"
         ),
         # Where the instance offers OpenRouter's sign-in (`openrouter_signin.enabled`).
@@ -813,7 +820,8 @@ WIZARD_COPY = {
             "Your key arrives by itself as your **Personal** key, visible only to you. Have a key "
             "already? Press **Paste key**. In a server you run that has no key, it becomes the "
             "server's key too.\n\n"
-            "Free models cost nothing; the rest use credit bought on OpenRouter. "
+            "Free models need no card. Long-term memory and content ratings need credit bought on "
+            "OpenRouter, and an Unrated character can't be shared, published or used in `/chat`.\n"
             "**Never paste a key into the chat.**"
         ),
         "gemini": (
@@ -823,27 +831,11 @@ WIZARD_COPY = {
             "that has no key, it becomes the server's key too.\n\n"
             "**Never paste a key into the chat.**"
         ),
-        # None, chosen before it was retired: either key will do, and both are offered.
-        "none": (
-            "Add an OpenRouter or Google key. OpenRouter is the one to start with.\n"
-            "Press **Get OpenRouter key** (keys start with `sk-or-`) or **Get Google key** (turn on "
-            "billing for its project), then the matching **Paste** button. It's your **Personal** key, "
-            "visible only to you. Pasted in a server you run that has no key, it becomes the server's "
-            "key too.\n\n"
-            "**Never paste a key into the chat.**"
-        ),
-        "none_signin": (
-            "Add an OpenRouter or Google key. OpenRouter is the one to start with.\n"
-            "Press **Sign in with OpenRouter** and approve MimicAI, and the key arrives by itself. "
-            "For Google, press **Get Google key**, turn on billing for its project, then **Paste "
-            "Google key**. Either is your **Personal** key, visible only to you. In a server you run "
-            "that has no key, it becomes the server's key too.\n\n"
-            "**Never paste a key into the chat.**"
-        ),
     },
     "profile": (
         "A **profile** is one character, and it's yours in every server.\n\n"
-        "**Browse Library** borrows a finished one. **Generate one** drafts one from an idea like "
+        "**Start with a ready-made character** borrows the Library's most popular in one press, and "
+        "**Browse Library** lets you choose. **Generate one** drafts one from an idea like "
         "*a cynical noir detective*, or from a picture.\n"
         "To write your own, use `/profile create`, then `/profile manage` → Persona. It counts here "
         "once it has a persona or instructions."
@@ -960,7 +952,7 @@ DEFAULT_HELP_DOCS = {
     # --- GETTING STARTED ---
     "start/setup_wizard.txt": (
         "Command: `/start` opens a guided setup wizard. It is the first thing a new user should run.\n"
-        "Concept: Four steps -- create your account (accept the Terms and choose how your characters run: the MimicAI Subscription where it is sold, OpenRouter or Google), add your API key for it or subscribe, get a character, add it to a channel, then just talk there. The wizard checks which are already done every time it is opened, so it can be closed and reopened freely and always resumes correctly. No progress is stored anywhere.\n"
+        "Concept: Four steps -- create your account (accept the Terms; your characters run on OpenRouter, or on the MimicAI Subscription where it is sold), add your API key for it or subscribe, get a character, add it to a channel, then just talk there. The wizard checks which are already done every time it is opened, so it can be closed and reopened freely and always resumes correctly. No progress is stored anywhere.\n"
         "One screen: the checklist, then the step you are on with its buttons. The dropdown jumps to any step; a finished step you pick keeps its buttons where that makes sense -- switch provider, get another character, reopen the cast.\n"
         "Adding a key: works anywhere, a server channel included. 'Get a key' opens the provider's key page; 'Paste key' opens a private form, validates the key, saves it and makes it your Personal key. Where the bot offers it, 'Sign in with OpenRouter' takes the place of 'Get a key': approve MimicAI on OpenRouter and the key it makes is validated and saved as your Personal key the same way, with nothing to copy, and you are told when it lands. The key appears on OpenRouter's key page labelled MimicAI, where you can set it a spending limit or revoke it. If you administer any servers, a dropdown under the step lists them -- the one you ran it in first, 21 per page with Previous, Next and jump-to-page -- and each tick is saved as you make it, with a confirmation first if another key already serves that server. `/settings` -> API Keys still manages all four slots, and offers the same sign-in on an OpenRouter slot.\n"
         "Context awareness: The wizard states where you are and what you can do there. Adding a character to a channel requires server administrator permission, or a channel on Open casting. Steps that cannot be done from where you ran it are shown greyed out with the reason rather than hidden.\n"
@@ -969,8 +961,9 @@ DEFAULT_HELP_DOCS = {
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'I do not know where to begin.' Fix: Run `/start`.\n"
         "- Symptom: 'Which API key should I get first?' or 'Do I have to pay to use this?' Fix: OpenRouter. One key reaches a few hundred models and some of them are free to run (DeepSeek V4 0731, and OpenRouter's Free Models Router), and only models some host is known to serve without training on prompts are offered. It also runs images, speech and web search, so most people never need a second key.\n"
-        "- Symptom: 'The key step is locked.' or 'It says to run /start first.' Fix: Create your account first: press Create Account on step 1, tick the box to accept the Terms and Privacy Policy and confirm you are 18 or older, and choose a provider (OpenRouter is the one to start with). It is how you set MimicAI up: nothing can be created, borrowed or saved for you before it. The key step then asks for that provider's key, or, with the Subscription chosen, shows its tiers: the Subscription needs no key of your own, OpenRouter and Google do.\n"
-        "- Symptom: 'Google refused my key.' Fix: Only a billing-enabled (paid) Google key is accepted. Turn billing on for the key's project, or choose OpenRouter instead.\n"
+        "- Symptom: 'The key step is locked.' or 'It says to run /start first.' Fix: Create your account first: press Create Account on step 1, tick the box to accept the Terms and Privacy Policy and confirm you are 18 or older, and choose a provider (OpenRouter is the one to start with). It is how you set MimicAI up: nothing can be created, borrowed or saved for you before it. The key step then asks for that provider's key, or, with the Subscription chosen, shows its tiers: the Subscription needs no key of your own.\n"
+        "- Symptom: 'Where is Google in /start?' or 'How do I add a Gemini key?' Fix: Google is Legacy and `/start` no longer offers it. Add the key in `/settings` -> API Keys, then set Provider to Google (Legacy) in `/settings` -> Override Defaults. An account already on Google keeps working and still sees it.\n"
+        "- Symptom: 'Google refused my key.' Fix: Only a billing-enabled (paid) Google key is accepted. Turn billing on for the key's project, or use OpenRouter instead.\n"
         "- Symptom: 'Add it to this channel is locked: needs an API key assigned to this server.' Fix: An administrator ticks the server in the key step's dropdown, or assigns a key in `/settings` -> API Keys.\n"
         "- Symptom: 'Add it to this channel is locked: needs an administrator.' Fix: Choosing a channel's cast needs server administrator permission, or Open casting. Ask an admin to run `/session`, or make your own server to test in.\n"
         "- Symptom: 'I finished a step but the wizard still shows it undone.' Fix: Wait a few seconds: an open wizard re-reads live state every five seconds and ticks the step itself. Refresh re-reads it at once.\n"
@@ -992,7 +985,7 @@ DEFAULT_HELP_DOCS = {
         "Concept: Every profile has a Profile ID (PID) whose first letter is its class. A = Personal Profile, fully editable and owned by you. B = a profile you borrowed through a private share. C = a profile you borrowed from the Public Library. X = a System Profile provided by the bot operator. Borrowed profiles (B and C) are read-only links pointing back to the creator's master profile.\n"
         "B versus C: the letter records where the borrow came from, not what it is now. A PID never changes, so if the owner later unpublishes a profile your borrow keeps its C. Borrows created before the C class existed are all B regardless of origin, so the letter is a hint for reading IDs rather than something the bot decides behaviour from.\n"
         "What a borrower may change: everything in the profile's config, which a borrow owns outright -- models, sampling, memory settings, timezone, response mode, the custom error message and the generation visual. Persona, instructions, the image prompt and the LTM summarisation prompt stay with the owner: they are read live from the original and are not stored on your borrow, so there is nothing local to edit. The Persona tab is hidden entirely on a borrowed profile, and the webhook name and avatar stay the author's.\n"
-        "What arrives changed: a borrow is a copy of the author's config, so their model choices come with it. If those name a provider you hold no key for, the slots are repointed to the bot defaults and you are told which. Once you have chosen a provider, you are asked whether to use your own defaults -- your provider's models and anything set in `/settings` -> Override Defaults, except the settings that belong to the character's own performance -- or keep the author's. See profiles/default_settings.\n"
+        "What arrives changed: a borrow is a copy of the author's config, so their model choices come with it. If those name a provider you hold no key for, the slots are repointed to the bot defaults and you are told which. Your first borrow uses your own defaults. After that you are asked whether to use them -- your provider's models and anything set in `/settings` -> Override Defaults, except the settings that belong to the character's own performance -- or keep the author's. See profiles/default_settings.\n"
         "Mechanism: If the original owner deletes or renames their Personal Profile, the Cascade Deletion Protocol instantly severs all borrowed links. The borrowed variant will be automatically deleted from your list to prevent database corruption.\n"
         "Naming: Your own profiles always win a name clash. If you create a personal profile with the same name as a System Profile, yours is the one that runs; the System Profile is only reached when you have no profile of your own by that name.\n"
         "Troubleshooting / Symptoms:\n"
@@ -1001,14 +994,14 @@ DEFAULT_HELP_DOCS = {
     ),
     "profiles/default_settings.txt": (
         "Command: `/settings` -> Override Defaults, open once `/start` has set you up. Sets standing preferences applied to profiles created afterwards and offered on borrows. Existing profiles are not changed; `/profile bulk manage` changes those.\n"
-        "Provider: The Provider button beside Clear steps through Google, OpenRouter and None. Google and OpenRouter ship their models to new profiles; None ships none, so a new profile starts on the models set here under Models, and any slot left on 'Platform default' starts with no model. Models opens on the chosen provider's models.\n"
+        "Provider: The Provider button beside Clear steps through OpenRouter, the Subscription where it is sold, and Google (Legacy). Each ships its models to new profiles. None, which is no longer offered, ships none, so a new profile starts on the models set here under Models, and any slot left on 'Platform default' starts with no model. Models opens on the chosen provider's models.\n"
         "Scope: Nearly every setting a profile has. The screen is the profile dashboard's own tabs (Params, Tools, Images, Audio, Memory, Training, Misc) and rows, and choosing a row opens the same form `/profile bulk manage` opens for it, so a setting reachable in bulk is reachable as a default. What is not: a persona, an instruction block, the LTM summarisation prompt and the image-generation prompt (a borrow stores no prompts, so a default one would never be read), a content rating, and the neuro engine's live hormone levels. A row that has to leave part of what you entered behind says so on the panel it returns to.\n"
         "Models: Models on the Params tab covers all ten slots across the five categories (Response, Image, TTS, Grounding, LTM Summariser). Each slot has its own 'Platform default' option, which clears it.\n"
         "Clearing: 'Clear...' takes one group of settings, or everything, back to Platform default. Blanking a box inside a form clears that one setting the same way.\n"
         "Platform default: Any setting left on 'Platform default' follows the value the bot ships and keeps following it if that value changes in a later version. Selecting the same model by hand pins it instead.\n"
         "Saving: Values are written the moment they are chosen. This tab has no Save button, unlike the API Keys tab which requires Save Assignments.\n"
-        "Borrowed profiles: Borrowing asks whether to use your defaults or keep the author's; nothing is asked when yours would change nothing. Your provider's models and your defaults for models, memory, timezone and toggles apply to borrows. Defaults for temperature, Top P, Top K, advanced OpenRouter sampling, TTS voice, placeholder emoji, custom error message and the Director's Desk apply only to profiles you create, because on a borrow those belong to the author -- bar the error message, which a borrow starts without: the author's is never copied, since no content rating checks it. Set your own under Misc. Persona and instructions can never be defaulted or edited locally at all.\n"
-        "Provider rescue: If a borrowed profile names a provider you hold no key for, its model slots are repointed to the bot defaults at borrow time and you are told which ones. This only happens when you do hold a key for the replacement; if you hold neither, the author's choice is left alone.\n"
+        "Borrowed profiles: Your first borrow uses your defaults. After that, borrowing asks whether to use them or keep the author's; nothing is asked when yours would change nothing. Your provider's models and your defaults for models, memory, timezone and toggles apply to borrows. Defaults for temperature, Top P, Top K, advanced OpenRouter sampling, TTS voice, placeholder emoji, custom error message and the Director's Desk apply only to profiles you create, because on a borrow those belong to the author -- bar the error message, which a borrow starts without: the author's is never copied, since no content rating checks it. Set your own under Misc. Persona and instructions can never be defaulted or edited locally at all.\n"
+        "Provider rescue: If a borrowed profile names a provider you hold no key for, its model slots are repointed to the bot defaults at borrow time and you are told which ones. This only happens when you do hold a key for the replacement; if you hold neither, the author's choice is left alone. Image and speech models have no bot default, so those are set to None instead.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'I set a default but my existing profiles did not change.' Fix: Defaults only apply to profiles made or borrowed afterwards. Use `/profile bulk manage` -> Models to change profiles you already have.\n"
         "- Symptom: 'This profile has no model set.' Fix: Your provider is None, or it was made before you chose one. Set its models in `/profile manage` -> Params -> Models, and set the ones new profiles start on here under Models.\n"
@@ -1085,10 +1078,11 @@ DEFAULT_HELP_DOCS = {
     # --- APIS ---
     "apis/key_slots_and_assignment.txt": (
         "Command: `/settings` -> API Keys, or `/start`'s key step\n"
-        "Concept: You hold four key slots -- Google Gemini 1 and 2, OpenRouter 1 and 2. Select a slot, click 'Submit Key' to store a key in it (on an OpenRouter slot, 'Sign in with OpenRouter', where the bot offers it, has OpenRouter make one and stores it, with nothing to copy), then use the assignment dropdown to choose where that slot applies.\n"
-        "Scopes: 'Personal' applies the key to your own Global Chat (`/chat`) wherever you run it -- a server channel or a DM -- and to your own profiles' background work. A server entry applies it to every session in that server, and only appears for servers where you hold administrator permission.\n"
-        "Automatic: A key you add while in a server you administer that has no key becomes that server's key, and a key is your Personal one when you hold none for its provider. Nothing is taken from another key. `/start` also offers 'Use it in <server>' for a key you added before.\n"
-        "Important: Any other assignment is not saved until 'Save Assignments' is clicked. Selecting scopes in the dropdown alone changes nothing.\n"
+        "Concept: You hold four key slots -- OpenRouter 1 and 2, Google 1 and 2 (Legacy). Select a slot, click 'Submit Key' to store a key in it (on an OpenRouter slot, 'Sign in with OpenRouter', where the bot offers it, has OpenRouter make one and stores it, with nothing to copy), then use the assignment dropdown to choose the servers it applies to.\n"
+        "Personal: Always on, and not in the dropdown. Your Personal key pays for your own Global Chat (`/chat`) wherever you run it -- a server channel or a DM -- and for character generation, Ask MimicGuide and your content ratings. With one key for a provider, that key is Personal. With two, press 'Make Personal' on the one you want; until you do, the first is. Deleting it hands over to the other. While a MimicAI Subscription is active it is your Personal key in place of a Google one.\n"
+        "Servers: A server entry applies it to every session in that server, and only appears for servers where you hold administrator permission.\n"
+        "Automatic: A key you add while in a server you administer that has no key becomes that server's key. Nothing is taken from another key. `/start` also offers 'Use it in <server>' for a key you added before.\n"
+        "Important: A server ticked in the dropdown is not saved until 'Save Assignments' is clicked. 'Make Personal' applies at once.\n"
         "Pages: The dropdown lists 21 servers at a time, with Previous, Next and a jump-to-page entry at the top. Ticks on every page are kept until Save Assignments, and the panel lists what saving will add and remove.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'I added a key but the bot still will not respond in my server.' Fix: The key was added somewhere else, or the server already pointed at another key. Run `/start` in that server and press 'Use it in <server>', or tick the server in `/settings` -> API Keys and click Save Assignments.\n"
@@ -1097,24 +1091,25 @@ DEFAULT_HELP_DOCS = {
         "- Symptom: 'I added a key in /start; do I still need to assign it?' Fix: No. `/start` makes it your Personal key, and the server you ran it in takes it when it has none. Its key step lists the other servers you administer to tick; each tick is saved as you make it."
     ),
     "apis/google_gemini.txt": (
-        "Requirements: A Google API key from Google AI Studio, submitted via `/start` or `/settings` -> API Keys.\n"
+        "Status: Legacy. `/start` no longer offers Google; accounts and characters already on it keep working. OpenRouter also serves Gemini models.\n"
+        "Requirements: A Google API key from Google AI Studio, submitted via `/settings` -> API Keys.\n"
         "Capabilities: Powers standard text generation. Native Grounding and URL Context on a Gemini model use Google's own Search and URL fetching. Its Gemini image models draw pictures and its Gemini speech models speak, directed by the Director's Desk; OpenRouter offers other image and speech models alongside them.\n"
         "Free versus paid tier: Google may train its models on what a free-tier key is sent, so `/settings` refuses a free-tier key from anyone but the bot's owner, and one saved before that is not used for a server's messages or for Global Chat. Conversations on Gemini need a billing-enabled (paid) key. A server's administrators cannot change that; only a self-hosted bot's owner can, one server at a time, from `/data` -- never on the official bot. Free keys also rate-limit hard, and image generation is blocked outright on them.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'The bot isn't responding in the server' or 'Bot is silent'. Fix: Ensure an administrator has assigned a billing-enabled (paid) Google API key to this server via `/settings` -> API Keys, and clicked Save Assignments. A free-tier key is not used in a server.\n"
         "- Symptom: 'Image generation failed' or 'Paid Key Required'. Fix: You are using a free-tier Google API key. You must configure billing in Google AI Studio to unlock image models.\n"
-        "- Symptom: 'The Google key in use here is on Gemini's free tier ... not used for conversations in a server or in Global Chat.' Fix: Google may train on what a free-tier key is sent, so neither uses one, and a server's administrators cannot change that. Assign a billing-enabled (paid) key in `/settings` -- to the server, or to Personal for your own Global Chat.\n"
+        "- Symptom: 'The Google key in use here is on Gemini's free tier ... not used for conversations in a server or in Global Chat.' Fix: Google may train on what a free-tier key is sent, so neither uses one, and a server's administrators cannot change that. Add a billing-enabled (paid) key in `/settings` and assign it to the server; for your own Global Chat, make it your Personal key.\n"
         "- Symptom: 'This Google key is on Gemini's free tier ... so it was not saved.' Fix: Only the bot's owner can save a free-tier key. Enable billing on the key's Google Cloud project and submit it again; if billing is already on, try again in a few minutes."
     ),
     "apis/openrouter.txt": (
         "Requirements: An OpenRouter API key, pasted or made by 'Sign in with OpenRouter' (where the bot offers it), in `/start` or `/settings` -> API Keys.\n"
         "MimicAI Auto: In Models -> Response, the OpenRouter tab's Browse dropdown lists up to three tiers first -- Auto · Free, Auto · Budget and Auto · Recommended -- each a Primary and a Fallback the bot owner picks in `/mod` and can change at any time. A profile on a tier runs whatever it names from its next reply, sent with the host the owner set for it rather than the profile's own Hosts. New profiles on OpenRouter start on Auto · Free, and a tier the owner has left empty is not offered. Choosing a tier sets the Primary and the Fallback; the Fallback can then be changed on its own. `/settings` -> Override Defaults, having no Browse dropdown, lists the tiers in the model dropdowns.\n"
         "Capabilities: Allows users to access non-Google models like Anthropic's Claude, Meta's Llama, DeepSeek and xAI's Grok. OpenRouter models are also the only ones that honour the advanced sampling parameters (Min P, Top A, and the frequency, presence and repetition penalties).\n"
-        "Cost and free models: One key covers every model, billed per token from an OpenRouter credit balance. Some models cost nothing to run -- DeepSeek V4 0731, and OpenRouter's own Free Models Router, which routes to a free model for you -- and they are supported like any other, including as a fallback model. Free or paid, you are only offered models some host is known to serve without training on what it is sent, so a free model here is not paying for itself with your conversations. This is why OpenRouter is the provider to connect first; add Google Gemini for Gemini's speech and image models.\n"
+        "Cost and free models: One key covers every model, billed per token from an OpenRouter credit balance. Some models cost nothing to run -- DeepSeek V4 0731, and OpenRouter's own Free Models Router, which routes to a free model for you -- and they are supported like any other, including as a fallback model. Free or paid, you are only offered models some host is known to serve without training on what it is sent, so a free model here is not paying for itself with your conversations. This is why OpenRouter is the provider to connect first. Long-term memory search and content ratings use paid models, so they need some credit.\n"
         "Web search and links: Native Grounding and URL Context on OpenRouter use OpenRouter's own web search and fetch tools. The model searches or opens a link when it decides to, through its provider's own search where it has one and Exa otherwise, and each search is billed to the OpenRouter balance. Web Search searches on the Grounding Summariser's model, which ships as Claude Haiku for anyone who prefers OpenRouter, through the profile's Search Engine: Exa, or Parallel at about a quarter of the cost.\n"
         "Image models: OpenRouter's image models (FLUX, GPT Image, Seedream and others) generate pictures through a separate image endpoint. Choose one in Models -> Image Generation with the API button on OpenRouter; Image Output then offers only the ratios, resolutions, quality levels and backgrounds that model takes. FLUX 3 and MAI Image models also offer Native search there.\n"
         "Speech models: OpenRouter's speech models (Voxtral, Aura, MiniMax Speech and others) speak through a separate speech endpoint. Choose one in Models -> TTS Generation with the API button on OpenRouter; TTS Voice then offers that model's own voices. They are sent the reply alone, so the Director's Desk and speech temperature do not reach them, and their audio arrives as WAV, or as MP3 from a model that sends no playable PCM. Only models with a single host are listed, as for images.\n"
-        "Choosing a model: In `/profile manage` -> Params -> Models, switch the API button to OpenRouter. A Browse dropdown lists Most Popular (the models used most on this bot), Trending (biggest climbers in OpenRouter's rankings over the past week), Cheapest, and then every model author A-Z. The model dropdowns page through whatever is chosen, and every option shows its price per million tokens, context size, and whether it has zero-retention hosts (🔒 ZDR), sees images (👁) or is moderated (🛡). A model no host is known to serve without training on prompts is offered to the bot's owner alone. The list refreshes daily from OpenRouter. `/settings` -> Override Defaults pages through Most Popular without the Browse dropdown.\n"
+        "Choosing a model: In `/profile manage` -> Params -> Models, on the OpenRouter tab. The API button steps through the APIs you have a key or a subscription for, and is hidden when there is one; with no key of your own you see the API the server's key pays for. A Browse dropdown lists Most Popular (the models used most on this bot), Trending (biggest climbers in OpenRouter's rankings over the past week), Cheapest, and then every model author A-Z. The model dropdowns page through whatever is chosen, and every option shows its price per million tokens, context size, and whether it has zero-retention hosts (🔒 ZDR), sees images (👁) or is moderated (🛡). A model no host is known to serve without training on prompts is offered to the bot's owner alone. The list refreshes daily from OpenRouter. `/settings` -> Override Defaults pages through Most Popular without the Browse dropdown.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'Trending is empty' or 'Trending needs a second day'. Fix: Trending compares daily snapshots of OpenRouter's rankings, so it fills in over the first week after the bot starts.\n"
         "- Symptom: 'The model I want is not listed.' Fix: The list holds the text models OpenRouter currently lists, refreshed daily. Use Custom Model... and type its id if it is newer than the last refresh. A model no host is known to serve without training on prompts is offered to the bot's owner alone, typed or picked.\n"
@@ -1169,7 +1164,7 @@ DEFAULT_HELP_DOCS = {
     # --- SESSIONS ---
     "sessions/session_config.txt": (
         "Command: `/session` (server administrators)\n"
-        "Capabilities: Configures the multi-profile chat session in this channel. It shows one category at a time, chosen from 'What would you like to do?', with a button beside each setting: Cast, Reactivity, Replies, Scene, Proactivity, Memory and Reaction Triggers. Cast adds and removes participants (up to 200). The Source dropdown switches between personal, borrowed and System profiles; administrators also get In This Session, which lists other members' seated characters so they can be removed. Replies holds the response order, the per-round response limit and the Settle Window. Scene holds the Master Prompt, Server Context, Timestamps, Animated Images, Read Reactions, Image Generation, Text-to-Speech, Whispers and the Critic. Reaction Triggers holds Regenerate, Next Speaker, Speak Again, Continue Round and Mute Turn, with a Set all dropdown. Cast also holds Cast Access.\n"
+        "Capabilities: Configures the multi-profile chat session in this channel. It shows one category at a time, chosen from 'What would you like to do?', with a button beside each setting: Cast, Reactivity, Replies, Scene, Proactivity, Memory and Reaction Triggers. Cast adds and removes participants (up to 200). The Source dropdown switches between personal, borrowed and System profiles, with how many each holds, and opens on the first that has any; administrators also get In This Session, which lists other members' seated characters so they can be removed. Replies holds the response order, the per-round response limit and the Settle Window. Scene holds the Master Prompt, Server Context, Timestamps, Animated Images, Read Reactions, Image Generation, Text-to-Speech, Whispers and the Critic. Reaction Triggers holds Regenerate, Next Speaker, Speak Again, Continue Round and Mute Turn, with a Set all dropdown. Cast also holds Cast Access.\n"
         "One profile, one seat: a profile can be in the cast only once, so seating it again is refused.\n"
         "System profiles: profiles published by the bot operator, addressable by everyone. They are seated like any other participant. A personal or borrowed profile of the same name takes precedence and the System one is not offered.\n"
         "Execution Modes: 'Sequential' forces participants to speak in a strict order. 'Random' shuffles the speaker order every round.\n"
@@ -1276,11 +1271,11 @@ DEFAULT_HELP_DOCS = {
         "History: A conversation keeps its most recent 400 messages and is deleted after 30 days unused. `/chat` with no profile browses your histories. Its `clear` option deletes the history with one profile and `clear_all` deletes all of them; both ask before deleting.\n"
         "Visibility: The card is an ordinary channel message, not an ephemeral one. In a server, everyone who can read the channel can read the profile's reply and the messages it answered. The lock governs who may press Reply and Play, not who may see the card. Only the draft is private: Reply opens a pop-up box, and the queue of unplayed messages is shown to its author alone.\n"
         "Who can join: A session is locked to the host by default; the button reads 'Host only' locked and 'Open to all' unlocked. Unlocking lets anyone who can see the card press Reply and Play, and the history stays the host's. Replies sent within three seconds of each other are answered as one turn, so a group is answered once rather than once each. The round also waits up to 15 seconds for anyone who has the reply box open, and the footer counts them. Play sends without waiting.\n"
-        "Keys: Global chat runs on your Personal key assignment rather than a server's key, so you need a key assigned to 'Personal' in `/settings` -> API Keys.\n"
+        "Keys: Global chat runs on your Personal key, not a server's, so you need a key or subscription of your own. `/start` adds one.\n"
         "Troubleshooting / Symptoms:\n"
         "- Symptom: 'The Global Chat buttons stopped working.' Fix: Fixed in v0.8.8. A card now keeps working after fifteen minutes and after the bot restarts. A card opened before v0.8.8 does not; run `/chat` again.\n"
         "- Symptom: 'Global chat says it can't post in this channel.' Fix: MimicAI needs permission to send messages and embeds there. Run the command in another channel, or ask a server admin to allow it.\n"
-        "- Symptom: 'Global chat says no API key.' Fix: Assign one of your key slots to the 'Personal' scope in `/settings` -> API Keys and click Save Assignments.\n"
+        "- Symptom: 'Global chat says no API key.' Fix: You have no key of your own. Add one with `/start`; it becomes your Personal key by itself.\n"
         "- Symptom: 'The profile does not remember our server conversation in global chat.' Fix: Correct, and there is no setting for it. Global chat keeps a separate history of its own, and every long-term memory belongs to the server it formed in, so no server memory is ever recalled there.\n"
         "- Symptom: 'The card said someone else's message was mine.' Fix: Fixed. The card used to label whatever was said last as 'You:' under the host's avatar, which was wrong for everyone except the host. Every message is now listed under the name of whoever wrote it, and a round answering several people shows all of them.\n"
         "- Symptom: 'Other people in the channel can see my global chat.' Fix: They can, and that is by design -- the card is a normal message. The lock only stops them pressing the buttons. Run the command in a DM with the bot for a conversation nobody else can read; the history is the same one either way."

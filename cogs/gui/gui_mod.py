@@ -1315,6 +1315,7 @@ class ModStatsView(ModBaseView):
             f"`{len(guilds)}` servers · `{sum(g.member_count or 0 for g in guilds):,}` members · "
             f"`{sum(bool(g.me and g.me.joined_at and g.me.joined_at > week_ago) for g in guilds)}` "
             "joined in the last 7 days"))
+        embed.add_field(name="Setup, last 14 days", inline=False, value=self.cog.setup_counts.summary(14))
 
         busiest = sorted(self._sessions_by_guild().items(), key=lambda kv: len(kv[1]), reverse=True)[:3]
         if busiest:
@@ -2750,7 +2751,11 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         # MimicAI Auto runs on OpenRouter keys.
         if self.category == "key_check":
             return ["google"]
-        return ["openrouter"] if self._overrides_own() else super()._api_modes()
+        if self._overrides_own():
+            return ["openrouter"]
+        # Every API, whatever keys the bot owner holds: these run on other people's.
+        return ["google", "openrouter"] + (["ollama"] if self._may_use_ollama()
+                                           and self.category not in self._NO_OLLAMA_CATEGORIES else [])
 
     def _allows_no_fallback(self, target_config_key: str) -> bool:
         return target_config_key in self._NO_RETRY_KEYS

@@ -1,0 +1,19 @@
+v0.8.12 Beta — 2026-12-23 (UTC)
+Setup starts with OpenRouter and its free models, a ready-made character is one press away, and your Personal key is always on.
+## **Added**
+- **Start with a ready-made character** in `/start` borrows the most popular character in the Library that you don't have yet.
+## **Changed**
+- **`/start` puts OpenRouter first.** A key is free to make and free models need no card, and the setup screens and the welcome message now say so. They also say what does need OpenRouter credit: long-term memory and content ratings.
+- **Google is now a Legacy option.** `/start` no longer offers it. Google keys are added in `/settings` → API Keys, and Override Defaults can still set it as your provider. Characters already on Google keep working.
+- **Your Personal key is always on.** It pays for your `/chat`, character generation, Ask MimicGuide and content ratings. If you had a key assigned only to servers, or not assigned at all, it is now your Personal key too. With two keys for one provider, press **Make Personal** in `/settings` → API Keys to choose which.
+- **An active MimicAI Subscription is your Personal key** unless you chose an OpenRouter key over it. If it lapses, a key you have saved takes over.
+- **Models only shows APIs you can use.** The API button steps through the ones you have a key or subscription for, and is hidden when there is one. With no key of your own, you see the API the server's key pays for. Compaction, Critic and Director models in `/session` always follow the server's key.
+- **Models says when a model can't run** because no key here covers its API.
+- **`/start` stays on one screen.** Signing in with OpenRouter, pasting a key and subscribing all report on the setup screen, and the subscription tiers open there too.
+- **Your first borrow uses your own defaults** without asking. Later ones still ask.
+- **Cast in `/session` counts your characters** beside each Source and opens on the first Source that has any. With none anywhere, it says where to get one.
+- **No image or speech model is chosen for you.** Platform default for both is None, so pick one under Models. Characters that already draw or speak keep their models. If you borrow a character whose image or speech model needs a key you don't have, that model is set to None.
+- **MimicGuide in a new install runs on OpenRouter,** with Google as its fallback.
+## **Fixed**
+- **Ask MimicGuide on OpenRouter used a model that no longer exists,** so every question went to the fallback. It now uses Claude Haiku 5.5, as does Platform default for replies.
+- **Three Gemini models Google has retired are off the list:** 4 Argon, 2.5 Pro and 2.5 Flash. A character already set to one keeps it.

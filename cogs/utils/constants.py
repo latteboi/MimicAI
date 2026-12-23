@@ -292,7 +292,7 @@ MODEL_PROVIDERS = {"gemini": "Google", "openrouter": "OpenRouter"}
 PROVIDER_SUBSCRIPTION = "subscription"
 PROVIDER_NONE = "none"
 PROVIDER_CHOICES = {PROVIDER_SUBSCRIPTION: "Subscription", "openrouter": "OpenRouter",
-                    "gemini": "Google", PROVIDER_NONE: "None"}
+                    "gemini": "Google (Legacy)", PROVIDER_NONE: "None"}
 
 #: What every path that would create a user's data says to someone who has not set up.
 NOT_REGISTERED = ("Run `/start` first and create your account -- it is how you set MimicAI "
@@ -339,9 +339,9 @@ EMBEDDING_MODEL_NAME = 'GOOGLE/gemini-embedding-001'
 
 # The Google ids offered by name; everything else is typed or browsed.
 ALLOWED_MODELS = Literal[
-    'gemini-pro-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.6-flash',
+    'gemini-pro-latest', 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash',
     'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-robotics-er-2-preview',
-    'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'
+    'gemini-2.5-flash-lite'
 ]
 
 IMAGE_MODELS = Literal[
@@ -428,8 +428,8 @@ GEMINI_FREE_TIER_BLOCKED = (
 #: How a server gets a key: only an administrator of it can give it one, and a key they add
 #: while in a server with none becomes its key (`KeyScopeMixin._claim_server`).
 _SERVER_KEY_HOW = (
-    "A server administrator can run `/start` here and add an OpenRouter key or a "
-    "billing-enabled Google Gemini key: added here, it becomes **{server}**'s key."
+    "A server administrator can run `/start` here and add an OpenRouter key, which becomes "
+    "**{server}**'s key. It's free to make, and free models need no card."
 )
 
 #: Said instead to an administrator who holds a key that would work here, only not
@@ -889,12 +889,18 @@ IMAGE_SAMPLING_KEYS = ('image_temperature', 'image_top_p', 'image_top_k')
 IMAGE_OUTPUT_KEYS = ('image_aspect_ratio', 'image_size', 'image_thinking_level',
                      'image_grounding_mode', 'image_quality', 'image_background')
 
-#: Named rather than repeated across the profile template, the pickers and four
-#: generation call sites -- which had already drifted, one defaulting to an unprefixed
-#: id its own builder prefixed.
-DEFAULT_IMAGE_MODEL = 'GOOGLE/gemini-nano-banana-2.1'
-#: The same price per image as the Primary, on OpenRouter as on Google.
-DEFAULT_IMAGE_FALLBACK_MODEL = 'GOOGLE/gemini-3.1-flash-lite-image'
+#: No profile is given an image or speech model any more: `ProfileManager` writes None, and the
+#: user picks. A profile from before that may name none, and ran what then shipped; loading one
+#: writes these in (`_name_media_models`), by its owner's provider, so it goes on drawing. Keyed
+#: provider -> slot. No speech Primary: a profile naming none was never voiced.
+LEGACY_MEDIA_MODELS = {
+    'gemini': {'image_generation_model': 'GOOGLE/gemini-nano-banana-2.1',
+               'image_generation_fallback_model': 'GOOGLE/gemini-3.1-flash-lite-image',
+               'speech_fallback_model': 'GOOGLE/gemini-3.8-flash-lite-tts'},
+    # What was the Fallback here: OpenRouter withdrew the Primary, and speech's Fallback.
+    'openrouter': {'image_generation_model': 'OPENROUTER/recraft/recraft-v4.1-flash',
+                   'image_generation_fallback_model': 'OPENROUTER/recraft/recraft-v4.1-flash'},
+}
 
 # One priority band for the image queue, named so the PriorityQueue ordering stays
 # explicit; ties break on enqueue timestamp (FIFO).
@@ -1014,13 +1020,9 @@ TTS_SYNTHESIS_PREAMBLE = (
     "never be spoken aloud."
 )
 
-#: Google's replacement for both earlier shipped models, which it deprecated on 2026-09-22.
-#: Written into every new profile, so a change here reaches new profiles only.
+#: The Gemini speech model a new voice sample's consent is checked on when the profile's own
+#: can't clone (`check_cloned_voice`). No profile is given it.
 DEFAULT_SPEECH_MODEL = 'GOOGLE/gemini-3.8-flash-tts'
-#: Takes the same voice names, so a line that falls back still sounds like the character.
-#: Never written into a profile, so this is what every profile without one of its own
-#: falls back to -- including those still pinned to a deprecated primary.
-DEFAULT_SPEECH_FALLBACK_MODEL = 'GOOGLE/gemini-3.8-flash-lite-tts'
 
 #: Written into every profile created from now on rather than made the fallback, because
 #: a profile with none still reads 1.0 -- existing profiles keep sounding as they do.
@@ -1122,8 +1124,6 @@ UNREADABLE_MEDIA_DEFAULT = 'off'
 #: is the free router's to place.
 CLAUDE_HAIKU_MODEL = 'OPENROUTER/anthropic/claude-haiku-5.5'
 MEDIA_DESCRIBER_MODEL = CLAUDE_HAIKU_MODEL
-#: What Response ships on OpenRouter, ahead of the free router.
-OPENROUTER_UTILITY_MODEL = 'OPENROUTER/inclusionai/ling-3.0-flash-vl'
 
 #: OpenRouter's own router over its free models: costs nothing, and picks a model able to
 #: read the request. Its limits are the key owner's account, not the bot's.
@@ -1135,11 +1135,12 @@ OPENROUTER_FREE_ROUTER = 'OPENROUTER/openrouter/free'
 KEY_CHECK_MODEL = 'GOOGLE/gemini-flash-lite-latest'
 KEY_TIER_PROBE_MODEL = 'GOOGLE/gemini-3.1-flash-image'
 
-#: What a system profile -- MimicGuide -- is created with, Primary then Fallback. Its models
+#: What a system profile -- MimicGuide -- is created with, Primary then Fallback: one on each
+#: provider, since it answers on whichever key the server has. Its models
 #: then live on that profile, which `/mod` -> System Models edits, as it does every System
 #: profile's. They answer in a channel's session, on the server's key; `/help` -> Ask
 #: MimicGuide runs GUIDE_KEYS on the asker's own.
-SYSTEM_PROFILE_MODEL = 'GOOGLE/gemini-3.1-flash-lite'
+SYSTEM_PROFILE_MODEL = CLAUDE_HAIKU_MODEL
 SYSTEM_PROFILE_FALLBACK_MODEL = 'GOOGLE/gemini-3.5-flash-lite'
 
 #: The models no profile chooses, as `/mod` -> Prompts -> System Models may override them:
@@ -1183,8 +1184,8 @@ GENERATOR_KEYS = ('generator_model', 'generator_fallback_model')
 #: provider, as the generator is, but never under their Override Defaults: what answers the
 #: manual is the bot owner's to tune. `own_key_models`.
 _GUIDE_CHAINS = {
-    'gemini': (SYSTEM_PROFILE_MODEL, SYSTEM_PROFILE_FALLBACK_MODEL),
-    'openrouter': (OPENROUTER_UTILITY_MODEL, OPENROUTER_FREE_ROUTER),
+    'gemini': (UTILITY_MODEL, UTILITY_FALLBACK_MODEL),
+    'openrouter': (CLAUDE_HAIKU_MODEL, OPENROUTER_FREE_ROUTER),
 }
 GUIDE_KEYS = ('guide_model', 'guide_fallback_model')
 #: The System profile `/help` speaks as, and seats with MimicGuide here.
@@ -1197,18 +1198,15 @@ SYSTEM_MODEL_DEFAULTS_BY_PROVIDER = {
 }
 
 #: What each category ships on OpenRouter, Primary then Fallback: its own models, not
-#: Gemini routed through it. Every id read off /api/v1/models on 2026-10-12.
+#: Gemini routed through it. Image and speech ship nothing on either provider: they bill
+#: per use. Every id read off /api/v1/models on 2026-10-12.
 #: `user_defaults._served`.
 #:
 #: Grounding must actually search. DeepSeek was measured to on 2026-09-25 with an
 #: instruction attached (prod_tests/native_tools_live.py); Haiku, which replaced it, has not
 #: been, and the free router behind it may pick a model that answers without searching.
 OPENROUTER_SHIPPED_MODELS = {
-    'primary_model': (OPENROUTER_UTILITY_MODEL, OPENROUTER_FREE_ROUTER),
-    'image_generation_model': ('OPENROUTER/inclusionai/ming-image-0.1-design',
-                               'OPENROUTER/recraft/recraft-v4.1-flash'),
-    'speech_model': ('OPENROUTER/fish-audio/s2.1-pro-free:free',
-                     'OPENROUTER/deepgram/flux-tts:free'),
+    'primary_model': (CLAUDE_HAIKU_MODEL, OPENROUTER_FREE_ROUTER),
     'critic_model': (CLAUDE_HAIKU_MODEL, OPENROUTER_FREE_ROUTER),
     'ltm_model': (CLAUDE_HAIKU_MODEL, OPENROUTER_FREE_ROUTER),
     'director_model': (CLAUDE_HAIKU_MODEL, OPENROUTER_FREE_ROUTER),

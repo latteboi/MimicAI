@@ -124,6 +124,7 @@ cogs/
     borrow_index.py        cog.borrows: borrows.json, the source -> borrowers reverse index
     sharing_manager.py     cog.sharing: share queue, accepting/cloning/converting borrows
     library_manager.py     cog.library: the public index, publishing, distribution
+    setup_counts.py        cog.setup_counts: daily totals of the setup steps, no IDs (/mod Stats)
     content_rating_manager.py  cog.content_rating: classifier, verdicts, refusals, channel access
     voice_sample_manager.py    cog.voice_samples: voice sample recordings and consent
     persona_content.py     cog.persona_content: lorebook, fixed examples, bonds, birthday

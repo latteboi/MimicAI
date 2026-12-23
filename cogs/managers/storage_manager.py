@@ -10,7 +10,7 @@ import shutil
 import asyncio
 from collections import OrderedDict
 from discord.ext import tasks
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from cryptography.exceptions import InvalidTag
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
@@ -577,7 +577,7 @@ class StorageManager:
         """A slot of this user's that would carry this server's messages once assigned there,
         their Personal one first: any OpenRouter key, or a Gemini key the data policy lets in."""
         data = self._get_user_keys_data(user_id)
-        personal = set((data.get("personal_assignments") or {}).values())
+        personal = set(self.personal_slots(user_id).values())
         for slot_id, slot in sorted((data.get("slots") or {}).items(), key=lambda kv: kv[0] not in personal):
             if isinstance(slot, dict) and slot.get("key") and (
                     slot.get("provider") == "openrouter"
@@ -610,7 +610,7 @@ class StorageManager:
     def personal_gemini_is_paid(self, user_id: int) -> bool:
         """Whether the Gemini key on this user's Personal scope is billing-enabled."""
         user_data = self._get_user_keys_data(user_id)
-        slot_id = (user_data.get("personal_assignments") or {}).get("gemini")
+        slot_id = self.personal_slots(user_id).get("gemini")
         slot = (user_data.get("slots") or {}).get(slot_id) if slot_id else None
         return is_paid_gemini_slot(slot)
 
@@ -652,11 +652,47 @@ class StorageManager:
     def _get_api_key_for_user(self, user_id: int, provider: str = "gemini") -> Optional[str]:
         if not self.fernet: return None
 
-        user_data = self._get_user_keys_data(user_id)
-        slot_id = user_data.get("personal_assignments", {}).get(provider)
-        if not slot_id or (provider == "gemini" and self.subscription_payer(None, user_id)):
-            return None
-        return self._key_in_slot(user_id, slot_id, user_data)
+        slot_id = self.personal_slots(user_id).get(provider)
+        return self._key_in_slot(user_id, slot_id) if slot_id else None
+
+    def personal_slots(self, user_id: int) -> Dict[str, str]:
+        """provider -> the slot that pays for this user's own use: the one answer to "which key
+        is Personal", which `personal_assignments` alone is not.
+
+        There is always one while they hold a key: the slot chosen (Make Personal), else the
+        first filled, so no key is saved and left paying for nothing. An active subscription
+        takes the scope alone, Gemini included, unless an OpenRouter key was chosen over it;
+        a lapsed one keeps it only where there is no key to fall back on, to say it lapsed.
+        """
+        data = self._get_user_keys_data(user_id)
+        chosen = data.get("personal_assignments") or {}
+        held: Dict[str, List[str]] = {}
+        for slot_id, slot in sorted((data.get("slots") or {}).items()):
+            if isinstance(slot, dict) and slot.get("key"):
+                held.setdefault(slot.get("provider"), []).append(slot_id)
+        if (chosen.get("openrouter") not in held.get("openrouter", ())
+                and (self.cog.subscriptions.key_for(user_id)
+                     or (not held and chosen.get("openrouter") == SUBSCRIPTION_SLOT))):
+            return {"openrouter": SUBSCRIPTION_SLOT}
+        return {provider: chosen[provider] if chosen.get(provider) in slots else slots[0]
+                for provider, slots in held.items()}
+
+    def own_apis(self, user_id: int) -> Set[str]:
+        """The APIs this user can pay for, as the model pickers name them: a key in any slot,
+        or an active subscription."""
+        apis = {{"gemini": "google"}.get(slot.get("provider"), slot.get("provider"))
+                for slot in (self._get_user_keys_data(user_id).get("slots") or {}).values()
+                if isinstance(slot, dict) and slot.get("key")}
+        return apis | ({"subscription"} if self.cog.subscriptions.key_for(user_id) else set())
+
+    def server_apis(self, guild_id: Optional[int]) -> Set[str]:
+        """The APIs this server's keys pay for, as `own_apis` names them."""
+        if not guild_id:
+            return set()
+        apis = {"google"} if self._get_api_key_for_guild(guild_id, "gemini") else set()
+        if self._get_api_key_for_guild(guild_id, "openrouter"):
+            apis.add("subscription" if self.subscription_payer(guild_id, None) else "openrouter")
+        return apis
 
     def _key_in_slot(self, user_id: int, slot_id: str,
                      user_data: Optional[Dict[str, Any]] = None) -> Optional[str]:
@@ -686,8 +722,7 @@ class StorageManager:
             return bool(pointer) and pointer[1] == SUBSCRIPTION_SLOT
         if not user_id:
             return False
-        personal = self._get_user_keys_data(user_id).get("personal_assignments") or {}
-        return personal.get("openrouter") == SUBSCRIPTION_SLOT
+        return self.personal_slots(user_id).get("openrouter") == SUBSCRIPTION_SLOT
 
     def _embedding_routes(self, guild_id: Optional[int], owner_id: Optional[int] = None) -> List[EmbeddingRoute]:
         """The keys an embedding may be billed to, in the order they are tried: the guild's,
@@ -1198,11 +1233,7 @@ class StorageManager:
 
     async def _has_api_key_access(self, user_id: int, guild_id: Optional[int] = None) -> bool:
         def _sync_check():
-            keys_data = self._get_user_keys_data(user_id)
-            # A key sitting unassigned in a slot isn't usable -- generation only ever
-            # reads personal_assignments (or a server's assigned_keys), so that's what
-            # actually has to be non-empty for "you have a way to use profiles" to hold.
-            if keys_data.get("personal_assignments"):
+            if self.personal_slots(user_id):
                 return True
 
             if guild_id:
