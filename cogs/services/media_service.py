@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import io
 import time
 import uuid
@@ -11,17 +12,15 @@ from typing import List, Any, Optional
 from ..utils.constants import (
     PLACEHOLDER_EMOJI, WARN_IMAGE_GEN_FAILED, ERR_GENERAL_ERROR, ERR_SAFETY_BLOCK,
     WARN_MAIN_MODEL_FAILED, ERR_REASON_EMPTY_RESPONSE,
-    defaultConfig, IMAGE_QUEUE_PRIORITY,
-    DEFAULT_IMAGE_PRESENT, DEFAULT_IMAGE_FAILED, DEFAULT_IMAGE_APPEARANCE, DEFAULT_IMAGE_GROUNDING,
+    DEFAULT_IMAGE_PRESENT, DEFAULT_IMAGE_FAILED,
     DEFAULT_SPEECH_MODEL, DEFAULT_SPEECH_VOICE,
-    IMAGE_COMMAND_PREFIXES, IMAGE_OUTPUT_KEYS, IMAGE_SAMPLING_KEYS, STATUS_IMAGINING_IMAGE,
+    STATUS_IMAGINING_IMAGE,
     TEXT_ATTACHMENT_EXTENSIONS, GOOGLE_VOICE_PREFIX, VOICE_KEY_REUSE_SECONDS, ERR_REASON_LOW_MEMORY,
     VOICE_SAMPLE_GEMINI_ACCEPTED, VOICE_SAMPLE_GEMINI_REFUSED, VOICE_SAMPLE_GEMINI_UNCHECKED,
 )
-from ..utils.constants import IMAGE_CONTENT_POLICY, IMAGE_REF_ATTACHED, IMAGE_REF_REPLIED, SAFETY_SETTINGS
-from ..managers.ignored_users import IGNORED
+from ..utils.constants import IMAGE_CONTENT_POLICY, SAFETY_SETTINGS
 from ..managers.session_history import build_history_for_participant, compaction_enabled, timestamps_shown
-from ..utils.helpers import _add_inline_citations, _format_api_error, _format_citation_subtext, _scrub_response_text, generated_image_attachment, image_command_prefix, image_command_prompt, image_rag_enabled, image_suffix_for_mime, is_gateway_shutdown, resolve_image_output_params, speaks_verbatim, tighten_line_spacing
+from ..utils.helpers import _add_inline_citations, _format_api_error, _format_citation_subtext, _scrub_response_text, generated_image_attachment, image_suffix_for_mime, is_gateway_shutdown, resolve_image_output_params, speaks_verbatim, tighten_line_spacing
 from ..utils.attachment_limits import fit_upload, over_attachment_limit, skipped_attachment_note
 from .api.google_rest import GoogleSpeechModel
 from .generation import tool_loop
@@ -271,7 +270,8 @@ class MediaService:
                             profile_name_for_appearance=package['effective_profile_name']
                         )
                         placeholder_message = placeholders[0] if placeholders else None
-                    elif is_child_bot and not package.get("reference_image_urls"):
+                    # Only if the queuing handler's did not post: a second one strands the first.
+                    elif is_child_bot and not placeholder_message and not package.get("reference_image_urls"):
                          p_index = self.cog.profile_manager._get_user_index(package['effective_profile_owner_id'])
                          p_is_b = package['effective_profile_name'] in p_index.get("borrowed", [])
                          p_settings = self.cog.profile_manager._get_profile_config(package['effective_profile_owner_id'], package['effective_profile_name'], p_is_b) or {}
@@ -601,15 +601,13 @@ class MediaService:
                             "signer": (package['effective_profile_owner_id'], package['effective_profile_name'])
                         }
                         if image_file_to_send:
-                            # Hand over the path; execute_send opens it. Encoding a
-                            # multi-megabyte PNG to base64 to move it across an
-                            # in-process asyncio.Queue cost ~4x its size in live
-                            # copies and bought nothing.
+                            # Bytes, not the path: the file is removed below, before
+                            # the queued send gets to open it.
                             payload["attachment"] = {
                                 "filename": generated_image_attachment(
                                     package['generated_image_path'], package.get('bot_display_name', ''),
                                     package.get('image_prompt', ''))[0],
-                                "path": package['generated_image_path'],
+                                "data": await asyncio.to_thread(Path(package['generated_image_path']).read_bytes),
                             }
                         await self.cog.manager_queue.put({"action": "send_to_child", "bot_id": package['bot_id'], "payload": payload})
                     else:
@@ -866,157 +864,6 @@ class MediaService:
         style_prompt = self.cog.storage_manager._decrypt_data(encrypted_style_prompt) if encrypted_style_prompt else ""
         
         return style_prompt.strip() or None
-
-    async def _handle_image_generation_request(self, message: discord.Message, prompt_content: str):
-        try:
-            effective_profile_owner_id = message.author.id
-            effective_profile_name = self.cog.session_manager._get_active_user_profile_name_for_channel(effective_profile_owner_id, message.channel.id)
-
-            index = self.cog.profile_manager._get_user_index(effective_profile_owner_id)
-            is_borrowed = effective_profile_name in index.get("borrowed", [])
-            profile_data = self.cog.profile_manager._get_profile_config(effective_profile_owner_id, effective_profile_name, is_borrowed) or {}
-
-            if not profile_data.get("image_generation_enabled", False):
-                return
-
-            if self.cog.image_request_queue.full():
-                await message.reply("The image generation backlog is currently full. Please try again in a moment.", delete_after=10)
-                return
-
-            placeholder_message = None
-            # Check if the finisher is busy. If it is, we are queued.
-            if self.cog.image_gen_semaphore.locked():
-                # Both queues: generated images wait in the second for the finisher.
-                qsize = self.cog.image_request_queue.qsize() + self.cog.text_request_queue.qsize()
-                await message.reply(f"Your image generation request has been queued. You are #{qsize + 1} in line.", delete_after=10)
-            
-            used_prefix = image_command_prefix(prompt_content) or IMAGE_COMMAND_PREFIXES[0]
-            prompt_text = image_command_prompt(prompt_content)
-            if not prompt_text:
-                await message.reply(f"Please provide a prompt after `{used_prefix}`.", delete_after=10)
-                return
-
-            effective_profile_owner_id = message.author.id
-            effective_profile_name = self.cog.session_manager._get_active_user_profile_name_for_channel(effective_profile_owner_id, message.channel.id)
-
-            # If the finisher is NOT busy and the queue is currently empty, we are first in line.
-            # Send the placeholder immediately.
-            if not self.cog.image_gen_semaphore.locked() and self.cog.image_request_queue.empty():
-                 placeholders = await self.cog.generation_service._send_channel_message(
-                    message.channel, f"{PLACEHOLDER_EMOJI}",
-                    profile_owner_id_for_appearance=effective_profile_owner_id,
-                    profile_name_for_appearance=effective_profile_name
-                )
-                 placeholder_message = placeholders[0] if placeholders else None
-
-            index = self.cog.profile_manager._get_user_index(effective_profile_owner_id)
-            is_borrowed = effective_profile_name in index.get("borrowed", [])
-            profile_data = self.cog.profile_manager._get_profile_config(effective_profile_owner_id, effective_profile_name, is_borrowed) or {}
-            dynamic_safety_settings = SAFETY_SETTINGS
-
-            # Get appearance text
-            source_owner_id, source_profile_name = self.cog.profile_manager._resolve_effective_profile(
-                effective_profile_owner_id, effective_profile_name)
-
-            source_prompts = self.cog.profile_manager._get_profile_prompts(source_owner_id, source_profile_name) or {}
-            persona = source_prompts.get("persona", {})
-            appearance_lines_encrypted = persona.get("appearance", [])
-            appearance_text = "\n".join([self.cog.storage_manager._decrypt_data(line) for line in appearance_lines_encrypted])
-
-            # The profile's own name and face, set or not -- never the bot's.
-            bot_display_name, avatar_url = self.cog.generation_service._resolve_appearance_data(
-                effective_profile_owner_id, effective_profile_name)
-
-            final_prompt_text = prompt_text
-            if appearance_text.strip():
-                prompt_lower = prompt_text.lower()
-                second_person_pronouns = ["you", "your", "yourself", "u", "ur"]
-                # Check for pronouns or the profile's names
-                if any(pronoun in prompt_lower.split() for pronoun in second_person_pronouns) or \
-                   bot_display_name.lower() in prompt_lower or \
-                   effective_profile_name.lower() in prompt_lower:
-                    appearance_template = self.cog.global_prompts.get("IMAGE_APPEARANCE", DEFAULT_IMAGE_APPEARANCE)
-                    final_prompt_text = appearance_template.format(appearance=appearance_text.strip(), prompt=prompt_text)
-
-            system_instruction = self._get_image_gen_system_instruction(effective_profile_owner_id, effective_profile_name)
-
-            reference_image_urls = []
-            if message.reference and message.reference.message_id:
-                ref_msg = message.reference.resolved
-                if not ref_msg or not isinstance(ref_msg, discord.Message):
-                    try:
-                        ref_msg = await message.channel.fetch_message(message.reference.message_id)
-                    except Exception: pass
-                
-                if ref_msg and isinstance(ref_msg, discord.Message) and ref_msg.author.id not in IGNORED:
-                    for attachment in ref_msg.attachments:
-                        if (attachment.content_type and attachment.content_type.startswith("image/")
-                                and not over_attachment_limit(attachment)):
-                            reference_image_urls.append({"url": attachment.url, "mime_type": attachment.content_type,
-                                                         "reference": IMAGE_REF_REPLIED})
-                            if len(reference_image_urls) >= 2: break
-            
-            if len(reference_image_urls) < 10 and message.attachments:
-                for attachment in message.attachments:
-                    if (attachment.content_type and attachment.content_type.startswith("image/")
-                            and not over_attachment_limit(attachment)):
-                        reference_image_urls.append({"url": attachment.url, "mime_type": attachment.content_type,
-                                                     "reference": IMAGE_REF_ATTACHED})
-                        if len(reference_image_urls) >= 10: break
-
-            # Define local variables required for grounding logic
-            guild_id = message.guild.id
-            channel_id = message.channel.id
-            owner_id = effective_profile_owner_id
-            profile_name = effective_profile_name
-
-            grounding_sources = []
-
-            # The image's own search setting, never the profile's chat grounding_mode.
-            if image_rag_enabled(profile_data):
-                img_session = self.cog.multi_profile_channels.get(channel_id)
-
-                stm_len = int(profile_data.get("stm_length", defaultConfig.CHATBOT_MEMORY_LENGTH))
-                grounding_stm = min(10, stm_len)
-                history_for_grounding = []
-                if grounding_stm > 0:
-                    g_bot_pid = self.cog.profile_manager._get_pid_from_name_any(owner_id, profile_name)
-                    history_for_grounding = build_history_for_participant(
-                        img_session.unified_log if img_session else [], g_bot_pid, profile_data,
-                        hide_folded=compaction_enabled(img_session), timestamps=timestamps_shown(img_session),
-                    )[-grounding_stm:]
-
-                grounding_result = await self.cog.tools_service._get_hybrid_grounding_context(prompt_text, guild_id, history_for_grounding, profile_data, owner_id, safety_settings=dynamic_safety_settings, is_for_image=True, warning_channel=message.channel)
-                if grounding_result:
-                    grounding_context, sources, *_ = grounding_result
-                    if grounding_context:
-                        grounding_template = self.cog.global_prompts.get("IMAGE_GROUNDING", DEFAULT_IMAGE_GROUNDING)
-                        final_prompt_text = grounding_template.format(prompt=prompt_text, grounding=grounding_context)
-                        grounding_sources = sources
-
-            request_data = {
-                "is_child_bot": False, "author_id": message.author.id, "channel_id": message.channel.id, "guild_id": message.guild.id,
-                "original_message_id": message.id, "original_content": message.content, "prompt_text": final_prompt_text, 
-                # The prompt as asked, before appearance or grounding: what the file is named after.
-                "image_prompt": prompt_text,
-                "effective_profile_owner_id": effective_profile_owner_id, "effective_profile_name": effective_profile_name, 
-                "bot_display_name": bot_display_name, "avatar_url": avatar_url, "safety_settings": dynamic_safety_settings,
-                "system_instruction": system_instruction, "reference_image_urls": reference_image_urls, "placeholder_message": placeholder_message,
-                "grounding_sources": grounding_sources,
-                "image_generation_model": profile_data.get("image_generation_model"),
-                "image_generation_fallback_model": profile_data.get("image_generation_fallback_model"),
-                # Carried rather than re-read off the profile in the worker: the request
-                # may sit in the queue behind others while its owner edits the profile,
-                # and the image should come back the shape it was asked for.
-                "image_output": {k: profile_data.get(k)
-                                 for k in IMAGE_OUTPUT_KEYS + IMAGE_SAMPLING_KEYS},
-            }
-            
-            await self.cog.image_request_queue.put((IMAGE_QUEUE_PRIORITY, time.time(), request_data))
-
-        except Exception as e:
-            await message.reply(f"An error occurred while queueing your request: {e}", delete_after=10)
-            traceback.print_exc()
 
     def _purge_channel_image_requests(self, channel_id: int):
         """Purges any pending image generation requests for a given channel from queues."""

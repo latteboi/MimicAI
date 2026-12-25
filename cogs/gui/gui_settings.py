@@ -1185,8 +1185,10 @@ class SubscribeView(PanelView):
         """The models the bot owner curates, one bullet each: what a subscriber gets, kept true
         by a swap."""
         catalogue = self.cog.api_service.catalogue
-        return "\n".join(f"-# * {catalogue.label(m.removeprefix('OPENROUTER/'), drop_author=True)}"
-                         for m in subscription_curated(self.cog, "primary_model"))
+        return "\n".join(
+            f"-# * {catalogue.label(m.removeprefix('OPENROUTER/'), drop_author=True)}"
+            + (f" ({band})" if (band := SUBSCRIPTION_REPLY_BANDS.get(m)) else "")
+            for m in subscription_curated(self.cog, "primary_model"))
 
     async def _pick(self, interaction: discord.Interaction):
         tier = interaction.data["values"][0]

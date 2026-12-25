@@ -132,7 +132,7 @@ class RegenerationMixin:
             if last_user_turn:
                 lines = last_user_turn.get("content", "").split('\n')
                 body = "\n".join(l for l in lines
-                                 if not re.match(r'^<.+> \[[^\]]+\]:', l) and not l.startswith("</")).strip()
+                                 if not re.match(r'^<.+> \[[^\]]+\](?: \[[^\]]+\])?:', l) and not l.startswith("</")).strip()
                 prefix = image_command_prefix(body)
                 prompt_text = body[len(prefix):].strip() if prefix else body
             template = self.cog.global_prompts.get("IMAGE_PRESENT", DEFAULT_IMAGE_PRESENT)

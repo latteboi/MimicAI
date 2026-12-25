@@ -9,7 +9,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from ..utils.constants import (
-    defaultConfig, PATTERN_SPEAKER_CLOSE, REACTION_NAMES_SHOWN, REPLY_IN_VIEW,
+    defaultConfig, PATTERN_SPEAKER_CLOSE, REACTION_NAMES_SHOWN,
     REPLY_QUOTE_CHARS, REPLY_UNAVAILABLE, ROUND_EXEMPT_USER_CHARS, ROUND_EXEMPT_USER_TURNS,
 )
 from ..utils.helpers import (CUSTOM_EMOJI_PATTERN, TURN_TIME_FORMAT, _resolve_zoneinfo, always_reads_synopsis,
@@ -164,8 +164,9 @@ def render_reply(reply: Dict[str, Any], clock, tags: Dict[str, int], find) -> st
         match = _TURN_IDENTITY.match(content)
         if turn_id in tags:
             name = match.group(1) if match else "Unknown"
-            return (f"<reply_context to='{name} #{tags[turn_id]}'>\n"
-                    f"{chr(10).join(files) or REPLY_IN_VIEW}\n</reply_context>")
+            to = f"{name} #{tags[turn_id]}"
+            return (f"<reply_context to='{to}'>{chr(10).join(files)}</reply_context>" if files
+                    else f"<reply_context to='{to}'/>")
         speaker = f"{match.group(1)} [ID: {match.group(2)}]" if match else "Unknown"
         moment = turn_posted_at(target)
         quote = reply_quote(CUSTOM_EMOJI_PATTERN.sub(
@@ -179,7 +180,7 @@ def render_reply(reply: Dict[str, Any], clock, tags: Dict[str, int], find) -> st
         quote = reply.get("quote")
     to = f"{speaker} [{moment.astimezone(clock).strftime(TURN_TIME_FORMAT)}]" if moment and clock else speaker
     lines = [f for f in files if not quote or f not in quote] + ([quote] if quote else [])
-    return f"<reply_context to='{to}'>\n{chr(10).join(lines)}\n</reply_context>"
+    return f"<reply_context to='{to}'>{chr(10).join(lines)}</reply_context>"
 
 
 def with_reply(content: str, turn: Dict[str, Any], clock, tags: Dict[str, int], find) -> str:

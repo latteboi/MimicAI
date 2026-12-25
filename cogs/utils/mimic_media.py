@@ -1,5 +1,6 @@
 """The optional native media library, `native/mimic_media` (Rust): an animated GIF or WebP
-as one PNG sheet of its frames, for a model to read; and a PNG too large to post as a JPEG; and the colour an avatar reads as.
+as one PNG sheet of its frames, for a model to read; a PNG too large to post as a JPEG; and
+the colour an avatar reads as.
 
 Loaded once, at import, with stdlib ctypes -- `CDLL`, never `PyDLL`: only `CDLL` releases
 the GIL for the call. Not built, failing to load, or built for another ABI version, it is
@@ -168,8 +169,12 @@ def _sheet(lib, data: int, size: int, first_only: bool) -> Optional[Sheet]:
         print(f"GIF sheet: none for {cw.value}x{ch.value}, {n.value} frames (code {rc}); sent as uploaded.")
         return None
     fd, sheet_path = tempfile.mkstemp(suffix=".png")
-    with os.fdopen(fd, "wb") as f:
-        _write_png(f, out, w.value, h.value)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            _write_png(f, out, w.value, h.value)
+    except BaseException:  # a full disk, which a part-written sheet left behind keeps full
+        os.remove(sheet_path)
+        raise
     return Sheet(sheet_path, n.value, k.value, distinct)
 
 

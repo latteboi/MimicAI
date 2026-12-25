@@ -45,6 +45,8 @@ import os
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
+import orjson as json
+
 #: Only a `data` value longer than this is diverted to disk. Comfortably above the
 #: largest base64 field the bot sees that is not media -- thought signatures run to
 #: a few KB -- and comfortably below the smallest generated image. It is also the
@@ -217,7 +219,8 @@ class InlineBlobExtractor:
         j = self._find_unescaped_quote()
         if j < 0:
             return False
-        content = bytes(self._buf[:j])
+        # Copied only when it can be the key: a thought signature here runs to megabytes.
+        content = bytes(self._buf[:j]) if j == len(self._key) else None
         self.skeleton += self._buf[:j + 1]
         del self._buf[:j + 1]
         self._pending_key = content
@@ -244,6 +247,15 @@ class InlineBlobExtractor:
 
     def _step_in_blob(self) -> bool:
         i = self._buf.find(b'"')
+        if self._blob_buf is not None and self._buf.find(b"\\", 0, i if i >= 0 else len(self._buf)) >= 0:
+            # Escaped, so not plain base64: text under the same key, or a host that writes
+            # `/` as `\/`. Kept in the skeleton, read again from its start as a string.
+            self._buf[:0] = self._blob_buf
+            self._blob_buf = None
+            self.skeleton += b'"'
+            self._state = _IN_STRING
+            self._scan_from = 0
+            return True
         if i < 0:
             self._absorb(self._buf)
             self._buf.clear()
@@ -327,26 +339,9 @@ class InlineBlobExtractor:
         self._blob_file = None
 
         path = self._blob_path or ""
-        self.skeleton += _json_quote(BLOB_SENTINEL + path)
+        self.skeleton += json.dumps(BLOB_SENTINEL + path)
         self.blob_paths.append(path)
         self._blob_path = None
-
-
-def _json_quote(value: str) -> bytes:
-    """Minimal JSON string encoder for a filesystem path. mkstemp names are tame,
-    but `dir=` is caller-supplied and a path is not guaranteed to be."""
-    out = bytearray(b'"')
-    for ch in value:
-        if ch == '"':
-            out += b'\\"'
-        elif ch == '\\':
-            out += b'\\\\'
-        elif ch < ' ':
-            out += f'\\u{ord(ch):04x}'.encode('ascii')
-        else:
-            out += ch.encode('utf-8')
-    out += b'"'
-    return bytes(out)
 
 
 def is_blob_sentinel(value) -> bool:

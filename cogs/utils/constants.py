@@ -1295,6 +1295,15 @@ SUBSCRIPTION_SLOT = 'subscription'
 SUBSCRIPTION_KEY_NAME = 'MimicAI subscription'
 SUBSCRIPTION_FILE_PATH = os.path.join(DATA_DIR, 'subscriptions.json.gz')
 SUBSCRIPTION_DEEPSEEK_MODEL = 'OPENROUTER/deepseek/deepseek-v4.1-flash-1017'
+#: What a tier buys on each curated model, said beside it on `/subscribe`. Deliberately rough (prices
+#: move by host), against the DeepSeek the reply counts were measured on; an unlisted model gets none.
+SUBSCRIPTION_REPLY_BANDS = {
+    SUBSCRIPTION_DEEPSEEK_MODEL: 'standard replies',
+    'OPENROUTER/deepseek/deepseek-v4.1-flash-1214': 'standard replies',
+    'OPENROUTER/meta/muse-ember-1.1': 'standard replies',
+    CLAUDE_HAIKU_MODEL: 'fewer replies',
+    'OPENROUTER/google/gemma-4-31b-it': 'far fewer replies',
+}
 #: The text models every text category runs on a subscription, shipped. The bot owner's own list
 #: from `/mod` -> System Models -> Subscription Models replaces it: read through
 #: `helpers.subscription_curated`, never this.
@@ -1440,8 +1449,7 @@ GIF_SHEET_LABELS = {
 #: in its header for that one prompt and the reply names the tag, with no quote; one it
 #: does not gets the first REPLY_QUOTE_CHARS of it, cut at a word.
 REPLY_QUOTE_CHARS = 200
-REPLY_IN_VIEW = "(shown above)"
-REPLY_UNAVAILABLE = "<reply_context>\n[The message this replies to is no longer available]\n</reply_context>"
+REPLY_UNAVAILABLE = "<reply_context>[message no longer available]</reply_context>"
 
 #: The describe pass for `simulated`. It asks for plain content rather than a critique:
 #: a character told "a moody, evocative portrait" can only repeat the adjectives back.
@@ -4114,7 +4122,9 @@ _tags_pattern = "|".join(SYSTEM_XML_TAGS)
 #: 256: run to the next `>`, each `<tag ` with none rescanned the rest (134 s on 512 KB).
 #: A block is taken by `helpers.strip_tag_blocks` from its opening tag, never by a
 #: `<tag>.*?</tag>` regex: that scans to the end for every opening tag with no close.
-PATTERN_SYSTEM_XML_OPEN = re.compile(rf'<({_tags_pattern})(?:\s[^>]{{0,256}})?>', flags=re.IGNORECASE)
+#: `(?<!/)`: a self-closed tag (`<reply_context to='Name #1'/>`) opens no block, so the text
+#: between it and a later close is kept. The orphan pattern takes the tag itself.
+PATTERN_SYSTEM_XML_OPEN = re.compile(rf'<({_tags_pattern})(?:\s[^>]{{0,256}})?(?<!/)>', flags=re.IGNORECASE)
 PATTERN_SYSTEM_XML_ORPHANS = re.compile(rf'</?({_tags_pattern})(?:\s[^>]{{0,256}})?>', flags=re.IGNORECASE)
 PATTERN_REASONING_OPEN = re.compile(r'<(think|thought|reasoning)>', flags=re.IGNORECASE)
 PATTERN_REASONING_ORPHANS = re.compile(r'</?(think|thought|reasoning)>', flags=re.IGNORECASE)

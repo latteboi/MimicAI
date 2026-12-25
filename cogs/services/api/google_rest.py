@@ -795,8 +795,13 @@ class GoogleRESTModel:
             print(f"[mem]     wire {wire_bytes / 1e6:7.2f} MB   "
                   f"skeleton {len(skeleton) / 1e6:7.2f} MB   blobs {len(blob_paths)}")
 
-        with mem_probe.probe("    api: parse skeleton"):
-            parsed = json.loads(skeleton)
+        try:
+            with mem_probe.probe("    api: parse skeleton"):
+                parsed = json.loads(skeleton)
+        except json.JSONDecodeError:
+            for path in blob_paths:
+                _remove_quietly(path)
+            raise
         skeleton = None
         mem_probe.describe_bulk(parsed)
         result = GoogleRESTResponse(parsed, blob_paths=blob_paths)

@@ -32,7 +32,6 @@ unaffected.
 """
 
 import ctypes
-import ctypes.util
 import os
 import platform
 import time
@@ -68,10 +67,7 @@ def _get_libc() -> Optional[ctypes.CDLL]:
         # libc_ver() reports ('glibc', '2.36') on glibc and ('', '') on musl.
         if platform.libc_ver()[0] != "glibc":
             return None
-        name = ctypes.util.find_library("c") or "libc.so.6"
-        candidate = ctypes.CDLL(name, use_errno=True)
-        if not hasattr(candidate, "mallopt"):
-            return None
+        candidate = ctypes.CDLL("libc.so.6")  # glibc's soname; find_library forks ldconfig for it
         candidate.mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
         candidate.mallopt.restype = ctypes.c_int
         candidate.malloc_trim.argtypes = [ctypes.c_size_t]
@@ -114,12 +110,13 @@ def tune_allocator() -> bool:
 
 
 def trim_malloc() -> bool:
-    """Releases free memory at the top of every arena back to the OS.
+    """Releases the free pages of every arena back to the OS.
 
     Cheap in a way `gc.collect()` is not: it walks the allocator's own free
     lists, never Python's object graph, so there is no per-object cost and no
-    generational traversal. Still holds the GIL for its duration, so it belongs
-    at the end of a large transfer, not in a per-message path.
+    generational traversal. ctypes drops the GIL for it, but the calling thread
+    waits, and that is usually the event loop: it belongs at the end of a large
+    transfer, not in a per-message path.
     """
     libc = _get_libc()
     if libc is None:

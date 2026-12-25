@@ -324,7 +324,12 @@ fn interlaced_row(r: usize, h: usize) -> usize {
     (r - p3) * 2 + 1
 }
 
+/// The part of the canvas a frame covers. One with no width covers no rows either: its area
+/// charges the budget nothing, and 5,000 of them 65,535 rows tall took a second to walk.
 fn clip(f: &Frame, cw: usize, ch: usize) -> Rect {
+    if f.w == 0 || f.left >= cw {
+        return (0, 0, 0, 0);
+    }
     (f.left.min(cw), f.top.min(ch), (f.left + f.w).min(cw), (f.top + f.h).min(ch))
 }
 
@@ -667,6 +672,10 @@ const MAX_CANDIDATES: usize = 128;
 /// 256 px tile, so a change too small to see on the sheet is too small to count.
 const SIG_CELLS: usize = 64;
 
+/// The most a whole-frame colour shift is discounted, in levels of 255.
+/// shortcut: picked to clear the corpus's 7-11 flicker, retune if pulsing GIFs waste tiles.
+const MAX_FLICKER: i64 = 16;
+
 struct Grid {
     cs: usize,
     gw: usize,
@@ -705,7 +714,8 @@ fn signature(canvas: &[u32], cw: usize, ch: usize, g: &Grid, out: &mut Vec<u8>) 
 /// Per cell, how far `b` moved from `a` once the change common to the whole frame is taken
 /// out: a palette or brightness shift moves every cell alike, a blink moves a few a lot.
 /// The common part is the mean, not the median: a change small enough to matter here
-/// barely moves the mean, and the mean costs one pass.
+/// barely moves the mean, and the mean costs one pass. Only up to `MAX_FLICKER` of it: a cut
+/// from one flat colour to another also moves every cell alike.
 fn cell_changes(a: &[u8], b: &[u8], out: &mut Vec<u8>) {
     let n = (a.len() / 3).max(1) as i64;
     let mut sum = [0i64; 3];
@@ -714,7 +724,7 @@ fn cell_changes(a: &[u8], b: &[u8], out: &mut Vec<u8>) {
             sum[c] += pb[c] as i64 - pa[c] as i64;
         }
     }
-    let shift = sum.map(|s| (s / n) as i16);
+    let shift = sum.map(|s| (s / n).clamp(-MAX_FLICKER, MAX_FLICKER) as i16);
     out.clear();
     for (pa, pb) in a.chunks_exact(3).zip(b.chunks_exact(3)) {
         let mut m = 0u16;

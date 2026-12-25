@@ -79,6 +79,9 @@ pub fn pick(pixels: impl Iterator<Item = [u8; 4]>) -> Result<(u32, bool), i32> {
 /// A PNG's pixels as RGBA, any colour type.
 pub fn png_pixels(d: &[u8]) -> Result<Vec<[u8; 4]>, i32> {
     let mut decoder = png::Decoder::new(Cursor::new(d));
+    // Neither is read here, and a 60 KB file can hold a profile that inflates to 60 MB.
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_ignore_text_chunk(true);
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|_| E_FORMAT)?;
     let (w, h) = (reader.info().width, reader.info().height);
