@@ -1190,6 +1190,9 @@ _GUIDE_CHAINS = {
 GUIDE_KEYS = ('guide_model', 'guide_fallback_model')
 #: The System profile `/help` speaks as, and seats with MimicGuide here.
 GUIDE_PROFILE = 'mimicguide'
+#: In the System Models file: the PID of the bot owner's listing `/start` hands out as its
+#: ready-made character, picked in `/mod`. A PID, so a rename keeps it; absent is none.
+READY_MADE_KEY = 'ready_made_profile'
 SYSTEM_MODEL_DEFAULTS_BY_PROVIDER = {
     provider: {**dict(zip(DESCRIBER_KEYS, chain)), **dict(zip(CLASSIFIER_KEYS, _CLASSIFIER_CHAINS[provider])),
                **dict(zip(GENERATOR_KEYS, _GENERATOR_CHAINS[provider])),

@@ -1905,6 +1905,18 @@ class MimicCog(EventListeners, commands.Cog):
         # permanently silent by cancelling each round as it started. The delivery guard
         # below is a separate question -- it is about the round's state, not the
         # caller's rank, and it refuses administrators too.
+        # A reply that is all in and only being typed out has nothing to stop: show the rest
+        # now. The round goes on, and a second `/cancel` stops whoever is still to answer.
+        typing = [c["pacer"] for c in session.runtime.in_flight
+                  if c.get("typing_task") and not c["typing_task"].done()
+                  and c["pacer"].source.final is not None and not c["pacer"].hurried]
+        if typing:
+            for pacer in typing:
+                pacer.hurry()
+            await interaction.response.send_message(
+                embed=text_embed("Showing the rest of the reply now."), ephemeral=True)
+            return
+
         if self.session_manager.is_delivering(session):
             await interaction.response.send_message(
                 embed=text_embed("That response has already been generated and is being sent — cancelling now "

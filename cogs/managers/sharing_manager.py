@@ -9,7 +9,7 @@ import traceback
 import discord
 from typing import Dict, List, Any, Optional, Set, Tuple
 from ..utils.user_defaults import apply_defaults, model_slot_defaults, setting_label
-from ..utils.constants import (
+from ..utils.constants import (READY_MADE_KEY, 
     USERS_DIR, defaultConfig, CONTENT_RATING_ADULT, CONTENT_RATING_CAPABILITIES, MODEL_PROVIDERS, PROVIDER_CHOICES, NOT_REGISTERED)
 from .storage_manager import IOManager
 from ..gui.base_components import text_embed
@@ -343,7 +343,10 @@ class SharingManager:
             return False
         # A Library page is a snapshot from when it opened: a listing its owner has since
         # taken down stays on it, Borrow and all, until it is repainted.
-        if is_public_borrow and not (target_pid and self.cog.library._listing(sharer_id, target_pid)):
+        # The `/mod` ready-made pick is the one borrow with no listing: a System profile has none.
+        pick = self.ready_made() if is_public_borrow else None
+        offered = bool(pick) and (pick["owner_id"], pick["original_pid"]) == (sharer_id, target_pid)
+        if is_public_borrow and not offered and not (target_pid and self.cog.library._listing(sharer_id, target_pid)):
             await interaction.followup.send(embed=text_embed("That profile is no longer in the Public Library."), ephemeral=True)
             return False
         def _sync_prepare():
@@ -410,10 +413,6 @@ class SharingManager:
         if mine and current_borrowed and not await self._ask_borrow_defaults(interaction, current_name, mine):
             mine = {}
 
-        # Collected inside the threaded save, read after it: what the borrow arrived
-        # with is not what the library showed, and the user is owed the difference.
-        adjustments: List[Tuple[str, str]] = []
-
         def _sync_save():
             # The source PID, resolved rather than defaulted. This used to fall back to
             # the literal "00000000" -- see _UNKNOWN_SOURCE_PID for what that did to the
@@ -448,8 +447,7 @@ class SharingManager:
             # choosing an OpenRouter default without an OpenRouter key cannot produce
             # a profile that is dead on arrival.
             snapshot_data.update(mine)
-            rescued = self.cog.user_settings._rescue_unusable_models(interaction.user.id, snapshot_data)
-            adjustments.extend(("rescue", k) for k in rescued)
+            self.cog.user_settings._rescue_unusable_models(interaction.user.id, snapshot_data)
 
             # The letter is how the borrow arrived -- 'C' through the Public Library, 'B'
             # through a private share -- and `borrow_origin` reads it. No borrow predates
@@ -489,44 +487,7 @@ class SharingManager:
         if not is_public_borrow:
             await self._reject_share_request(interaction, sharer_id, target_pid, fallback_name)
 
-        await self._report_borrow_adjustments(interaction, desired_name, adjustments)
         return True
-
-    async def _report_borrow_adjustments(self, interaction: discord.Interaction,
-                                         profile_name: str,
-                                         adjustments: List[Tuple[str, str]]):
-        """Tells the borrower which inherited settings did not survive the borrow.
-
-        Silent on the common case, where nothing was changed. It exists for a model
-        slot repointed because its provider is one this user cannot reach, which
-        leaves the profile behaving differently from the one in the library -- and a
-        difference nobody announced reads as the borrow being broken. Their own
-        defaults are not reported: they were asked (`_ask_borrow_defaults`), or it is a first
-        borrow and those are simply how their characters run.
-        """
-        if not adjustments:
-            return
-
-        lines = []
-        rescued = [k for kind, k in adjustments if kind == "rescue"]
-
-        if rescued:
-            named = lambda keys: ", ".join(f"**{setting_label(k)}**" for k in keys)
-            moved = [k for k in rescued if k not in _UNSHIPPED_MODEL_KEYS]
-            emptied = [k for k in rescued if k in _UNSHIPPED_MODEL_KEYS]
-            lines.append(
-                f"⚠️ `{profile_name}` was built around a provider you have no key for."
-                + (f" Repointed to the bot's defaults: {named(moved)}." if moved else "")
-                + (f" Set to None: {named(emptied)}." if emptied else "")
-                + "\nAdd the missing key in `/settings`, then set the models back in "
-                  f"`/profile manage profile_name:{profile_name}`.")
-
-        try:
-            await interaction.followup.send(embed=text_embed("\n\n".join(lines)), ephemeral=True)
-        except Exception:
-            # A borrow that succeeded must not be reported as failed because its
-            # explanatory note could not be delivered.
-            pass
 
     async def _reject_share_request(self, interaction: discord.Interaction, sharer_id: int, target_pid: Optional[str], fallback_name: str, kind: Optional[str] = None):
         """Takes one share off the recipient's queue -- accepted or declined, nobody is told."""
@@ -606,6 +567,30 @@ class SharingManager:
                 recipient_id, lambda s: self._is_share_of(s, owner_id, source_pid, "", "clone"))
         return ok, message
 
+
+    def ready_made_refusal(self, pid: str) -> Optional[str]:
+        """Why the bot owner's `pid` cannot be `/start`'s ready-made character, or None."""
+        owner = int(defaultConfig.DISCORD_OWNER_ID)
+        name = self.cog.profile_manager._get_name_from_pid(owner, pid)
+        if not name:
+            return "You have no profile by that name."
+        index = self.cog.profile_manager._get_user_index(owner)
+        if pid in index.get("system", {}).values():
+            # A borrow finds its source by name, and a personal profile answers first.
+            if name in index.get("personal", {}) or name in index.get("borrowed", {}):
+                return f"Another of your profiles is also called `{name}`, and it would be borrowed instead. Rename one."
+        elif not self.cog.library._listing(owner, pid):
+            return f"`{name}` is neither a System profile nor in the Public Library."
+        return self.cog.content_rating.content_capability(owner, name, "publish")[1]
+
+    def ready_made(self) -> Optional[Dict[str, Any]]:
+        """The `/mod` pick, shaped as a Library entry, while it can still be borrowed."""
+        pid = self.cog.system_models.get(READY_MADE_KEY)
+        if not pid or self.ready_made_refusal(pid):
+            return None
+        owner = int(defaultConfig.DISCORD_OWNER_ID)
+        return {"owner_id": owner, "original_pid": pid,
+                "profile_name": self.cog.profile_manager._get_name_from_pid(owner, pid)}
 
     async def _convert_copy_profile(self, user_id: int, source_name: str, target_name: str, to_system: bool) -> Tuple[bool, str]:
         owner_id = int(defaultConfig.DISCORD_OWNER_ID)

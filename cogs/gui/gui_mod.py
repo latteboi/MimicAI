@@ -1,6 +1,7 @@
 from ..utils.constants import *
 
 import asyncio
+import pathlib
 import re
 import aiohttp
 import time
@@ -767,6 +768,44 @@ _SORTS = {"Servers": ("Newest", "Most sessions", "Most members"),
           "Subscribed Users": ("Newest", "Most used")}
 
 
+def _count_chatters(sm, now: float) -> str:
+    """Who has spoken in the server session logs still on disk: counts only, no ids or text.
+    Decrypts every log, so it runs off the loop and only when asked for. Logs are trimmed
+    and idle ones deleted, so "ever" is a floor. Global Chat is not counted."""
+    last_seen: Dict[str, float] = {}
+    servers: Dict[str, set] = {}
+    unreadable = 0
+    for path in pathlib.Path(SERVERS_DIR).glob("*/sessions/*/*/session_log.json.gz"):
+        hot_path = path.with_name("session_log.hot.json.gz")
+        try:
+            cold = sm._decode_session_file(path)
+            hot = sm._decode_session_file(hot_path) if hot_path.exists() else None
+            log, _ = sm._reconcile_log_segments(cold, hot)
+        except Exception:
+            unreadable += 1
+            continue
+        for turn in log or ():
+            user = str(turn.get("speaker_pid", ""))
+            if not turn.get("is_user") or not user.isdigit():
+                continue
+            # Dated by the message's snowflake; a whisper has none and counts as undated.
+            sent = max((discord.utils.snowflake_time(m).timestamp()
+                        for m in turn.get("message_ids") or ()), default=0)
+            last_seen[user] = max(sent, last_seen.get(user, 0))
+            servers.setdefault(path.parents[3].name, set()).add(user)
+
+    registered = {str(row[0]) for row in _scan_users() if row[1]}
+    recent = lambda days: sum(now - seen <= days * 86400 for seen in last_seen.values())
+    per_server = ", ".join(map(str, sorted(map(len, servers.values()), reverse=True)))
+    return (f"**People who have chatted:** `{len(last_seen)}`\n"
+            f"In the last 30 days `{recent(30)}` · last 7 days `{recent(7)}`\n"
+            f"Of them registered `{len(last_seen.keys() & registered)}` of `{len(registered)}` registered\n"
+            f"**Servers with any chat:** `{len(servers)}`\n"
+            f"Chatters in each: {per_server[:3000] or 'none'}"
+            + (f"\nLogs that would not read: `{unreadable}`" if unreadable else "")
+            + "\n-# From session logs still kept, so a minimum. Global Chat is not counted.")
+
+
 class ModCuratedModelsModal(ui.Modal, title="Subscription Models"):
     """The text models every MimicAI subscription runs, one OpenRouter ID a line, in order:
     System Models' Swap model on its Subscription Models tab. Kept as the tab's `models`
@@ -820,6 +859,39 @@ class ModFindModal(ui.Modal, title="Find by ID"):
                 "or holds data for, a session's channel, or a user it knows."), ephemeral=True)
             return
         await self.parent_view.open_detail(i, *found)
+
+
+class ModReadyMadeModal(ui.Modal, title="Ready-Made Character"):
+    name_input = ui.TextInput(label="Your profile's name (blank for none)", required=False,
+                              max_length=100)
+
+    def __init__(self, cog):
+        super().__init__()
+        self.cog = cog
+        pid = cog.system_models.get(READY_MADE_KEY)
+        if pid:
+            owner = int(defaultConfig.DISCORD_OWNER_ID)
+            self.name_input.default = cog.profile_manager._get_name_from_pid(owner, pid)
+
+    async def on_submit(self, i: discord.Interaction):
+        owner = int(defaultConfig.DISCORD_OWNER_ID)
+        name = self.name_input.value.strip().lower()
+        if not name:
+            self.cog.system_models.pop(READY_MADE_KEY, None)
+            text = "`/start` now hands out the Library's most borrowed character."
+        else:
+            pid = self.cog.profile_manager._get_pid_from_name(owner, name)
+            index = self.cog.profile_manager._get_user_index(owner)
+            # Converting leaves both: the System one is meant, and the refusal says to rename.
+            pid = index.get("system", {}).get(name, pid)
+            refusal = self.cog.sharing.ready_made_refusal(pid) if pid else "You have no profile by that name."
+            if refusal:
+                await i.response.send_message(embed=text_embed(refusal), ephemeral=True)
+                return
+            self.cog.system_models[READY_MADE_KEY] = pid
+            text = f"`/start` now hands out `{name}`."
+        self.cog.server_manager._save_system_models()
+        await i.response.send_message(embed=text_embed(text), ephemeral=True)
 
 
 class ModStatsView(ModBaseView):
@@ -974,6 +1046,16 @@ class ModStatsView(ModBaseView):
         if category == "Overview":
             self._add_find_button(1)
             self._add_wipe_button(1)
+
+            async def chatters_cb(i: discord.Interaction):
+                await i.response.defer(ephemeral=True, thinking=True)
+                text = await asyncio.to_thread(_count_chatters, self.cog.session_manager, time.time())
+                await i.followup.send(embed=text_embed(text), ephemeral=True)
+            add_button(self, "Count Chatters", chatters_cb, row=1, emoji="💬")
+
+            async def ready_cb(i: discord.Interaction):
+                await i.response.send_modal(ModReadyMadeModal(self.cog))
+            add_button(self, "Ready-Made Character", ready_cb, row=1, emoji="🎭")
             return
 
         rows = self._rows()

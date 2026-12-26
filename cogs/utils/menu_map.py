@@ -54,7 +54,7 @@ _STATIC_DASHBOARDS = [
                 "Step 2 Add your API key: Get a key (link), Paste key (made your Personal key), "
                 "with the Subscription, Choose a tier (the tiers, then Stripe; a purchase becomes Personal, and is assigned to this server where you run it); "
                 "servers you administer, ticked in a paged dropdown and saved as ticked",
-                "Step 3 Get a character: Start with a ready-made character (borrows the Library's most borrowed), Browse Library or Generate one (after step 1)",
+                "Step 3 Get a character: Start with a ready-made character (borrows the bot owner's pick, else the Library's most borrowed), Browse Library or Generate one (after step 1)",
                 "Step 4 Add it to this channel: opens the cast editor (administrators, or Open casting); once it is in the cast, just talk in the channel",
                 "Refresh re-probes; Guide opens the manual (/help → Docs) at the current step's page",
             ]),

@@ -36,7 +36,8 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from ..utils.constants import (BOT_PERMISSIONS, CAST_POLICY_OPEN, CHILD_BOT_PERMISSIONS,
                                DEFAULT_CAST_POLICY, MODEL_PROVIDERS, PROVIDER_CHOICES,
-                               PROVIDER_NONE, PROVIDER_SUBSCRIPTION, TOPGG_LINKS, defaultConfig)
+                               PROVIDER_NONE, PROVIDER_SUBSCRIPTION, TOPGG_LINKS,
+                               defaultConfig)
 from ..utils import openrouter_signin
 from ..utils.user_defaults import offered_providers
 from ..managers.subscriptions import ACTIVE, tier_name
@@ -957,11 +958,13 @@ class StartWizardView(KeyScopeMixin, PanelView):
         await self._repaint()
 
     async def _act_ready_made(self, interaction: discord.Interaction):
-        """One press to a character: the Library's most borrowed that is neither yours nor held."""
+        """One press to a character: the bot owner's pick, else the Library's most borrowed --
+        neither yours nor held."""
         from .gui_hub import BORROW_TERMS, HubPublicLibraryView
         await interaction.response.defer()
         shelf = HubPublicLibraryView(self.cog, interaction)  # opens most borrowed first
-        entry = next((p for p in shelf.filtered_list
+        pick = self.cog.sharing.ready_made()
+        entry = next((p for p in ([pick] if pick else []) + shelf.filtered_list
                       if p['owner_id'] != self.user_id and not shelf._has_borrowed(p)), None)
         if entry is None:
             await self._report(interaction, "The Library has no character left for you to borrow. "

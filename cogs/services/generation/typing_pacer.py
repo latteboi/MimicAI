@@ -425,7 +425,13 @@ class TypingPacer:
         self.bare = True
         #: The status line under the last message (`footnote`), if one shows.
         self._footnote: Optional[str] = None
+        #: `/cancel` on a finished reply: the rest is shown in the next write.
+        self.hurried = False
         self.limit = PROFILE_MESSAGE_MAX_LENGTH - typing_cursor_cost(pace.cursor, pace.emoji)
+
+    def hurry(self) -> None:
+        self.hurried = True
+        self.source.changed.set()
 
     async def run(self) -> List[Any]:
         """Types the reply out; the messages it is in. Cancelled (a `/cancel`), it shows
@@ -460,7 +466,8 @@ class TypingPacer:
                              else source.target())
             now = clock()
             units, before = _timed(units, target, now, pace, before), target
-            n = len(target) if self.at_once else _revealed(units, target, now, pace.word)
+            n = (len(target) if self.at_once or (whole and self.hurried)
+                 else _revealed(units, target, now, pace.word))
             done = whole and n >= len(target)
             wanted = target[:n] != self.shown or (done and not self.bare)
             if wanted and (last_write is None or now >= last_write + self.edit_seconds):
@@ -482,7 +489,9 @@ class TypingPacer:
             if source.epoch == epoch and source.final is None:
                 await sleep(_IDLE_GATHER)
             return
-        while (left := due - clock()) > 0 and source.epoch == epoch:
+        # A `hurry` ends this wait once; the wait for the edit interval that follows it holds.
+        hurried = self.hurried
+        while (left := due - clock()) > 0 and source.epoch == epoch and self.hurried == hurried:
             await sleep(min(left, _TAKE_BACK_CHECK))
 
     async def _render(self, text: str, final: bool) -> None:
