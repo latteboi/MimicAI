@@ -2575,8 +2575,8 @@ ROUND_EXEMPT_USER_CHARS = 100_000
 # A round opened by someone talking waits, placeholder already up, until the channel has
 # been quiet this long, so "hey" / "wait" / "actually..." is answered once rather than
 # "hey" alone and then the rest. Every new message restarts the wait, up to the cap, so a
-# channel that never goes quiet still gets rounds. Someone the round answers, typing, can
-# hold it longer, to the typing cap. A session's Settle Window overrides each one sparsely
+# channel that never goes quiet still gets rounds. Someone typing can hold any turn of any
+# round, whatever started it, to the typing cap. A session's Settle Window overrides each one sparsely
 # (`SessionManager.settle_window`); these are the shipped values it falls back to.
 ROUND_SETTLE_SECONDS = 3.0
 ROUND_SETTLE_MAX_SECONDS = 8.0

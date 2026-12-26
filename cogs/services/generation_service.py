@@ -724,27 +724,32 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
     #: How often a settling round looks at the queue and the typers.
     SETTLE_POLL_SECONDS = 0.25
 
-    async def _settle_round(self, session: Session, handoff: bool = False,
-                            triggers=()) -> None:
-        """Wait until the channel has settled, per the session's Settle Window.
+    @staticmethod
+    def _is_talk(trigger) -> bool:
+        """Whether a trigger is something a person said: a message, a reply or an @."""
+        return isinstance(trigger, discord.Message) or (
+            isinstance(trigger, tuple) and trigger[0] in ('reply', 'child_mention'))
+
+    async def _settle_round(self, session: Session, typing_only: bool = False) -> None:
+        """Wait until the channel has settled, per the session's Settle Window. Asked before
+        every turn of every round, whatever started it.
 
         Holds while the channel has not been quiet for the quiet gap (each message
-        restarts it, up to the maximum wait), or while the round's typer is still typing
-        (up to the typing wait). Both caps count from here, and whichever is longer bounds
-        the whole wait. The typer is whichever of the round's authors (`triggers`) has
-        been typing longest when one is first seen -- anyone, in a round nobody started --
-        and stays the only one: a chatty channel cannot pass the hold along, and someone
-        else typing is not a follow-up to this round. The listener drops a typer's entry
-        when their message lands, which is the only way to learn they stopped.
+        restarts it, up to the maximum wait), or while the typer is still typing (up to
+        the typing wait). Both caps count from here, and whichever is longer bounds the
+        whole wait. The typer is whoever has been typing longest when one is first seen,
+        and stays the only one: a chatty channel cannot pass the hold along. Anyone counts,
+        not the round's authors alone: that left out whoever joined mid-round, and everyone
+        but the presser of a 🍿. The listener drops a typer's entry when their message
+        lands, which is the only way to learn they stopped.
 
-        `handoff` is the turn between one speaker and the next. The channel has had the
-        last reply's whole generation to go quiet, so only a typer holds it, and nobody
-        typing waits not at all; once one has, it settles as a round does.
+        `typing_only` is a turn with no new message to let settle: a handoff, or a round
+        opened by a press, `/continue`, proactivity or a game beat. Nobody typing waits not
+        at all; once one has, it settles as a round does.
         """
         quiet, burst_cap, typing_cap = self.cog.session_manager.settle_window(session)
-        if handoff and not typing_cap:
+        if typing_only and not typing_cap:
             return
-        authors = {a for t in triggers if (a := self._first_human_author((t,)))}
         queue = session.runtime.task_queue
         start = quiet_since = time.monotonic()
         seen = queue.qsize()
@@ -754,10 +759,10 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
             if queue.qsize() != seen:
                 seen, quiet_since = queue.qsize(), now
             typers = {uid: first for uid, (first, last) in (session.runtime.typing or {}).items()
-                      if now - last < TYPING_HOLD_SECONDS and (uid in authors or not authors)}
+                      if now - last < TYPING_HOLD_SECONDS}
             if anchor is None and typers:
-                anchor = min(typers, key=typers.get)
-            settling = ((anchor is not None or not handoff)
+                anchor = min(typers, key=lambda uid: typers[uid])
+            settling = ((anchor is not None or not typing_only)
                         and now - quiet_since < quiet and now - start < burst_cap)
             held = anchor in typers and now - start < typing_cap
             if not (settling or held):
@@ -1053,38 +1058,50 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                     # A burst settles into this round behind the placeholder, not ahead of
                     # it (`_settle_round`). Who speaks was rolled on what had arrived,
                     # as for a message landing mid-round; the rest is read as this round's
-                    # history. Polled, not pulled, so a /cancel meanwhile drains it. A
-                    # reaction, /continue or a game beat is the whole of what it asks for.
+                    # history. Polled, not pulled, so a /cancel meanwhile drains it. With
+                    # nothing said in the batch (a press, /continue, a game beat) only
+                    # someone typing is waited for. The whole batch is asked, not its
+                    # first trigger: a message behind a press settles like any.
                     # The whole batch is filtered again, not just what came late: the
                     # message that opened the round can be deleted while it settles, and
                     # a round left with nothing to answer ends here, the finally below
                     # taking its placeholder down.
-                    if isinstance(initial_trigger, discord.Message) or (
-                            isinstance(initial_trigger, tuple)
-                            and initial_trigger[0] in ('reply', 'child_mention')):
-                        queue = session.runtime.task_queue
+                    talk = any(self._is_talk(t) for t in all_triggers_for_round)
+                    queue = session.runtime.task_queue
+                    if talk:
                         ahead = self._look_ahead(
                             session, session_type, channel, all_triggers_for_round, first_participant,
                             starting_profile_override, len(profile_order), recent_processed_ids)
-                        await self._await_with_status(
-                            self._settle_round(session, triggers=all_triggers_for_round), STATUS_THINKING,
-                            channel, first_participant, pending_state_container)
-                        late = []
-                        while not queue.empty():
-                            late.append(queue.get_nowait())
-                        all_triggers_for_round = self.cog.session_manager.withdraw_cancelled_triggers(
-                            session, all_triggers_for_round + late)
-                        if not all_triggers_for_round:
-                            continue
-                        if all_triggers_for_round != ahead.triggers:
-                            ahead.drop_search()  # a follow-up, or one withdrawn: ask again below
-                        # A reply or wakeword that landed while it settled calls its seat as one
-                        # landing mid-round does: the next turn, the first one's placeholder being
-                        # up. Drained here, the handoff's own read never sees it.
-                        called = self._user_called_seat(
-                            session, [t for t in late if t in all_triggers_for_round])
-                        if called is not None and called != profile_order[0]:
-                            self._give_next_turn(session, channel, profile_order, 0, called, capped=False)
+                    await self._await_with_status(
+                        self._settle_round(session, typing_only=not talk), STATUS_THINKING,
+                        channel, first_participant, pending_state_container)
+                    opened_by, late = all_triggers_for_round, []
+                    while not queue.empty():
+                        late.append(queue.get_nowait())
+                    all_triggers_for_round = self.cog.session_manager.withdraw_cancelled_triggers(
+                        session, opened_by + late)
+                    if not talk:
+                        # Such a round takes in what was said while it waited and nothing
+                        # else: a second press or a game beat goes back for its own round.
+                        came = [t for t in all_triggers_for_round if not any(t is o for o in opened_by)]
+                        all_triggers_for_round = [
+                            t for t in all_triggers_for_round if any(t is o for o in opened_by)]
+                        for t in self._defer_reactions(session, came):
+                            if self._is_talk(t):
+                                all_triggers_for_round.append(t)
+                            else:
+                                queue.put_nowait(t)
+                    if not all_triggers_for_round:
+                        continue
+                    if ahead and all_triggers_for_round != ahead.triggers:
+                        ahead.drop_search()  # a follow-up, or one withdrawn: ask again below
+                    # A reply or wakeword that landed while it settled calls its seat as one
+                    # landing mid-round does: the next turn, the first one's placeholder being
+                    # up. Drained here, the handoff's own read never sees it.
+                    called = self._user_called_seat(
+                        session, [t for t in late if t in all_triggers_for_round])
+                    if called is not None and called != profile_order[0]:
+                        self._give_next_turn(session, channel, profile_order, 0, called, capped=False)
 
                 # Runs for an empty order too: a message nobody answers is still part of
                 # the conversation the next round reads.
@@ -2533,10 +2550,10 @@ class GenerationService(HeartbeatMixin, PromptBuilderMixin, DeliveryMixin, Regen
                 rnd.pending_state_container = await self._open_turn_feedback(
                     session, channel, next_p)
 
-                # Someone who began typing while this seat was writing is waited
+                # Anyone who began typing while this seat was writing is waited
                 # for behind the next placeholder, as the round's opening is.
                 await self._await_with_status(
-                    self._settle_round(session, handoff=True, triggers=rnd.all_triggers_for_round),
+                    self._settle_round(session, typing_only=True),
                     STATUS_THINKING,
                     channel, next_p, rnd.pending_state_container)
 

@@ -420,16 +420,17 @@ channel. Its shape:
    lazily validates every participant (once per distinct owner, not once per participant —
    that scan decrypts profile files).
 2. **Block on the queue.** `session.runtime.task_queue.get()` waits for a trigger.
-3. **Batch.** Everything already queued is drained into one round, and a round someone's
-   message opens then waits behind its placeholder (step 5) for the channel to go quiet
+3. **Batch.** Everything already queued is drained into one round, and a round with
+   a message in it then waits behind its placeholder (step 5) for the channel to go quiet
    (`ROUND_SETTLE_SECONDS`, capped at `ROUND_SETTLE_MAX_SECONDS`) and drains again — so a
    burst produces one reply, not one to its first message and another to the rest, and the
    reply lands below the burst (delivery replaces the placeholder with a fresh message).
    Who speaks is rolled before the wait. The wait is not idle: `_look_ahead` runs the intake
    on a copy of the session and starts the text files, links and web search, which the round
    then picks up; a follow-up keeps the reading and has the search asked again. Messages arriving mid-round are drained
-   again at each handoff, after a typing-only `_settle_round(handoff=True)` that waits for
-   anyone the round answers who began typing while the last seat wrote. Every drain goes through `withdraw_cancelled_triggers`, which drops
+   again at each handoff, after `_settle_round(typing_only=True)`, which waits only if someone is
+   typing -- anyone, whether or not the round answers them. A round with no message in it (a press,
+   `/continue`, proactivity, a game beat) opens with the same typing-only wait. Every drain goes through `withdraw_cancelled_triggers`, which drops
    reactions pulled back and messages deleted while they waited, and keeps what it took in
    `runtime.in_hand` so `/cancel` can log those messages unanswered (`log_unanswered`); a round left with nothing
    ends there. The round's messages are exempt from STM only up to
