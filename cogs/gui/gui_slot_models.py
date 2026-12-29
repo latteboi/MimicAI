@@ -36,7 +36,7 @@ class _SlotPairView(ModelPickerMixin, PanelView):
     _KEYS: Tuple[Tuple[str, str], Tuple[str, str]]
     _TITLE = ""
     _DESCRIPTION = ""
-    _FOOTER = "✏️ chosen for this session · changes save as you make them"
+    _FOOTER = "✏️ chosen for this session · saves as you choose"
     #: Who the pair belongs to, for the Ollama refusal: "The AI Director".
     _SUBJECT = ""
 
@@ -134,16 +134,16 @@ class _SlotPairView(ModelPickerMixin, PanelView):
 
     def _build_view(self):
         self.clear_items()
+        self._clear_panel()
         self._settle_api()
 
-        row = 0
+        lead = []
         if self._shows_openrouter_browse():
-            self._add_openrouter_browse_select(row)
-            row += 1
-        for key, wording in self._KEYS:
-            self.add_item(self.GenericModelSelect(
-                f"Select {wording} Model...", self._create_model_options(self._value(key), key), row, key))
-            row += 1
+            lead.append(self.lift(self._add_openrouter_browse_select(0)))
+        model_rows = {f"{wording}{' ✏️' if self._chosen(key) else ''}": ui.ActionRow(self.GenericModelSelect(
+            f"Select {wording} Model...", self._create_model_options(self._value(key), key), 0, key))
+            for key, wording in self._KEYS}
+        row = 0
 
         self._add_api_buttons(row=row)
         self._add_buttons(row)
@@ -157,6 +157,7 @@ class _SlotPairView(ModelPickerMixin, PanelView):
         add_button(self, "Reset to Default", reset_cb, row=row,
                    disabled=not any(self._chosen(key) for key, _wording in self._KEYS))
         add_button(self, "◀ Back", self._back, row=row)
+        self._settle_panel(lead, model_rows)
 
 
 class _SessionPairView(_SlotPairView):
@@ -249,7 +250,7 @@ class _SessionPairView(_SlotPairView):
 
         lit = any(self._settings().get(key) is not None
                   for pair in THINKING_SLOT_KEYS["response"].values() for key in pair)
-        add_button(self, "Thinking\u2026", think_cb, row=row,
+        self._think_button = add_button(self, "Thinking\u2026", think_cb, row=row,
                    style=discord.ButtonStyle.blurple if lit else discord.ButtonStyle.secondary)
 
 
@@ -291,9 +292,8 @@ class DirectorModelView(_SessionPairView):
 
     _KEYS = (("director_model", "Primary"), ("director_fallback_model", "Fallback"))
     _TITLE = "AI Director Model"
-    _DESCRIPTION = ("The model that writes the Director's note for each proactive round, and the "
-                    "one tried when it fails. Until you choose, they are the Director's own defaults "
-                    "for the session owner's provider. Its switch is on the Proactivity page.")
+    _DESCRIPTION = ("Writes the Director's note for each proactive round. The Director is switched "
+                    "on under Proactivity.")
     _SUBJECT = "The AI Director"
     _SESSION_KEY = "proactivity"
     _THINKING_SLOT = "director"
@@ -331,9 +331,7 @@ class CriticModelView(_SessionPairView):
 
     _KEYS = (("critic_model", "Primary"), ("critic_fallback_model", "Fallback"))
     _TITLE = "Critic Model"
-    _DESCRIPTION = ("The model that reads each reply in Full mode, and the one tried when "
-                    "it fails. Until you choose, they are the critic's own defaults for the session "
-                    "owner's provider. Unused in Off and Lexical.")
+    _DESCRIPTION = "Reads each reply in Full mode. Unused in Off and Lexical."
     _SUBJECT = "The critic"
     _SESSION_KEY = "critic"
     _THINKING_SLOT = "critic"
@@ -354,9 +352,7 @@ class CompactionModelView(_SessionPairView):
     #: Where each key is kept in `session['compaction']`.
     _STORED = {"compaction_model": "model", "compaction_fallback_model": "fallback_model"}
     _TITLE = "Synopsis Summariser Model"
-    _DESCRIPTION = ("The model that folds old turns into the session synopsis, and the one tried "
-                    "when it fails. Until you choose, they are the synopsis's own defaults for "
-                    "the session owner's provider.")
+    _DESCRIPTION = "Folds old turns into the session synopsis."
     _SUBJECT = "The session synopsis"
     _SESSION_KEY = "compaction"
     _THINKING_SLOT = "compaction"
@@ -388,10 +384,9 @@ class TrainingAnalysisView(_SlotPairView):
 
     _KEYS = (("training_analysis_model", "Primary"), ("training_analysis_fallback_model", "Fallback"))
     _TITLE = "Analyse Training Examples"
-    _DESCRIPTION = ("Writes a style guide from this profile's newest training examples, shown "
-                    "under Training \u2192 Style Guide. The models are this profile's Training "
-                    "Analysis models, also under Models.")
-    _FOOTER = "✏️ chosen for this profile · changes save as you make them"
+    _DESCRIPTION = ("Writes a style guide from your newest training examples, shown under "
+                    "Training \u2192 Style Guide. Same models as Models \u2192 Training Analysis.")
+    _FOOTER = "✏️ chosen for this profile · saves as you choose"
     _SUBJECT = "Training analysis"
 
     def __init__(self, cog, parent: 'DataManageView'):
@@ -436,7 +431,7 @@ class TrainingAnalysisView(_SlotPairView):
                                              parent_model_view=self)
             await i.response.edit_message(**view._render())
 
-        add_button(self, "Thinking\u2026", think_cb, row=row)
+        self._think_button = add_button(self, "Thinking\u2026", think_cb, row=row)
 
     async def _back(self, i: discord.Interaction):
         await self.parent._show(i)

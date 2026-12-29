@@ -44,7 +44,7 @@ from ..services.api.openrouter_catalogue import (
     AUTHOR_PREFIX, BROWSE_CHEAPEST, BROWSE_POPULAR, BROWSE_TRENDING, Provider,
 )
 from ..services.api.openrouter_endpoints import (
-    ENDPOINT_FILTERS, ENDPOINT_SORTS, filter_endpoints, host_details, host_line, host_prices,
+    BEST_ENDPOINT, ENDPOINT_FILTERS, ENDPOINT_SORTS, filter_endpoints, host_details, host_line, host_prices,
     option_description, option_label, rank_endpoints, served_under_deny, sort_endpoints, why_best)
 from ..services.api.google_rest import voice_id_of
 from ..utils.discord_cdn import is_web_url
@@ -3278,6 +3278,41 @@ class ModelPickerMixin(ReportErrorMixin):
     `_get_selection_feedback_message`, and `_ollama_host_url`.
     """
 
+    #: (the button a picker may set, its words, the embed field saying where it stands).
+    _BESIDE = (("_hosts_button", "Hosts", "Pinned Hosts"), ("_tier_button", "Google Tier", None),
+               ("_think_button", "Thinking", "Thinking"),
+               ("_fallback_button", "Fallback Indicator", "Fallback Indicator"))
+
+    def _clear_panel(self):
+        """Ahead of a rebuild: no rows and no buttons held for the panel."""
+        self._panel_parts = None
+        for name, _label, _field in self._BESIDE:
+            setattr(self, name, None)
+
+    def _settle_panel(self, lead: list, model_rows: Dict[str, ui.ActionRow]):
+        """Puts the pickers inside the panel: `lead` rows under the heading, each slot's
+        dropdown under its field, and the buttons beside their own lines."""
+        buttons = [(label, self.lift(getattr(self, name)), field)
+                   for name, label, field in self._BESIDE if getattr(self, name) is not None]
+        self._panel_parts = (lead, model_rows, buttons)
+        self.framed(self.embed())
+
+    def framed(self, embed: discord.Embed, *, note: Optional[str] = None, **kwargs):
+        if getattr(self, "_panel_parts", None) is None:
+            return super().framed(embed, note=note, **kwargs)
+        lead, model_rows, buttons = self._panel_parts
+        fields = {f.name: f.value for f in embed.fields}
+        beside, skip = [], []
+        for label, button, field in buttons:
+            value = fields.get(field)
+            skip.append(field)
+            if label == "Thinking" and beside:
+                beside.append(None)
+            beside.append((f"**{label}**" + ("" if value is None else
+                           f"\n{value}" if "\n" in value else f": {value}"), button))
+        return self.compose_fields(embed, lead=lead, under=model_rows, beside=beside,
+                                   skip=skip, note=note)
+
     def _get_top_models(self, provider: str, target_config_key: str) -> List[str]:
         host = self._ollama_host_url() if provider == 'ollama' else None
         return self.cog.api_service.get_top_models(provider, target_config_key, ollama_host=host)
@@ -3406,6 +3441,7 @@ class ModelPickerMixin(ReportErrorMixin):
 
         select.callback = callback
         self.add_item(select)
+        return select
 
     def _picker_render(self) -> Dict[str, Any]:
         """Edit kwargs for this picker's own message.
@@ -3579,6 +3615,7 @@ class ModelPickerMixin(ReportErrorMixin):
 
         select.callback = callback
         self.add_item(select)
+        return select
 
     async def _turn_openrouter_page(self, interaction: discord.Interaction, attr: str, value: str):
         """Previous, next or jump, for either paged dropdown; `attr` names whose page it is."""
@@ -3879,7 +3916,7 @@ class ModelPickerMixin(ReportErrorMixin):
             view = view_cls(self, dict(zip(models, fetched)))
             await i.edit_original_response(**view._render())
 
-        add_button(self, "Hosts…", hosts_cb, row=row,
+        self._hosts_button = add_button(self, "Hosts…", hosts_cb, row=row,
                    style=discord.ButtonStyle.blurple if lit else discord.ButtonStyle.secondary)
 
     #: Button colour per Google tier. `None` is not in it: it means "this screen is not
@@ -3910,7 +3947,7 @@ class ModelPickerMixin(ReportErrorMixin):
             self._set_google_tier(self._next_service_tier(current))
             self._build_view()
             await i.response.edit_message(**self._picker_render())
-        add_button(self, f"Tier: {wording}", tier_cb, style=style, row=row)
+        self._tier_button = add_button(self, f"Tier: {wording}", tier_cb, style=style, row=row)
 
     def _current_google_tier(self):
         """Overridden, with `_set_google_tier`, by each screen with no profile to read."""
@@ -4023,16 +4060,12 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
         recognisably the same screen.
         """
         data = self._get_current_profile_data()
-        wording = next((lbl for value, lbl, _ in self._CATEGORY_LABELS if value == self.category),
-                       self.category.title())
-        e = discord.Embed(title="Models", colour=discord.Colour.blurple())
-        note = self._get_selection_feedback_message()
-        e.description = f"**{wording}**" + (f"\n{note}" if note else "")
+        e = discord.Embed(title=f"Models \u00b7 {self.profile_name}", colour=discord.Colour.blurple())
+        e.description = self._get_selection_feedback_message()
 
         if self.view_mode == 'subscription':
             if self._subscription_curated():
-                e.description += ("\n-# These run wherever a MimicAI subscription pays for this "
-                                  "profile. Its own models run everywhere else.")
+                e.description += "\n-# Used where a MimicAI subscription pays; your own models elsewhere."
                 for key, wording_slot, runs in self._subscription_slots(data):
                     if runs or self._allows_no_fallback(key):
                         e.add_field(name=wording_slot, inline=True,
@@ -4055,7 +4088,7 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
                 tag = (resolve_openrouter_endpoint(data, self.strip_prefix(value))
                        if str(value).startswith("OPENROUTER/") else None)
                 if tag:
-                    pins.append(f"{slot_wording}: `{tag}`")
+                    pins.append(f"{slot_wording}: `{'Best' if tag == BEST_ENDPOINT else tag}`")
             if pins:
                 e.add_field(name="Pinned Hosts", value="\n".join(pins), inline=True)
 
@@ -4070,40 +4103,37 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
 
         self._add_openrouter_details(e, [(wording_slot, data.get(key, default))
                                          for key, wording_slot, default in self._CATEGORY_KEYS[self.category]])
-        e.set_footer(text=f"{self.profile_name} \u00b7 changes save as you make them")
+        e.set_footer(text="Saves as you choose")
         return e
 
     def _build_view(self):
         self.clear_items()
+        self._clear_panel()
+        #: slot wording -> the row its dropdown sits in, under its line.
+        model_rows: Dict[str, ui.ActionRow] = {}
         data = self._get_current_profile_data()
         self._settle_api()
 
-        self._add_category_select(0)
-
-        # OpenRouter takes a Browse row, which pushes the model rows down one and the
-        # buttons onto the bottom row with Thinking: four buttons, inside Discord's five.
-        browsing = self._shows_openrouter_browse()
-        if browsing:
-            self._add_openrouter_browse_select(1)
-        first_model_row = 2 if browsing else 1
-        button_row = 4 if browsing else 3
+        lead = [self.lift(self._add_category_select(0))]
+        if self._shows_openrouter_browse():
+            lead.append(self.lift(self._add_openrouter_browse_select(1)))
 
         if self.view_mode == 'subscription':
             # Only what the subscription runs; a category it doesn't has no dropdowns. A
             # Fallback set to None runs nothing and keeps its dropdown, to be set again.
             curated = bool(self._subscription_curated())
-            for offset, (key, wording, runs) in enumerate(self._subscription_slots(data)):
+            for key, wording, runs in self._subscription_slots(data):
                 if runs or (curated and self._allows_no_fallback(key)):
-                    self.add_item(self.GenericModelSelect(
+                    model_rows[wording] = ui.ActionRow(self.GenericModelSelect(
                         f"Select {wording} Model...",
-                        self._create_model_options(runs, key), offset + first_model_row, key))
+                        self._create_model_options(runs, key), 0, key))
         else:
-            for offset, (key, wording, default) in enumerate(self._CATEGORY_KEYS[self.category]):
-                self.add_item(self.GenericModelSelect(
+            for key, wording, default in self._CATEGORY_KEYS[self.category]:
+                model_rows[wording] = ui.ActionRow(self.GenericModelSelect(
                     f"Select {wording} Model...",
-                    self._create_model_options(data.get(key, default), key), offset + first_model_row, key))
+                    self._create_model_options(data.get(key, default), key), 0, key))
 
-        self._add_api_buttons(row=button_row)
+        self._add_api_buttons(row=0)
 
         if self.category == 'response':
             show_fb = data.get("show_fallback_indicator", True)
@@ -4111,9 +4141,10 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
                 self._save_changes("show_fallback_indicator", not show_fb)
                 self._build_view()
                 await i.response.edit_message(**self._picker_render())
-            add_button(self, f"Fallback Indicator: {'ON' if show_fb else 'OFF'}", fallback_cb,
-                       style=discord.ButtonStyle.success if show_fb else discord.ButtonStyle.secondary,
-                       row=button_row)
+            self._fallback_button = add_button(
+                self, f"Fallback Indicator: {'ON' if show_fb else 'OFF'}", fallback_cb,
+                style=discord.ButtonStyle.success if show_fb else discord.ButtonStyle.secondary,
+                row=1)
 
         # Choosing a model and choosing how hard it thinks are one decision, and the
         # thinking picker is keyed on the same four slots this dropdown names -- so it
@@ -4127,8 +4158,8 @@ class SingleProfileModelView(ModelPickerMixin, PanelView):
                     slot=self.category, is_borrowed=self.is_borrowed,
                     user_id=self.user_id, parent_model_view=self)
                 await i.response.edit_message(**view._render())
-            add_button(self, "Thinking\u2026", think_cb, style=discord.ButtonStyle.secondary,
-                       row=4)
+            self._think_button = add_button(self, "Thinking\u2026", think_cb, row=2)
+        self._settle_panel(lead, model_rows)
 
     def _pinnable_slots(self) -> List[tuple]:
         """(config key, wording, stored value) for each slot on this tab a pin could reach."""
@@ -4168,11 +4199,14 @@ class OpenRouterHostView(PanelView):
     _AUTO = "__auto__"
     #: Offered by the bulk screen only: "leave each profile's pin for this model alone".
     _UNCHANGED = "__unchanged__"
+    #: Whether a pin may be Best, resolved at each request. Off where the pin is read as a
+    #: host tag (/mod).
+    _OFFERS_BEST = True
 
     _TIMEOUT = 300
-    #: Hosts per page of the dropdown: 25 options less three of navigation, Auto and the one
-    #: that shows a pin the filters hide. The bulk screen adds Unchanged, so takes one fewer.
-    _HOSTS_PER_PAGE = 20
+    #: Hosts per page of the dropdown: 25 options less three of navigation, Auto, Best and the
+    #: one that shows a pin the filters hide. The bulk screen adds Unchanged, so takes one fewer.
+    _HOSTS_PER_PAGE = 19
 
     def __init__(self, parent: 'SingleProfileModelView', listings: Dict[str, Any]):
         super().__init__(timeout=self._TIMEOUT)
@@ -4214,8 +4248,13 @@ class OpenRouterHostView(PanelView):
 
     def _head_options(self, chosen: str) -> List[discord.SelectOption]:
         """The options above the hosts."""
-        return [discord.SelectOption(label="Auto", value=self._AUTO, default=chosen == self._AUTO,
-                                     description="Let OpenRouter choose.")]
+        options = [discord.SelectOption(label="Auto", value=self._AUTO, default=chosen == self._AUTO,
+                                        description="Let OpenRouter choose.")]
+        if self._OFFERS_BEST:
+            options.append(discord.SelectOption(
+                label="Best", value=BEST_ENDPOINT, default=chosen == BEST_ENDPOINT,
+                description="Picked at each reply from price, speed and uptime, 8-bit first."))
+        return options
 
     def _no_host(self, value) -> tuple:
         """(embed text, dropdown reason) for a slot holding no OpenRouter model."""
@@ -4228,13 +4267,14 @@ class OpenRouterHostView(PanelView):
                 "so there is no host to choose.", "not an OpenRouter model")
 
     def _intro(self) -> str:
-        return ("Pin a model to one OpenRouter host. It is tried first, and if it fails OpenRouter "
-                "routes as usual. A model left on Auto goes wherever OpenRouter chooses.\n"
-                "-# Find Best Hosts picks one for each model from price, speed and uptime, "
-                "within the data policy.")
+        return ("Pin a model to one host. If it fails, OpenRouter tries others.\n"
+                + ("-# **Best** picks again at each reply on price, speed and uptime, within the data "
+                   "policy; 4-bit only if nothing finer passes. **Find Best Hosts** sets every model "
+                   "here to Best." if self._OFFERS_BEST else
+                   "-# **Find Best Hosts** picks on price, speed and uptime, within the data policy."))
 
     def _footer(self) -> str:
-        return f"{self.parent.profile_name} · changes save as you make them"
+        return f"{self.parent.profile_name} · saves as you choose"
 
     @staticmethod
     def _model_id(value) -> Optional[str]:
@@ -4246,7 +4286,7 @@ class OpenRouterHostView(PanelView):
 
     def _tag(self, chosen: str) -> Optional[str]:
         """The pinned tag a dropdown value names, or None for Auto and Unchanged."""
-        return None if chosen in (self._AUTO, self._UNCHANGED) else chosen
+        return None if chosen in (self._AUTO, self._UNCHANGED, BEST_ENDPOINT) else chosen
 
     def _pin_text(self, model_id: str) -> str:
         """Where `model_id` is pinned, in the words of its line."""
@@ -4258,12 +4298,19 @@ class OpenRouterHostView(PanelView):
                     + "Could not get this model's hosts from OpenRouter.")
         if chosen == self._UNCHANGED:
             return "Unchanged. Each profile keeps its own host for this model."
+        if chosen == BEST_ENDPOINT:
+            ranked = rank_endpoints(listing, only=self._accepted(model_id))
+            # Not "now": Best holds a host until clearly beaten, and a server that has
+            # opted in to training is not held to the accepted hosts.
+            return ("Best. " + (f"Top ranked: {option_label(ranked[0])}, {host_prices(ranked[0])}." if ranked
+                                else "No host is known to pass the data policy; servers that "
+                                     "enforce it get Auto."))
         if not tag:
-            return (f"Auto. OpenRouter chooses among {len(listing)} host{'s' if len(listing) != 1 else ''}."
-                    if listing else "Auto. OpenRouter lists no hosts for this model.")
+            return (f"Auto, {len(listing)} host{'s' if len(listing) != 1 else ''}."
+                    if listing else "Auto. No hosts listed.")
         endpoint = self._endpoint(model_id, tag)
         if endpoint is None:
-            return f"`{tag}` is no longer listed by OpenRouter, so requests route as if on Auto."
+            return f"`{tag}` is no longer listed, so it routes as Auto."
         return (f"{option_label(endpoint)}, {host_prices(endpoint)}"
                 + (", zero-retention" if tag in self._zdr(model_id) else "")
                 + ("" if endpoint.takes_temperature else ", ignores temperature"))
@@ -4301,16 +4348,11 @@ class OpenRouterHostView(PanelView):
         visible = self._visible(model_id)
         tag = self._tag(self._chosen(model_id))
         endpoint = self._endpoint(model_id, tag) if tag else None
-        lines = [f"**Hosts for {self.parent._openrouter_catalogue().label(model_id)}**"]
+        lines = []
         if endpoint:
             lines.append("Pinned: " + host_line(endpoint, zdr=tag in self._zdr(model_id)))
             lines += [self._pinned_details(model_id)] if self._pinned_details(model_id) else []
-        sort = next(label for value, label, _d in ENDPOINT_SORTS if value == self._sort)
-        note = f"{sort}. {len(visible)} of {len(listing)} hosts, prices per million tokens."
-        shown = [label for value, label, _d in ENDPOINT_FILTERS if value in self._filters]
-        if shown:
-            note += f" Filters on: {', '.join(shown)}."
-        lines.append(f"-# {note}")
+        lines.append(f"-# {len(visible)} of {len(listing)} hosts shown, prices per 1M tokens.")
         if not visible:
             lines.append("No host passes these filters.")
         return "\n".join(lines)
@@ -4351,11 +4393,11 @@ class OpenRouterHostView(PanelView):
         chosen = self._chosen(model_id)
         tag = self._tag(chosen)
         if tag is None:
-            return "Unchanged" if chosen == self._UNCHANGED else "Auto"
+            return {self._UNCHANGED: "Unchanged", BEST_ENDPOINT: "Best"}.get(chosen, "Auto")
         endpoint = self._endpoint(model_id, tag)
         return f"Pinned: {option_label(endpoint) if endpoint else tag}"[:100]
 
-    def _add_host_select(self, model_id: str, row: int):
+    def _add_host_select(self, model_id: str, row: ui.ActionRow):
         """The dropdown of one model's hosts: Auto, then a page of the visible ones, nav first."""
         chosen = self._chosen(model_id)
         tag = self._tag(chosen)
@@ -4397,7 +4439,7 @@ class OpenRouterHostView(PanelView):
             await self._redraw(interaction)
 
         label = self.parent._openrouter_catalogue().label(model_id)
-        add_select(self, opts, callback, row=row, placeholder=f"{label} host..."[:150])
+        add_select(row, opts, callback, placeholder=f"{label} host..."[:150])
 
     @staticmethod
     async def _noop(interaction: discord.Interaction):
@@ -4407,25 +4449,25 @@ class OpenRouterHostView(PanelView):
         self._build_view()
         await interaction.response.edit_message(**self._render())
 
-    def _add_model_select(self, choices: List[str], focus: str, row: int):
-        catalogue = self.parent._openrouter_catalogue()
-
-        async def model_cb(i: discord.Interaction):
-            self._focus = choices[int(i.data["values"][0])]
-            await self._redraw(i)
-        add_select(self, [discord.SelectOption(label=catalogue.label(m)[:100], value=str(n),
-                                               description=self._pin_summary(m), default=m == focus)
-                          for n, m in enumerate(choices)], model_cb, row=row, placeholder="Model...")
-
-    def _add_sort_select(self, row: int):
+    def _add_sort_select(self, row: ui.ActionRow):
         async def sort_cb(i: discord.Interaction):
             self._sort = i.data["values"][0]
             self._pages.clear()
             await self._redraw(i)
-        add_select(self, [discord.SelectOption(label=label, value=value, description=desc[:100],
-                                               default=value == self._sort)
-                          for value, label, desc in ENDPOINT_SORTS], sort_cb, row=row,
+        add_select(row, [discord.SelectOption(label=label, value=value, description=desc[:100],
+                                              default=value == self._sort)
+                         for value, label, desc in ENDPOINT_SORTS], sort_cb,
                    placeholder="Sort hosts by...")
+
+    def _add_filter_select(self, row: ui.ActionRow):
+        async def filter_cb(i: discord.Interaction):
+            self._filters = set(i.data["values"])
+            self._pages.clear()
+            await self._redraw(i)
+        add_select(row, [discord.SelectOption(label=label, value=value, description=desc[:100],
+                                              default=value in self._filters)
+                         for value, label, desc, _test in ENDPOINT_FILTERS], filter_cb,
+                   min_values=0, max_values=len(ENDPOINT_FILTERS), placeholder="Filter this list...")
 
     def _add_scan_button(self, models: List[str], row: int):
         catalogue = self.parent._openrouter_catalogue()
@@ -4436,14 +4478,15 @@ class OpenRouterHostView(PanelView):
                 listing = self.listings.get(model_id)
                 ranked = rank_endpoints(listing, only=self._accepted(model_id))
                 if ranked:
-                    self._choose(model_id, ranked[0].tag)
+                    self._choose(model_id, BEST_ENDPOINT if self._OFFERS_BEST else ranked[0].tag)
                     picked.append((model_id, ranked))
                 elif listing:
                     left.append(model_id)
             self._pages.clear()  # the dropdown opens on the page holding its new pin
             await self._redraw(i)
-            lines = ["Only hosts a server's data policy accepts were considered."]
-            lines += [f"**{catalogue.label(m)}**: {option_label(r[0])}, {host_prices(r[0])}. "
+            lines = ["Only hosts the data policy accepts were considered. Filters don't apply."]
+            now = "set to Best. Top ranked: " if self._OFFERS_BEST else ""
+            lines += [f"**{catalogue.label(m)}**: {now}{option_label(r[0])}, {host_prices(r[0])}. "
                       f"{why_best(r[0], r)}" for m, r in picked]
             lines += [f"**{catalogue.label(m)}**: no host passes the policy, so it was left as it was."
                       for m in left]
@@ -4454,43 +4497,58 @@ class OpenRouterHostView(PanelView):
                    disabled=not any(self.listings.values()))
 
     def _build_view(self):
-        """Rows: model (when there are two or more), sort, hosts, then the buttons."""
+        """Each slot's line, the focused model's hosts open under it and the others behind an
+        Edit button; then sort and filter, with the buttons under the panel."""
         self.clear_items()
         models = self._models()
         focus = self._focused()
-        choices = [m for m in models if self.listings.get(m)]
-        row = 0
+        catalogue = self.parent._openrouter_catalogue()
+        #: The panel between the intro and the footer, in `compose`'s blocks.
+        self._body: list = []
+        drawn: set = set()
+        for _key, slot, value in self.parent._pinnable_slots():
+            if self._body:
+                self._body.append(None)
+            model_id = self._model_id(value)
+            if model_id is None:
+                self._body.append(f"**{slot}**: {self._no_host(value)[0]}")
+                continue
+            line = f"**{slot}**, {catalogue.label(model_id)}: {self._pin_text(model_id)}"
+            if not self.listings.get(model_id) or model_id in drawn:
+                self._body.append(line)
+            elif model_id == focus:
+                row = ui.ActionRow()
+                self._add_host_select(model_id, row)
+                self._body += [f"{line}\n{self._focus_text(model_id)}", row]
+            else:
+                async def edit_cb(i: discord.Interaction, model_id=model_id):
+                    self._focus = model_id
+                    await self._redraw(i)
+                button = ui.Button(label="Edit", style=discord.ButtonStyle.secondary)
+                button.callback = edit_cb
+                self._body.append((line, button))
+            drawn.add(model_id)
+
         if focus and self.listings.get(focus):
-            if len(choices) > 1:
-                self._add_model_select(choices, focus, row)
-                row += 1
-            self._add_sort_select(row)
-            self._add_host_select(focus, row + 1)
-            row += 2
+            sort_row, filter_row = ui.ActionRow(), ui.ActionRow()
+            self._add_sort_select(sort_row)
+            self._add_filter_select(filter_row)
+            self._body += [None, sort_row, filter_row]
         else:
             first = next(iter(self.parent._pinnable_slots()), None)
             reason = (self._no_host(first[2] if first else None)[1] if not models
                       else "OpenRouter listed no hosts" if all(self.listings.get(m) == () for m in models)
                       else "hosts unavailable")
-            add_select(self, [discord.SelectOption(label="Auto", value=self._AUTO)],
-                       self._noop, row=row, disabled=True, placeholder=f"Hosts: {reason}"[:150])
-            row += 1
-
-        if focus and self.listings.get(focus):
-            for value, label, _desc in ENDPOINT_FILTERS:
-                async def toggle_cb(i: discord.Interaction, value=value):
-                    self._filters ^= {value}
-                    self._pages.clear()
-                    await self._redraw(i)
-                add_button(self, label, toggle_cb, row=row,
-                           style=discord.ButtonStyle.success if value in self._filters
-                           else discord.ButtonStyle.secondary)
-        self._add_scan_button(models, row)
+            row = ui.ActionRow()
+            add_select(row, [discord.SelectOption(label="Auto", value=self._AUTO)],
+                       self._noop, disabled=True, placeholder=f"Hosts: {reason}"[:150])
+            self._body.append(row)
+        self._add_scan_button(models, 0)
 
         async def back_cb(i: discord.Interaction):
             self.parent._build_view()
             await i.response.edit_message(**self.parent._picker_render())
-        add_button(self, "\u2190 Back to Models", back_cb, row=row)
+        add_button(self, "\u2190 Back to Models", back_cb, row=0)
 
         missing = [m for m, listing in self.listings.items() if listing is None]
         if missing:
@@ -4501,7 +4559,12 @@ class OpenRouterHostView(PanelView):
                 self.listings.update(zip(missing, fetched))
                 self._build_view()
                 await i.edit_original_response(**self._render())
-            add_button(self, "Retry", retry_cb, row=row)
+            add_button(self, "Retry", retry_cb, row=0)
+        self.framed(self.embed())
+
+    def framed(self, embed: discord.Embed, *, note: Optional[str] = None, **_kwargs):
+        return self.compose([f"## {embed.title}\n{self._intro()}", None, *self._body,
+                             f"-# {embed.footer.text}"], embed, note=note)
 
 
 class ThinkingPickerMixin:
@@ -4561,15 +4624,14 @@ class ThinkingPickerMixin:
         raw = str(self._slot_model(self.slot, role) or "")
         upper = raw.upper()
         if upper.startswith("OPENROUTER/") or ("/" in raw and not upper.startswith(("GOOGLE/", "OLLAMA/"))):
-            return ("takes effort or a budget, the budget where both are set; OpenRouter "
-                    "converts either to the one the model reads")
+            return "takes effort or a budget; the budget wins if both are set"
         if upper.startswith("OLLAMA/"):
-            return ("takes effort only, coarsely (low/medium/high); a model not built "
-                    "for thinking refuses it and the bot retries once without")
+            return ("takes effort only: low, medium or high, off at Minimal or None. A model "
+                    "that can't think is retried without")
         caps = google_thinking_caps(raw)
         if caps["mode"] == "level":
             if caps["levels"] == "binary":
-                return "takes **effort** only, in two steps -- Low/Minimal/None read as LOW, the rest as HIGH"
+                return "takes **effort** only: Low and under run as Low, the rest as High"
             if caps["levels"] == "no_minimal":
                 return "takes **effort** only, Minimal/None read as Low; the budget is stored, not sent"
             return "takes **effort** only; the budget is stored, not sent"
@@ -4592,6 +4654,7 @@ class ThinkingPickerMixin:
 
         select.callback = callback
         self.add_item(select)
+        return select
 
     def _add_level_select(self, role: str, row: int):
         level_key, _budget_key = self._slot_keys(role)
@@ -4626,12 +4689,24 @@ class ThinkingPickerMixin:
 
         select.callback = callback
         self.add_item(select)
+        return select
 
     def _add_budget_button(self, row: int = 3):
         async def callback(interaction: discord.Interaction):
             await interaction.response.send_modal(_SlotThinkingBudgetModal(self))
-        add_button(self, "Token budgets\u2026", callback, style=discord.ButtonStyle.secondary,
-                   row=row)
+        return add_button(self, "Token budgets\u2026", callback,
+                          style=discord.ButtonStyle.secondary, row=row)
+
+    def _compose_thinking(self, embed: discord.Embed, lead: list, levels: list,
+                          budget: ui.Button, toggles: Dict[str, ui.Button], note: Optional[str]):
+        """The embed's first two fields are the roles, each over its effort dropdown; the
+        budgets button and each toggle sit beside their lines."""
+        fields = {f.name: f.value for f in embed.fields}
+        beside = [("**Token budgets**", budget)]
+        beside += [(f"**{name}**: {fields[name]}", button) for name, button in toggles.items()]
+        return self.compose_fields(
+            embed, lead=lead, under={f.name: row for f, row in zip(embed.fields, levels)},
+            beside=beside, skip=list(toggles), note=note)
 
     def _slot_rows(self, config_reader) -> List[str]:
         """One line per slot, resolved rather than read raw.
@@ -4766,10 +4841,9 @@ class SingleProfileThinkingView(ThinkingPickerMixin, PanelView):
         data = self._profile()
         wording = next((lbl for value, lbl, _ in THINKING_SLOT_LABELS if value == self.slot),
                        self.slot.title())
-        e = discord.Embed(title="Thinking / Reasoning", colour=discord.Colour.blurple())
-        e.description = (f"**{wording}** \u2014 switch slots to set another. "
-                         f"Effort and budget are stored per model, so a cheap fallback "
-                         f"need not think as hard as the primary it stands in for.")
+        e = discord.Embed(title=f"Thinking \u00b7 {self.profile_name}",
+                          colour=discord.Colour.blurple())
+        e.description = "-# Set per slot. The fallback follows the primary until you set it."
 
         owner_set = auto_thinking(self.cog, data, self.slot)
         for role, role_label in self._ROLE_LABELS:
@@ -4780,11 +4854,12 @@ class SingleProfileThinkingView(ThinkingPickerMixin, PanelView):
             # own keys -- the whole point of the sparse storage is that the screen can
             # say so rather than showing a number nobody typed. A MimicAI Auto tier's
             # value runs over the profile's, so the screen says whose it is.
-            auto = " *(set by the bot owner for MimicAI Auto)*"
+            auto = " *(MimicAI Auto's)*"
+            unset = " *(default)*" if role == "primary" else " *(inherited)*"
             level_src = (auto if level_key in owner_set
-                         else "" if data.get(level_key) else " *(inherited)*")
+                         else "" if data.get(level_key) else unset)
             budget_src = (auto if budget_key in owner_set
-                          else "" if data.get(budget_key) is not None else " *(inherited)*")
+                          else "" if data.get(budget_key) is not None else unset)
             e.add_field(
                 name=f"{role_label} \u2014 {self.display_slot_model(role)}",
                 value=(f"Effort: `{resolved['thinking_level'].title()}`{level_src}\n"
@@ -4803,27 +4878,28 @@ class SingleProfileThinkingView(ThinkingPickerMixin, PanelView):
 
         e.add_field(name="\u200b", value="**Every slot**\n" + "\n".join(self._slot_rows(data)),
                     inline=False)
-        e.set_footer(text=f"{self.profile_name} \u00b7 changes save as you make them")
+        e.set_footer(text="Saves as you choose")
         return e
 
     def _build_view(self):
         self.clear_items()
-        self._add_slot_select(0)
-        self._add_level_select("primary", 1)
-        self._add_level_select("fallback", 2)
-        self._add_budget_button(3)
 
+        self._lead = [self.lift(self._add_slot_select(0))]
+        self._levels = [self.lift(self._add_level_select(role, 0)) for role, _l in self._ROLE_LABELS]
+        self._budget = self.lift(self._add_budget_button(0))
+
+        self._toggles = {}
         if self.slot == "response":
-            for key, label in (("thinking_summary_visible", "Show Summary"),
-                               ("stream_preview", "Live Preview")):
+            for key, field, label in (("thinking_summary_visible", "Thought Summary", "Show Summary"),
+                                      ("stream_preview", "Live Preview", "Live Preview")):
                 on = str(self._current(key) or "off").lower() == "on"
                 async def toggle_cb(i: discord.Interaction, key=key, on=on):
                     self._write(key, "off" if on else "on")
                     self._build_view()
                     await i.response.edit_message(**self._render())
-                add_button(self, f"{label}: {'ON' if on else 'OFF'}", toggle_cb,
-                           style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-                           row=3)
+                self._toggles[field] = self.lift(add_button(
+                    self, f"{label}: {'ON' if on else 'OFF'}", toggle_cb,
+                    style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary))
 
         if self.parent_model_view is not None:
             async def back_cb(i: discord.Interaction):
@@ -4831,7 +4907,12 @@ class SingleProfileThinkingView(ThinkingPickerMixin, PanelView):
                 parent._build_view()
                 await i.response.edit_message(**parent._picker_render())
             add_button(self, "\u2190 Back to Models", back_cb,
-                       style=discord.ButtonStyle.secondary, row=4)
+                       style=discord.ButtonStyle.secondary, row=0)
+        self.framed(self.embed())
+
+    def framed(self, embed: discord.Embed, *, note: Optional[str] = None, **_kwargs):
+        return self._compose_thinking(embed, self._lead, self._levels, self._budget,
+                                      self._toggles, note)
 
 
 #: Shared by the wizard and every sub-view. Deliberately under fifteen minutes: after a
@@ -5035,13 +5116,8 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
 
     def embed(self) -> discord.Embed:
         e = discord.Embed(title="Models", colour=discord.Colour.blurple())
-        # The declared label, not category.title(): the ids are short keys, so titling
-        # them rendered "Tts" and "Ltm" at the user.
-        wording = next((lbl for value, lbl, _ in self._CATEGORY_LABELS if value == self.category),
-                       self.category.title())
-        e.description = (f"**{wording}** — switch category to stage another."
-                         + self._api_note([(slot, self.models_state[key])
-                                           for key, slot, _default in self._CATEGORY_KEYS[self.category]]))
+        e.description = self._api_note([(slot, self.models_state[key])
+                                        for key, slot, _default in self._CATEGORY_KEYS[self.category]])
 
         for key, wording, _default in self._CATEGORY_KEYS[self.category]:
             e.add_field(name=wording, value=f"`{self._clean(self.models_state[key])}`", inline=True)
@@ -5074,22 +5150,20 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
 
     def _build_view(self):
         self.clear_items()
+        self._clear_panel()
         self._settle_api()
 
-        self._add_category_select(0)
-
-        # As in the single-profile picker. Here the bottom row then holds API, Hosts &
-        # Tier, Fallback Indicator, Back and Stage -- exactly Discord's five.
+        lead = [self.lift(self._add_category_select(0))]
+        # The buttons left under the panel drop a row where Browse takes one.
         browsing = self._shows_openrouter_browse()
         if browsing:
-            self._add_openrouter_browse_select(1)
-        first_model_row = 2 if browsing else 1
+            lead.append(self.lift(self._add_openrouter_browse_select(1)))
         button_row = 4 if browsing else 3
 
-        for offset, (key, wording, _default) in enumerate(self._CATEGORY_KEYS[self.category]):
-            self.add_item(self.GenericBulkModelSelect(
-                f"Select {wording} Model...",
-                self._create_model_options(self.models_state[key], key), offset + first_model_row, key))
+        model_rows = {wording: ui.ActionRow(self.GenericBulkModelSelect(
+            f"Select {wording} Model...",
+            self._create_model_options(self.models_state[key], key), 0, key))
+            for key, wording, _default in self._CATEGORY_KEYS[self.category]}
 
         self._add_api_buttons(row=button_row)
 
@@ -5105,11 +5179,12 @@ class ModelApplyView(ModelPickerMixin, _BulkSubView):
                 self.show_fallback_indicator = True if state is None else (False if state else None)
                 self._build_view()
                 await i.response.edit_message(**self._picker_render())
-            add_button(self, label, fallback_cb, style=style, row=button_row)
+            self._fallback_button = add_button(self, label, fallback_cb, style=style, row=1)
 
         self._add_back(4)
         add_button(self, "Stage Models", self._stage_callback, style=discord.ButtonStyle.success,
                    row=4, disabled=not self._pending())
+        self._settle_panel(lead, model_rows)
 
     async def _stage_callback(self, interaction: discord.Interaction):
         pending = self._pending()
@@ -5133,7 +5208,7 @@ class BulkOpenRouterHostView(OpenRouterHostView):
     """
 
     _TIMEOUT = _BULK_TIMEOUT
-    _HOSTS_PER_PAGE = 19
+    _HOSTS_PER_PAGE = 18
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         # This screen occupies the wizard's message, as a sub-view does.
@@ -5164,13 +5239,12 @@ class BulkOpenRouterHostView(OpenRouterHostView):
 
     def _no_host(self, value) -> tuple:
         if value is None:
-            return ("Unchanged. Stage a model on this slot to pin its host: the selected "
-                    "profiles may each hold a different one.", "stage a model to pin its host")
+            return ("Unchanged. Stage a model to pin its host; profiles may each run a different one.",
+                    "stage a model to pin its host")
         return super()._no_host(value)
 
     def _intro(self) -> str:
-        return (super()._intro() + "\n-# Only slots with a staged model can be pinned; "
-                "other pins are kept.")
+        return super()._intro() + "\n-# Only staged models can be pinned; other pins are kept."
 
     def _footer(self) -> str:
         return self.parent.wizard.staging_footer()
@@ -5199,10 +5273,6 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
         # read. Reported as such rather than guessed from the first profile.
         return None
 
-    def _caps_note(self, role: str) -> str:
-        return ("resolves per profile at request time -- across a selection the slots "
-                "hold different models")
-
     def _current(self, key: str):
         return self.staged.get(key)
 
@@ -5216,11 +5286,8 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
         return {"view": self.framed(self.embed())}
 
     def embed(self) -> discord.Embed:
-        e = discord.Embed(title="Thinking / Reasoning", colour=discord.Colour.blurple())
-        wording = next((lbl for value, lbl, _ in THINKING_SLOT_LABELS if value == self.slot),
-                       self.slot.title())
-        e.description = (f"**{wording}** \u2014 switch slot to stage another.\n"
-                         f"-# The primary {self._caps_note('primary')}.")
+        e = discord.Embed(title="Thinking", colour=discord.Colour.blurple())
+        e.description = "-# What each model honours may differ between profiles."
 
         for role, role_label in self._ROLE_LABELS:
             level_key, budget_key = self._slot_keys(role)
@@ -5252,11 +5319,11 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
 
     def _build_view(self):
         self.clear_items()
-        self._add_slot_select(0)
-        self._add_level_select("primary", 1)
-        self._add_level_select("fallback", 2)
-        self._add_budget_button(3)
+        self._lead = [self.lift(self._add_slot_select(0))]
+        self._levels = [self.lift(self._add_level_select(role, 0)) for role, _l in self._ROLE_LABELS]
+        self._budget = self.lift(self._add_budget_button(0))
 
+        self._toggles = {}
         if self.slot == "response":
             for key, name in (("thinking_summary_visible", "Show Summary"),
                               ("stream_preview", "Live Preview")):
@@ -5270,11 +5337,16 @@ class ThinkingApplyView(ThinkingPickerMixin, _BulkSubView):
                     self._write(key, "on" if state is None else ("off" if state == "on" else None))
                     self._build_view()
                     await i.response.edit_message(**self._render())
-                add_button(self, label, toggle_cb, style=style, row=3)
+                self._toggles[name] = self.lift(add_button(self, label, toggle_cb, style=style))
 
         self._add_back(4)
         add_button(self, "Stage Thinking", self._stage_callback,
                    style=discord.ButtonStyle.success, row=4, disabled=not self.staged)
+        self.framed(self.embed())
+
+    def framed(self, embed: discord.Embed, *, note: Optional[str] = None, **_kwargs):
+        return self._compose_thinking(embed, self._lead, self._levels, self._budget,
+                                      self._toggles, note)
 
     async def _stage_callback(self, interaction: discord.Interaction):
         if not self.staged:

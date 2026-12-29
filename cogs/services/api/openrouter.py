@@ -48,6 +48,21 @@ def _refused_top_p(model: str, status: int, detail: str) -> bool:
     return model in _NO_TOP_P
 
 
+#: Models that answered effort "none" with a 400 (reasoning is mandatory): sent "minimal".
+_MUST_REASON: set = set()
+
+
+def _refused_no_reasoning(model: str, status: int, detail: str) -> bool:
+    """Whether a 400 is `model` refusing to have reasoning off; records it when so."""
+    detail = (detail or "").lower()
+    if status != 400 or "reasoning" not in detail or not (
+            "mandatory" in detail or "cannot be disabled" in detail):
+        return False
+    if len(_MUST_REASON) < 64:
+        _MUST_REASON.add(model)
+    return model in _MUST_REASON
+
+
 def _grounding_metadata(annotations):
     """A server tool's `url_citation` annotations in the shape of Google's
     groundingMetadata, so the Sources footer, `response_sources` and `grounding_sources`
@@ -453,6 +468,9 @@ class OpenRouterModel:
         budget = int(self.thinking_params.get("thinking_budget", -1))
         level = self.thinking_params.get("thinking_level", "high").lower()
 
+        if level == "none" and self.model_name in _MUST_REASON:
+            level = "minimal"
+
         if budget > 0:
             payload["reasoning"] = {"exclude": not include_thoughts,
                                     "max_tokens": min(budget, THINKING_BUDGET_MAX)}
@@ -466,14 +484,19 @@ class OpenRouterModel:
         # A pin's tag names its tier. Fallbacks stay allowed: a pinned flex endpoint that
         # reports no capacity routes on at standard rates instead of failing the turn.
         # Set before the advanced splice, so an operator's own `provider` still wins.
-        if self.endpoint:
-            payload["provider"] = {"order": [self.endpoint], "allow_fallbacks": True}
+        # Best is a callable, asked per request: this instance outlives one pick.
+        endpoint, precisions = self.endpoint() if callable(self.endpoint) else (self.endpoint, None)
+        if endpoint:
+            payload["provider"] = {"order": [endpoint], "allow_fallbacks": True}
+            if precisions:  # or a fallback could land on a 4-bit host
+                payload["provider"]["quantizations"] = list(precisions)
 
         if advanced:
             payload.update(advanced)
         if self.model_name in _NO_TOP_P:
             payload.pop("top_p", None)
         sent_top_p = "top_p" in payload
+        sent_no_reasoning = (payload.get("reasoning") or {}).get("effort") == "none"
 
         # After the advanced splice, and merged into whatever `provider` object that
         # carried, so no profile setting can reopen hosts the server's policy closed.
@@ -537,6 +560,11 @@ class OpenRouterModel:
                     return await self.generate_content_async(
                         contents, generation_config, safety_settings, stream_state)
                 if sent_top_p and _refused_top_p(self.model_name, response.status_code, response.text):
+                    return await self.generate_content_async(
+                        contents, generation_config, safety_settings, stream_state)
+                # Not one already recorded: an advanced "none" would be refused forever.
+                if (sent_no_reasoning and self.model_name not in _MUST_REASON
+                        and _refused_no_reasoning(self.model_name, response.status_code, response.text)):
                     return await self.generate_content_async(
                         contents, generation_config, safety_settings, stream_state)
                 err = Exception(f"OpenRouter API Error {response.status_code}: {response.text}")

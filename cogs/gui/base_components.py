@@ -530,11 +530,63 @@ class PanelView(BlockedGuard, ui.LayoutView):
             for n in sorted(self._grid):
                 super().add_item(ui.ActionRow(*self._grid[n]))
 
+    def compose(self, blocks: list, embed: discord.Embed, *,
+                note: Optional[str] = None) -> 'PanelView':
+        """A panel with controls inside it, beside what they change. `blocks` in order: a str
+        of words, None for a rule, (words, accessory) for a button or thumbnail beside them,
+        or an ActionRow. `embed` supplies the colour, and is what a timeout falls back to."""
+        self._shown_embed, self._note = embed, note
+        texts = iter(fit_texts([b if isinstance(b, str) else b[0] for b in blocks
+                                if isinstance(b, (str, tuple))], V2_TEXT_LIMIT - len(note or "")))
+        panel = ui.Container(accent_colour=embed.colour)
+        for block in blocks:
+            if block is None:
+                panel.add_item(ui.Separator())
+            elif isinstance(block, str):
+                panel.add_item(ui.TextDisplay(next(texts)))
+            elif isinstance(block, tuple):
+                panel.add_item(ui.Section(ui.TextDisplay(next(texts)), accessory=block[1]))
+            else:
+                panel.add_item(block)
+        self._panel = panel
+        self._lay_out()
+        return self
+
+    def lift(self, item: ui.Item) -> ui.Item:
+        """Takes `item` out of the rows under the panel to go inside it: a button as it is,
+        to sit beside words; a dropdown in a row of its own."""
+        self.remove_item(item)
+        return item if isinstance(item, ui.Button) else ui.ActionRow(item)
+
+    def compose_fields(self, embed: discord.Embed, *, lead: Sequence = (),
+                       under: Optional[Dict[str, ui.ActionRow]] = None, beside: Sequence = (),
+                       skip: Sequence[str] = (), note: Optional[str] = None) -> 'PanelView':
+        """`embed` as a panel holding its controls, a rule between blocks: `lead` rows under
+        the heading, then each of `under`'s fields with its row (or the row alone, with no
+        such field), then `beside`'s (words, button) pairs, then the fields left, less `skip`."""
+        fields = {f.name: f.value for f in embed.fields}
+        named = lambda name, value: (value if not name.strip("\u200b ") else
+                                     f"**{name}**\n{value}" if "\n" in value else f"**{name}**: {value}")
+        heading = "\n".join(filter(None, (f"## {embed.title}", embed.description)))
+        blocks = [heading, *lead]
+        for name, row in (under or {}).items():
+            blocks += [None, named(name, fields[name]) if name in fields else f"**{name}**", row]
+        if beside:
+            blocks += [None, *beside]
+        rest = [named(n, v) for n, v in fields.items() if n not in (under or {}) and n not in skip]
+        if rest:
+            blocks += [None, "\n\n".join(rest)]
+        if embed.footer.text:
+            blocks.append(f"-# {embed.footer.text}")
+        return self.compose(blocks, embed, note=note)
+
     @property
     def controls(self) -> list:
         """The buttons and selects, row by row: what `children` lists on a `ui.View`. Here
         `children` is the panel and the action rows holding them."""
-        return [item for n in sorted(self._grid) for item in self._grid[n]]
+        inside = self._panel.walk_children() if self._panel is not None else ()
+        return ([item for item in inside if isinstance(item, (ui.Button, ui.Select))]
+                + [item for n in sorted(self._grid) for item in self._grid[n]])
 
     def framed(self, embed: discord.Embed, *, limit: int = V2_TEXT_LIMIT,
                note: Optional[str] = None) -> 'PanelView':
@@ -553,7 +605,10 @@ class PanelView(BlockedGuard, ui.LayoutView):
         self._grid = {}
         note = self.timeout_message and closed_embed("Expired", self.timeout_message)
         if note:
-            self.framed(self._shown_embed, limit=V2_TEXT_LIMIT - len(note.description) - len(note.title) - 3)
+            PanelView.framed(self, self._shown_embed,
+                             limit=V2_TEXT_LIMIT - len(note.description) - len(note.title) - 3)
+        else:
+            PanelView.framed(self, self._shown_embed)
         self._lay_out(controls=False)
         if note:
             # Below what the panel showed, not over it: an expired draft is still worth

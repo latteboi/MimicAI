@@ -219,12 +219,43 @@ def rank_endpoints(listing, *, only=None) -> list:
     return sorted(pool, key=lambda e: -scores[e.tag])
 
 
+#: A stored pin that names no host: the one ranked first is found at each request.
+BEST_ENDPOINT = "best"
+#: What OpenRouter is asked to keep to under Best: 8-bit or finer, and hosts that do not say.
+FINE_QUANTIZATIONS = ("int8", "fp8", "fp16", "bf16", "fp32", "unknown")
+#: How far ahead another host's score must be before Best leaves the one it is on: a change
+#: of host loses the prompt cache, and can change how replies read.
+BEST_SWITCH_MARGIN = 0.15
+
+
+def fine_precision(endpoint: Endpoint) -> bool:
+    """Whether the host runs at 8-bit or finer, or does not say (first-party hosts often do not)."""
+    return endpoint.quantization is None or endpoint.quantization.lower() in FINE_QUANTIZATIONS
+
+
+def sticky_best(listing, previous: Optional[str], *, only=None) -> Optional[Endpoint]:
+    """`best_endpoint`, staying on `previous` while it still passes and is not clearly beaten."""
+    ranked = rank_endpoints(listing, only=only)
+    if not ranked:
+        return None
+    held = next((e for e in ranked if e.tag == previous), None)
+    if held is not None:
+        scores = _scores(ranked)
+        if scores[ranked[0].tag] <= scores[held.tag] * (1 + BEST_SWITCH_MARGIN):
+            return held
+    return ranked[0]
+
+
 def _pool(listing) -> list:
-    """The endpoints `best_endpoint` scores: those passing every rule, else the best it can do."""
+    """The endpoints `best_endpoint` scores: those passing every rule, else the best it can do.
+    4-bit hosts are scored only when no finer one passes the rest."""
     widest = max((e.context or 0 for e in listing), default=0)
-    for keep in (lambda e: e.healthy and e.uptime is not None and e.uptime >= SCAN_MIN_UPTIME
-                 and e.takes_temperature and (e.context or 0) >= widest,
-                 lambda e: True):
+    def sound(e):
+        return (e.healthy and e.uptime is not None and e.uptime >= SCAN_MIN_UPTIME
+                and e.takes_temperature and (e.context or 0) >= widest)
+
+    # A 4-bit host that passes comes after every finer one, and before an unsound one.
+    for keep in (lambda e: sound(e) and fine_precision(e), sound, lambda e: True):
         pool = [e for e in listing if keep(e)]
         if pool:
             return pool
@@ -260,18 +291,24 @@ ENDPOINT_SORTS = (
     ("fast", "Fastest", "Most tokens per second. OpenRouter reports speed for some hosts only."),
 )
 
-#: (value, label, description) of each filter. A filter hides what fails it, and applies to the
-#: dropdown; Find Best Hosts keeps its own rules.
+#: (value, label, description, test) of each filter. A filter hides what fails it, and
+#: applies to the dropdown; Find Best Hosts keeps its own rules. `test(endpoint, zdr_tags)`.
 ENDPOINT_FILTERS = (
-    ("zdr", "Zero-retention only", "Hosts that keep nothing, which any data policy accepts."),
-    ("noflex", "Hide Flex", "Hide Flex endpoints: cheaper, but they can report no capacity."),
+    ("zdr", "Zero-retention only", "Hosts that keep nothing, which any data policy accepts.",
+     lambda e, zdr: e.tag in zdr),
+    ("noflex", "Hide Flex", "Hide Flex endpoints: cheaper, but they can report no capacity.",
+     lambda e, zdr: e.tier != "flex"),
+    ("fine", "8-bit or better", "Hide 4-bit and 6-bit hosts. Hosts that do not say stay.",
+     lambda e, zdr: fine_precision(e)),
+    ("stated", "Stated precision only", "Hide hosts that do not say how they quantise.",
+     lambda e, zdr: e.quantization is not None),
 )
 
 
 def filter_endpoints(listing: Sequence[Endpoint], filters, zdr=frozenset()) -> list:
     """`listing` without what fails any of `filters` (values of `ENDPOINT_FILTERS`)."""
-    tests = {"zdr": lambda e: e.tag in zdr, "noflex": lambda e: e.tier != "flex"}
-    return [e for e in listing if all(tests[f](e) for f in filters if f in tests)]
+    tests = [test for value, _l, _d, test in ENDPOINT_FILTERS if value in filters]
+    return [e for e in listing if all(test(e, zdr) for test in tests)]
 
 
 def sort_endpoints(listing: Sequence[Endpoint], key: str, *, only=None) -> list:

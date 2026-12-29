@@ -2417,9 +2417,8 @@ _AUTO_TABS = tuple(
                    slot_desc, tier, slot) for slot, (wording, slot_desc) in _AUTO_SLOT_TABS.items())))
 _AUTO_CATEGORIES = {tab: tier for tab, _w, _d, tier, _slot in _AUTO_TABS}
 _AUTO_KEYS = frozenset(key for keys in AUTO_TIER_KEYS.values() for key in keys)
-_AUTO_NOTE = ("OpenRouter models only. Every profile on this tier runs your choice from its next "
-              "reply, sent with this tier's Hosts rather than its own, and any Thinking set "
-              "here in place of its own.")
+_AUTO_NOTE = ("OpenRouter only. Profiles on this tier use these models, Hosts and any Thinking set "
+              "here from their next reply.")
 _AUTO_UNSET_NOTE = (" A Primary of None stops offering the tier, and refuses the profiles already "
                     "on it until one is set.")
 _AUTO_SLOT_NOTES = {"grounding_rag_model": " Pick a model that calls the web search: one that "
@@ -2445,31 +2444,27 @@ def _budget_wording(budget, short: bool = False) -> str:
 
 #: What each category tells the operator before they choose.
 _SYSTEM_MODEL_NOTES = {
-    "describer": "Pick models that read images -- and audio, for voice messages to be described.",
-    "classifier": ("Sees the persona and the avatar, so pick models that read images. Runs on the "
-                   "profile owner's own key alone, never yours: a user with none is not rated."),
-    "generator": ("Writes `/profile generate` drafts and sorts imported character cards, on the "
-                  "user's own key. A user's Override Defaults for Response win over these."),
-    "guide": ("Answers `/help` → Ask MimicGuide on the asker's own key, with the models for the "
-              "provider they chose. Persona, instructions and sampling come from the MimicGuide "
-              "profile. MimicGuide seated in a channel uses the System Profiles tab's models."),
-    **{category: ("What a session runs when its own `/session` choice, Thinking and Hosts leave a "
-                  f"setting unset, for owners who prefer this provider, on the session owner's key. {what}")
+    "describer": "Pick models that read images, and audio for voice messages.",
+    "classifier": ("Pick models that read images: it sees the avatar. Runs on the profile owner's key "
+                   "only; users without one are not rated."),
+    "generator": ("`/profile generate` drafts and character card imports, on the user's key. Their "
+                  "Override Defaults for Response win."),
+    "guide": ("`/help` → Ask MimicGuide, on the asker's key and provider. Persona and sampling come "
+              "from the MimicGuide profile; seated in a channel, it uses System Profiles."),
+    **{category: f"Used where `/session` sets nothing, for owners on this provider, on their key. {what}"
        for category, what in (
-           ("compaction", "A session's synopsis is replaced each fold, so pick a model that keeps the "
-                          "Standing facts list."),
-           ("critic", "Only Full mode calls it."),
-           ("director", "Only a session with its Director on calls it."))},
+           ("compaction", "Pick a model that keeps the synopsis's Standing facts list."),
+           ("critic", "Full mode only."),
+           ("director", "Only with the Director on."))},
     "embedding": ("⚠️ Changing this degrades recall of **every existing memory and "
                   "training example**. A Google model also runs through OpenRouter's `google/` "
                   "copy; any other OpenRouter model runs on OpenRouter keys only."),
-    "system": "Saved to the System profile itself. Its other settings are in `/profile`.",
-    "key_check": ("Called on Google's API with the pasted key, so Google models only. The billing "
-                  "check must be one an unbilled key is refused: an image model."),
-    "subscription": ("Every text slot a MimicAI subscription pays for picks among these: the first "
-                     "is the default Primary, the second the default Fallback. Thinking set here "
-                     "replaces a profile's own for its replies, and Hosts its own for every "
-                     "call. Images are read, and profiles rated, by their own fixed models."),
+    "system": "Saved to the System profile. Its other settings are in `/profile`.",
+    "key_check": ("Google models, called with the pasted key. The billing check needs a model an "
+                  "unbilled key is refused, such as an image model."),
+    "subscription": ("The text models a subscription pays for: first is the default Primary, second "
+                     "the Fallback. Thinking and Hosts set here replace a profile's own. Image "
+                     "reading and ratings use fixed models."),
     **{tab: _AUTO_NOTE + _AUTO_SLOT_NOTES.get(slot, "")
             + (" New profiles on OpenRouter start on this tier." if tier == "free" else _AUTO_UNSET_NOTE)
        for tab, _w, _d, tier, slot in _AUTO_TABS},
@@ -2725,7 +2720,7 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
     def _tab_footer(self) -> str:
         if self.category == "system":
             return f"{self.profile_name} \u00b7 changes save as you make them"
-        return f"Bot-wide \u00b7 {self._tab_wording()} \u00b7 changes save as you make them"
+        return f"Bot-wide \u00b7 {self._tab_wording()} \u00b7 saves as you choose"
 
     def _thinking_line(self) -> Optional[str]:
         """The tab's thinking, Primary then Fallback, as it runs; None where it takes none."""
@@ -2752,7 +2747,8 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         """Thinking, on every tab -- greyed where the tab's models take none. The System
         profiles open their own, every slot of them, as Models does."""
         if self.category in _NO_THINKING:
-            add_button(self, _NO_THINKING[self.category], _noop, row=row, disabled=True)
+            self._think_button = add_button(self, _NO_THINKING[self.category], _noop, row=row,
+                                            disabled=True)
             return
 
         async def think_cb(i: discord.Interaction):
@@ -2766,7 +2762,7 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         lit = self.category != "system" and any(
             self._settings().get(key) is not None
             for pair in THINKING_SLOT_KEYS["response"].values() for key in pair)
-        add_button(self, "Thinking\u2026", think_cb, row=row,
+        self._think_button = add_button(self, "Thinking\u2026", think_cb, row=row,
                    style=discord.ButtonStyle.blurple if lit else discord.ButtonStyle.secondary)
 
     # --- MimicAI Auto's Hosts -------------------------------------------
@@ -2807,7 +2803,8 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
         """Hosts, on every tab -- greyed where the tab's models take none. Auto's are
         the owner's per tier; every other tab's are its own (ModHostView)."""
         if self.category in _NO_HOSTS:
-            add_button(self, _NO_HOSTS[self.category], _noop, row=row, disabled=True)
+            self._hosts_button = add_button(self, _NO_HOSTS[self.category], _noop, row=row,
+                                            disabled=True)
             return
         auto = self._auto_tier() is not None
         pins = {"openrouter_endpoints": self._auto_pins()} if auto else self._settings()
@@ -2962,9 +2959,11 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
 
         select.callback = callback
         self.add_item(select)
+        return select
 
     def _build_view(self):
         self.clear_items()
+        self._clear_panel()
 
         if self.pending_embedding is not None:
             async def confirm_cb(i: discord.Interaction):
@@ -2983,28 +2982,29 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
 
             add_button(self, "Change Embedding Model", confirm_cb, style=discord.ButtonStyle.danger, row=0)
             add_button(self, "Cancel", cancel_cb, row=0)
+            self.framed(self.embed())
             return
 
         if self.view_mode not in self._api_modes():
             self.view_mode = self._api_modes()[0]
 
-        self._add_category_select(0)
-        row = 1
+        lead = [self.lift(self._add_category_select(0))]
         if self.category == "system":
-            self._add_system_profile_select(row)
-            row += 1
-        slots = self._CATEGORY_KEYS[self.category]
+            lead.append(self.lift(self._add_system_profile_select(1)))
+        model_rows = {}
+        if self.category != "subscription":
+            for key, wording, _default in self._CATEGORY_KEYS[self.category]:
+                mark = " ✏️" if self._is_changed(key) else ""
+                model_rows[f"{wording}{mark}"] = ui.ActionRow(self.GenericModelSelect(
+                    f"Select {wording} Model...", self._create_model_options(self._value(key), key), 0, key))
         subscription = self.category == "subscription"
-        for key, wording, _default in () if subscription else slots:
-            self.add_item(self.GenericModelSelect(
-                f"Select {wording} Model...", self._create_model_options(self._value(key), key), row, key))
-            row += 1
+        row = 1
 
         # Every tab but System Profiles has two rows left: the API row, then the tab's own
         # Thinking and Hosts with Reset and Back. System Profiles has one for all of
         # them, so its Ollama tab leaves off Hosts, which pins OpenRouter models, and
         # the Ollama Guide, which the profile's own Models offers, to fit Discord's five.
-        last_row = row if self.category == "system" else row + 1
+        last_row = row + 1
         crowded = self.category == "system" and self.view_mode == "ollama"
 
         if self.category in _BY_PROVIDER_CATEGORIES:
@@ -3035,13 +3035,13 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
                 self._put_settings({"models": None})
                 self._prune_pins()
             # Through `_save_changes`, so resetting the embedding model is warned about too.
-            for key, _wording, _default in () if subscription else slots:
+            for key, _wording, _default in () if subscription else self._CATEGORY_KEYS[self.category]:
                 self._save_changes(key, self._shipped(key))
             self._build_view()
             await i.response.edit_message(**self._picker_render())
 
         add_button(self, "Reset to Shipped", reset_cb, row=last_row,
-                   disabled=not any(self._is_changed(key) for key, _w, _d in slots))
+                   disabled=not any(self._is_changed(key) for key, _w, _d in self._CATEGORY_KEYS[self.category]))
 
         async def back_cb(i: discord.Interaction):
             if self.from_stats:
@@ -3053,6 +3053,7 @@ class ModSystemModelsView(ModelPickerMixin, PanelView):
             await i.response.edit_message(view=view.framed(view._get_embed()))
 
         add_button(self, "Back", back_cb, row=last_row)
+        self._settle_panel(lead, model_rows)
 
 
 class ModThinkingView(ThinkingPickerMixin, PanelView):
@@ -3097,14 +3098,11 @@ class ModThinkingView(ThinkingPickerMixin, PanelView):
     def embed(self) -> discord.Embed:
         parent, settings = self.parent, self.parent._settings()
         auto = self._OFFERS_UNCHANGED
-        e = discord.Embed(title="Thinking / Reasoning", colour=discord.Colour.purple())
-        e.description = f"**{parent._tab_wording()}** \u2014 " + (
-            ("set here, each runs in place of a profile's own for a reply a subscription pays for; "
-             "left Unchanged, the profile keeps its own." if parent.category == "subscription" else
-             "set here, each runs in place of a profile's own on this tier; left Unchanged, the "
-             "profile keeps its own.") if auto else
-            "effort and budget are stored per model, so a cheap fallback need not think as hard "
-            "as the primary it stands in for.")
+        e = discord.Embed(title="Thinking", colour=discord.Colour.purple())
+        e.description = f"**{parent._tab_wording()}**\n-# " + (
+            "Anything set here replaces a profile's own "
+            + ("on replies a subscription pays for." if parent.category == "subscription" else "on this tier.")
+            if auto else "The fallback follows the primary until you set it.")
         own = "`Each profile's own`"
         for role, label in self._ROLE_LABELS:
             level_key, budget_key = self._slot_keys(role)
@@ -3130,9 +3128,8 @@ class ModThinkingView(ThinkingPickerMixin, PanelView):
 
     def _build_view(self):
         self.clear_items()
-        self._add_level_select("primary", 0)
-        self._add_level_select("fallback", 1)
-        self._add_budget_button(2)
+        self._levels = [self.lift(self._add_level_select(role, 0)) for role, _l in self._ROLE_LABELS]
+        self._budget = self.lift(self._add_budget_button(0))
 
         async def reset_cb(i: discord.Interaction):
             self.parent._put_settings(dict.fromkeys(self._all_keys()))
@@ -3147,6 +3144,10 @@ class ModThinkingView(ThinkingPickerMixin, PanelView):
             await i.response.edit_message(**self.parent._picker_render())
 
         add_button(self, "\u2190 Back to Models", back_cb, row=2)
+        self.framed(self.embed())
+
+    def framed(self, embed: discord.Embed, *, note: Optional[str] = None, **_kwargs):
+        return self._compose_thinking(embed, [], self._levels, self._budget, {}, note)
 
 
 class ModCopyView(PanelView):
@@ -3224,6 +3225,8 @@ class ModHostView(OpenRouterHostView):
     (`helpers.system_settings`), where the describer, classifier and generator read
     them at the call."""
 
+    _OFFERS_BEST = False
+
     def _chosen(self, model_id: str) -> str:
         return resolve_openrouter_endpoint(self.parent._settings(), model_id) or self._AUTO
 
@@ -3244,6 +3247,7 @@ class ModAutoHostView(OpenRouterHostView):
     with. Pins are the owner's, keyed by model id across the tiers as a profile's are
     across its slots, and read at the call by `helpers.openrouter_routing`."""
 
+    _OFFERS_BEST = False
 
     def _chosen(self, model_id: str) -> str:
         return (resolve_openrouter_endpoint({"openrouter_endpoints": self.parent._auto_pins()}, model_id)

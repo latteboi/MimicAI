@@ -658,9 +658,8 @@ THINKING_ALL_KEYS = tuple(
 #: How many of the reply's last lines the Live Preview shows.
 STREAM_PREVIEW_LINES = 10
 #: Under the Live Preview's setting, on both Thinking screens.
-STREAM_PREVIEW_NOTE = ("\n-# Shows the reply's last lines under the timer while it is written. "
-                       "Has no effect while Realistic Typing is on, or on a Google model with "
-                       "Native Grounding or Native URL Context.")
+STREAM_PREVIEW_NOTE = ("\n-# The reply's last lines under the timer. No effect with Realistic Typing, "
+                       "or on Google with Native Grounding or URL Context.")
 
 #: How the shared vocabulary lands per provider, named once rather than at three
 #: adapters. Google has no step above HIGH. Ollama's "max" exists on newer builds only

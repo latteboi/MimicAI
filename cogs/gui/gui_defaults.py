@@ -367,14 +367,10 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
     def _embed_models(self) -> discord.Embed:
         labels = model_slot_labels()
         slots = self._CATEGORY_KEYS[self.category]
-        wording = next((lbl for value, lbl, _d in self._CATEGORY_LABELS
-                        if value == self.category), self.category.title())
         e = self._base_embed(
             "Override Defaults — Models",
-            f"**{wording}** — the model a profile you make from now on starts on. "
-            f"Switch categories for the rest.\n"
-            f"-# *Platform default* on a slot follows the bot's own choice, including "
-            f"if it changes.")
+            "Starting models for profiles you create, offered on ones you borrow.\n"
+            "-# *Platform default* follows the bot's choice, even if it changes.")
         for key, fallback_wording, _default in slots:
             e.add_field(name=labels.get(key, fallback_wording),
                         value=self._show(self.defaults.get(key)), inline=True)
@@ -417,6 +413,7 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
 
     def _build_view(self):
         self.clear_items()
+        self._clear_panel()
         getattr(self, f"_build_{self.step}_step")()
         # Back to /settings (row 4), from the list only: every step past it has its own
         # Back, to the list, and two Backs going two places is one too many.
@@ -462,14 +459,16 @@ class SettingsDefaultsView(_ActionStagingHost, ModelPickerMixin, SettingsBaseVie
 
     def _build_models_step(self):
         self._settle_api()
-        self._add_category_select(0)
-        for offset, (key, wording, _default) in enumerate(self._CATEGORY_KEYS[self.category]):
-            self.add_item(self._DefaultModelSelect(
-                f"Default {wording}...",
-                self._options_with_unset(self.defaults.get(key), key), offset + 1, key))
+        lead = [self.lift(self._add_category_select(0))]
+        labels = model_slot_labels()
+        model_rows = {labels.get(key, wording): ui.ActionRow(self._DefaultModelSelect(
+            f"Default {wording}...",
+            self._options_with_unset(self.defaults.get(key), key), 0, key))
+            for key, wording, _default in self._CATEGORY_KEYS[self.category]}
         self._add_api_buttons(row=3)
         add_button(self, "◀ Back", self._nav("actions"), style=discord.ButtonStyle.secondary,
                    row=3)
+        self._settle_panel(lead, model_rows)
 
     def _build_choice_step(self):
         for option in self._choice["options"]:
@@ -651,8 +650,7 @@ class DefaultsOpenRouterHostView(OpenRouterHostView):
         return super()._no_host(value)
 
     def _intro(self) -> str:
-        return (super()._intro() + "\n-# A host is pinned for a *model*, so it reaches "
-                "every profile you go on to make that runs on that model.")
+        return super()._intro() + "\n-# A pin follows its model onto new profiles that run it."
 
     def _footer(self) -> str:
         return self.parent.staging_footer()

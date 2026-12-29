@@ -4004,6 +4004,9 @@ class SessionAuditView(PanelView):
                             est_cost *= SERVICE_TIER_RATE_SHARE.get(google_tier, 1.0)
                             tier_note = (f"\n*(Priced at the `{google_tier}` tier.)*"
                                          if google_tier else "")
+                        elif pinned == "best":
+                            tier_note = ("\n*(Priced at standard rates; Best picks the host at each "
+                                         "reply, so the billed figure may differ.)*")
                         elif pinned:
                             tier_note = (f"\n*(Priced at standard rates; this model is pinned to "
                                          f"`{pinned}`, so the billed figure may differ.)*")

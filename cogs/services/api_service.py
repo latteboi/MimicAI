@@ -3,6 +3,7 @@ import re
 import math
 import time
 import asyncio
+import functools
 import base64
 import datetime
 import httpx
@@ -54,7 +55,9 @@ from .api.function_calls import as_google_tool
 from .generation.tool_loop import declarations, declared_on, functions_for
 from .api.openrouter import OpenRouterModel
 from .api.openrouter_catalogue import BROWSE_POPULAR, OpenRouterCatalogue
-from .api.openrouter_endpoints import ENDPOINTS_URL, Endpoint, base_model_id, parse_endpoints
+from .api.openrouter_endpoints import (BEST_ENDPOINT, ENDPOINTS_URL, FINE_QUANTIZATIONS, Endpoint,
+                                       base_model_id, fine_precision, parse_endpoints, served_under_deny,
+                                       sticky_best)
 from .api.openrouter_image_catalogue import OpenRouterImageCatalogue
 from .api.openrouter_images import OpenRouterImageModel
 from .api.openrouter_speech import OpenRouterSpeechModel
@@ -248,6 +251,9 @@ class APIService:
         #: model id -> (monotonic time read, endpoints), oldest first. Read on demand by
         #: the Hosts screen -- see openrouter_endpoints.
         self._endpoint_listings: "OrderedDict[str, Tuple[float, Tuple[Endpoint, ...]]]" = OrderedDict()
+        #: Listings being read behind a reply, and the host Best last chose per model and policy.
+        self._listing_refreshes: Dict[str, asyncio.Task] = {}
+        self._best_picks: "OrderedDict[tuple, str]" = OrderedDict()
 
     def _instantiate_model(self, raw_model_name: str, guild_id, user_id, system_instruction=None, safety_settings=None, thinking_params=None, tools=None, profile_settings=None, openrouter_key_error: str = None, google_key_error: str = None, use_broad_openrouter_heuristic: bool = True, config_owner_id=None, policy_guild_id=None, conversation: bool = False, image_config=None, speech: bool = False, functions=(),
                            research: bool = False):
@@ -371,6 +377,8 @@ class APIService:
                 return _with_key_cooldown_tracking(self.cog, model, api_key, actual_name)
             server = ({**OPENROUTER_SERVER_TOOLS, "google_search": resolve_research_search(p_settings)}
                       if research else OPENROUTER_SERVER_TOOLS)
+            if endpoint == BEST_ENDPOINT:
+                endpoint = functools.partial(self.best_pin, actual_name, data_collection)
             model = OpenRouterModel(actual_name, api_key=api_key, system_instruction=system_instruction, thinking_params=t_params, image_detail=image_detail, media_resolution=openrouter_media_res, data_collection=data_collection,
                                     endpoint=endpoint,
                                     tools=declarations(functions),
@@ -565,6 +573,36 @@ class APIService:
         if entry is None or time.monotonic() - entry[0] > self._ENDPOINT_LISTING_TTL:
             return None
         return entry[1]
+
+    def best_pin(self, model_id: str, data_collection: Optional[str]) -> tuple:
+        """(endpoint tag, quantisations to keep to) for a model pinned to Best, from the last
+        listing read; (None, None) routes as Auto. Never waits: a stale or missing listing is
+        used as it is and read again behind the reply.
+        """
+        key = base_model_id(model_id)
+        if self.cached_openrouter_endpoints(key) is None and key not in self._listing_refreshes:
+            try:
+                task = asyncio.get_running_loop().create_task(self.openrouter_endpoints(key))
+            except RuntimeError:
+                pass  # no loop to read it on; the next request asks again
+            else:
+                self._listing_refreshes[key] = task
+                task.add_done_callback(lambda _t: self._listing_refreshes.pop(key, None))
+        entry = self._endpoint_listings.get(key)
+        if entry is None:
+            return None, None
+        only = None
+        if data_collection == "deny":
+            only = self.catalogue.zdr_endpoints(key) | served_under_deny(key, entry[1])
+        held = (key, data_collection)
+        pick = sticky_best(entry[1], self._best_picks.get(held), only=only)
+        if pick is None:
+            return None, None
+        self._best_picks[held] = pick.tag
+        self._best_picks.move_to_end(held)
+        while len(self._best_picks) > self._ENDPOINT_LISTINGS_KEPT * 2:
+            self._best_picks.popitem(last=False)
+        return pick.tag, FINE_QUANTIZATIONS if fine_precision(pick) else None
 
     async def openrouter_endpoints(self, model_id: str) -> Optional[Tuple[Endpoint, ...]]:
         """Every endpoint OpenRouter lists for one text model; None if it could not say.
