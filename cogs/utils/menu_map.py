@@ -48,8 +48,8 @@ _STATIC_DASHBOARDS = [
                 "Under it, the current step's text and buttons; a dropdown jumps to any step",
                 "Steps that cannot be done from here are greyed with the reason, not hidden",
                 "Step 1 Create your account: Create Account opens a form with one tick to accept the Terms and "
-                "Privacy Policy and confirm you are 18 or older; it runs on OpenRouter (recommended), or the MimicAI "
-                "Subscription where sold. Google is Legacy and shown only to those already on it; submitting registers you, and nothing is stored before it. "
+                "Privacy Policy and confirm you are 18 or older; it runs on the MimicAI "
+                "Subscription where sold (listed first), or OpenRouter. Google is Legacy and shown only to those already on it; submitting registers you, and nothing is stored before it. "
                 "Read the Terms opens /terms. Picked again later, Change provider reopens the form with only the provider",
                 "Step 2 Add your API key: Get a key (link), Paste key (made your Personal key), "
                 "with the Subscription, Choose a tier (the tiers, then Stripe; a purchase becomes Personal, and is assigned to this server where you run it); "

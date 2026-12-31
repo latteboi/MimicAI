@@ -1126,9 +1126,10 @@ _ACCOUNT_PROVIDERS = {
 
 
 def start_providers(cog, current: Optional[str]) -> Tuple[str, ...]:
-    """What `/start` offers someone on `current`: Google only to whoever already chose it, so
-    their form opens on it and submitting it changes nothing."""
-    return tuple(p for p in offered_providers(cog.subscriptions.sells) if p != "gemini" or current == p)
+    """What `/start` offers someone on `current`, the subscription first where sold. Google only to
+    whoever already chose it, so their form opens on it and submitting it changes nothing."""
+    offered = (p for p in offered_providers(cog.subscriptions.sells) if p != "gemini" or current == p)
+    return tuple(sorted(offered, key=lambda p: p != PROVIDER_SUBSCRIPTION))
 
 #: What Create Account must have ticked. An account is 18+ (Terms 1), as OpenRouter's and
 #: Google's API terms are; Discord tells a bot nothing of a user's age (only `nsfw` commands
@@ -1163,13 +1164,12 @@ class CreateAccountModal(ui.Modal):
             self.provider = None
             self.add_item(ui.TextDisplay(WIZARD_COPY["account_openrouter"]))
             return
-        # The current choice comes ticked; one no longer offered (None, a paused subscription) leaves the first.
-        chosen = current if current in self.offered else self.offered[0]
+        # Nothing comes ticked for a new account; changing provider shows the one in use.
         self.provider = ui.RadioGroup(options=[
-            discord.RadioGroupOption(label=_ACCOUNT_PROVIDERS[value][0] + (" (recommended)" if n == 0 else ""),
+            discord.RadioGroupOption(label=_ACCOUNT_PROVIDERS[value][0],
                                      value=value, description=_ACCOUNT_PROVIDERS[value][1],
-                                     default=value == chosen)
-            for n, value in enumerate(self.offered)])
+                                     default=value == current)
+            for value in self.offered])
         self.add_item(ui.Label(text="How your characters run", component=self.provider, description=(
             "OpenRouter uses a key of your own. The subscription needs none."
             if PROVIDER_SUBSCRIPTION in self.offered else "Both use an API key of your own.")))
